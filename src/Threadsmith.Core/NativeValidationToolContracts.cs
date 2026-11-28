@@ -216,10 +216,34 @@ public sealed record DiagnosticQueryItem(
     Diagnostic Diagnostic);
 
 /// <summary>Paged diagnostic query result.</summary>
+/// <param name="Items">Native-run diagnostics in this page.</param>
+/// <param name="Total">Exact matching count for native runs; null for bounded edit-snapshot scans.</param>
+/// <param name="ContinuationToken">Native-run continuation, independent of edit-snapshot positions.</param>
 public sealed record DiagnosticQueryResult(
     IReadOnlyList<DiagnosticQueryItem> Items,
-    int Total,
-    string? ContinuationToken);
+    int? Total,
+    string? ContinuationToken)
+{
+    /// <summary>Bounded advisory edit evidence, when querying the semantic owner instead of native runs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SourceEditAnalysis? EditAnalysis { get; init; }
+
+    /// <summary>Position in the unfiltered retained edit snapshot, independent of native-run continuation tokens.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DiagnosticOffset { get; init; }
+
+    /// <summary>Next snapshot position for this exact edit revision, or null when exhausted. A filtered page may be empty with a next position.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? NextDiagnosticOffset { get; init; }
+
+    /// <summary>Whether diagnostic strings were shortened for model delivery.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DiagnosticTextTruncated { get; init; }
+
+    /// <summary>Scope notes omitted from this page, without changing measured analysis coverage.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? OmittedScopeDetailCount { get; init; }
+}
 
 /// <summary>Atomic exact trait selector for test discovery.</summary>
 public sealed record TestTraitSelector

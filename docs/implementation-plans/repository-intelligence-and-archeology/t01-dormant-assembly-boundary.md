@@ -90,7 +90,7 @@ Feature tests belong in `tests/Threadsmith.RepositoryIntelligence.Tests` after u
 | Dormant registration | Construct the normal host with feature factories observable after acceptance; open and restore a repository. | Factories remain unresolved and no feature artifact or task appears. | Integration |
 | Ordinary operations | Run the existing memory, ordinary tool and exploration paths while disabled. | Existing outcomes remain available without feature calls. | Integration |
 | Application shutdown | Start and stop with the assembly installed but unused. | No feature resources or shutdown waits are added. | Integration |
-| Build/package inheritance | Load the project using shared settings. | Target is .NET 10; central versions and existing compiler rules remain effective. | Architecture |
+| Build/package inheritance | Load the project using shared settings. | Target is .NET 11; central versions and existing compiler rules remain effective. | Architecture |
 
 ## 11 Security and Permissions
 

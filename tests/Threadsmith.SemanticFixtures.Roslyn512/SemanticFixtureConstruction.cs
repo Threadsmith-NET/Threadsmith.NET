@@ -1,4 +1,4 @@
-namespace Threadsmith.SemanticFixtures.Roslyn59;
+namespace Threadsmith.SemanticFixtures.Roslyn512;
 
 using System.IO.Pipes;
 

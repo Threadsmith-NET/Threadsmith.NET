@@ -3,6 +3,7 @@ namespace Threadsmith.Mutations.Tests;
 using System.Text.Json;
 using Threadsmith.Core;
 using Threadsmith.Execution;
+using Threadsmith.Tools;
 using Xunit;
 
 /// <summary>Verifies the model-facing edit receipt preserves evidence without claiming unmeasured success.</summary>

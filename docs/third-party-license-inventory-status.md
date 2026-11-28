@@ -115,13 +115,13 @@ is required or authorized. Product integration includes exact package evidence, 
 
 | Components | License | Status |
 |---|---|---|
-| `StyleCop.Analyzers` 1.2.0-beta.556; `Roslynator.Analyzers` 4.15.0; `Microsoft.VisualStudio.Threading.Analyzers` 18.7.23; `Microsoft.SourceLink.GitHub` 10.0.301 | MIT (StyleCop/Roslynator/Microsoft metadata reviewed) | Suitable. These are build-time tools and not staged into the product payload. Keep versions pinned and include them in any source-distribution/SBOM record. |
+| `StyleCop.Analyzers` 1.3.180; `Roslynator.Analyzers` 5.0.1; `Microsoft.VisualStudio.Threading.Analyzers` 18.12.1; `Microsoft.SourceLink.GitHub` 10.0.301 | MIT (StyleCop/Roslynator/Microsoft metadata reviewed) | Suitable. These are build-time tools and not staged into the product payload. Keep versions pinned and include them in any source-distribution/SBOM record. |
 
 ### Test only
 
 | Components | License | Status |
 |---|---|---|
-| `xunit.v3.*` 3.2.2 and `xunit.analyzers` 1.27.0 | Apache-2.0 | Suitable; test-only, not shipped. |
+| `xunit.v3.*` 3.2.2 and `xunit.analyzers` 2.3.0 | Apache-2.0 | Suitable; test-only, not shipped. |
 | `Microsoft.Testing.Platform*` 2.3.3, `Microsoft.Testing.Extensions.*` 2.0.2, `Microsoft.ApplicationInsights` 2.23.0, test-only `Microsoft.Extensions.*` dependencies | MIT | Suitable; test-only, not shipped. |
 | `ModelContextProtocol` 2.0.0 test server fixture | Apache-2.0 | Suitable; test-only, not shipped. |
 

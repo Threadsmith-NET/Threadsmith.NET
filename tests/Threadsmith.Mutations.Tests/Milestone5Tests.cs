@@ -783,7 +783,7 @@ public static partial class Milestone5Tests
                 }
 
                 if (relativePath.Equals(
-                    "Analyzers/Threadsmith.SemanticFixtures.Roslyn59.dll",
+                    "Analyzers/Threadsmith.SemanticFixtures.Roslyn512.dll",
                     StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -792,7 +792,7 @@ public static partial class Milestone5Tests
                 var content = await File.ReadAllTextAsync(sourcePath);
                 if (relativePath.Equals("Contracts/Contracts.csproj", StringComparison.Ordinal))
                 {
-                    const string analyzerReference = "    <Analyzer Include=\"..\\Analyzers\\Threadsmith.SemanticFixtures.Roslyn59.dll\" />";
+                    const string analyzerReference = "    <Analyzer Include=\"..\\Analyzers\\Threadsmith.SemanticFixtures.Roslyn512.dll\" />";
                     content = content
                         .Replace(analyzerReference + "\r\n", string.Empty, StringComparison.Ordinal)
                         .Replace(analyzerReference + "\n", string.Empty, StringComparison.Ordinal);

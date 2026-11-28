@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>Threadsmith.Persistence</RootNamespace>
     <Description>Threadsmith.NET SQLite schema, event store, artifact storage, migrations, retention, and session restore (strategy §8).</Description>
   </PropertyGroup>

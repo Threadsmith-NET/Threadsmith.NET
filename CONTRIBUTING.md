@@ -22,7 +22,7 @@ Threadsmith is a governed coding harness: the host owns trust, approval, mutatio
 ### Prerequisites
 
 - Git.
-- The .NET 10 SDK selected by [`global.json`](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/global.json) (minimum `10.0.404`, with patch-only roll-forward inside the 10.0.4xx feature band).
+- The .NET 11 SDK selected by [`global.json`](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/global.json) (minimum `11.0.100`, with patch-only roll-forward inside the 11.0.1xx feature band).
 - PowerShell for repository-maintained release scripts. Normal restore, build, and test commands are cross-platform.
 - An editor or IDE with current .NET and C# support.
 
@@ -82,7 +82,7 @@ Before changing files:
 
 Important repository conventions include:
 
-- Target .NET 10 and the repository's latest C# language version.
+- Target .NET 11 and the repository's latest C# language version; keep portable compiler components on `netstandard2.0`.
 - Follow G-1 for nullable analysis and the test-project null-suppression exception.
 - Treat warnings and enabled analyzer findings as errors.
 - Add external package versions to [`Directory.Packages.props`](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/Directory.Packages.props), not individual project files.
@@ -161,7 +161,7 @@ Also run checks owned by the area you changed:
 
 If a relevant check cannot be run locally, explain why in the pull request and identify the check that remains outstanding.
 
-Test fixtures remain parallel and own their mutable resources. The semantic workspace omits Roslyn 5.9's optional SQLite service on all platforms. This keeps the mitigation for the non-Windows process-shared write cache documented in the [Roslyn 5.6 source](https://github.com/dotnet/roslyn/blob/c0573ed0a7dc3e3b4d2e70da47f97cc51a35524f/src/Workspaces/Core/Portable/Storage/SQLite/v2/Interop/SqlConnection.cs) and removes the optional native storage path from Windows as a precaution. Roslyn's built-in nonpersistent fallback preserves semantic queries without reusing persisted symbol indexes between runs. Threadsmith uses its own SQLite storage separately.
+Test fixtures remain parallel and own their mutable resources. The semantic workspace omits Roslyn 5.12's optional SQLite service on all platforms. This keeps the mitigation for the non-Windows process-shared write cache documented in the [Roslyn 5.6 source](https://github.com/dotnet/roslyn/blob/c0573ed0a7dc3e3b4d2e70da47f97cc51a35524f/src/Workspaces/Core/Portable/Storage/SQLite/v2/Interop/SqlConnection.cs) and removes the optional native storage path from Windows as a precaution. Roslyn's built-in nonpersistent fallback preserves semantic queries without reusing persisted symbol indexes between runs. Threadsmith uses its own SQLite storage separately.
 
 ## Commits
 

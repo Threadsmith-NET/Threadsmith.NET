@@ -60,8 +60,8 @@ public sealed class ConsoleBrowserLauncher : IBrowserLauncher
     {
         ArgumentNullException.ThrowIfNull(authorizationUri);
         cancellationToken.ThrowIfCancellationRequested();
-        await _output.WriteLineAsync("Open this OAuth authorization URL in a browser:");
-        await _output.WriteLineAsync(authorizationUri.AbsoluteUri);
+        await _output.WriteLineAsync("Open this OAuth authorization URL in a browser:".AsMemory(), cancellationToken);
+        await _output.WriteLineAsync(authorizationUri.AbsoluteUri.AsMemory(), cancellationToken);
         await _output.FlushAsync(cancellationToken);
     }
 }
@@ -342,7 +342,7 @@ public sealed class ConsoleOAuthCallbackListener : IOAuthCallbackListener
     {
         ArgumentNullException.ThrowIfNull(redirectUri);
 
-        await _output.WriteLineAsync("Paste the complete OAuth callback URL:");
+        await _output.WriteLineAsync("Paste the complete OAuth callback URL:".AsMemory(), cancellationToken);
         await _output.FlushAsync(cancellationToken);
 
         var value = await _input.ReadLineAsync(cancellationToken);

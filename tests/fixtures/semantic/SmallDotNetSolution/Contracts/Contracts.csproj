@@ -1,10 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net9.0</TargetFrameworks>
+    <TargetFrameworks>net11.0;net9.0</TargetFrameworks>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Shared\Linked.cs" Link="Shared\Linked.cs" />
-    <Analyzer Include="..\Analyzers\Threadsmith.SemanticFixtures.Roslyn59.dll" />
+    <Analyzer Include="..\Analyzers\Threadsmith.SemanticFixtures.Roslyn512.dll" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>Threadsmith.Workspaces</RootNamespace>
     <Description>Threadsmith.NET repository sessions, baselines, snapshots, mutation staging, patching, conflicts, rollback, and Git (strategy §8).</Description>
   </PropertyGroup>
@@ -16,7 +16,6 @@
     <PackageReference Include="LibGit2Sharp" />
     <PackageReference Include="Microsoft.Extensions.Configuration" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <ProjectReference Include="..\Threadsmith.Core\Threadsmith.Core.csproj" />
   </ItemGroup>
 

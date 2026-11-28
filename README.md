@@ -39,7 +39,7 @@ Short answer: me—and, I hope, other developers who value .NET, strong typing, 
 
 ## Requirements
 
-- .NET 10 SDK when building from source.
+- .NET 11 SDK selected by [`global.json`](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/global.json) (11.0.100 or a later 11.0.1xx patch) when building from source.
 - PowerShell for the examples below. Bash and Git Bash should also work, although every combination has not been tested.
 
 Self-contained release artifacts include the matching .NET runtime. See [release installation and verification](docs/operations/release-packaging.md) for supported packages and platform-specific instructions.

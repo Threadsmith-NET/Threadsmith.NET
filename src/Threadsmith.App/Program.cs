@@ -179,14 +179,17 @@ public static class Program
         {
             case "status":
                 var status = await oauth.GetStatusAsync(cancellationToken);
-                await Console.Out.WriteLineAsync(status.IsAuthenticated
-                    ? $"OpenAI Codex authenticated; token expires {status.ExpiresAt:O}."
-                    : "OpenAI Codex is not authenticated.");
+                await Console.Out.WriteLineAsync(
+                    (status.IsAuthenticated
+                        ? $"OpenAI Codex authenticated; token expires {status.ExpiresAt:O}."
+                        : "OpenAI Codex is not authenticated.")
+                    .AsMemory(),
+                    cancellationToken);
                 return status.IsAuthenticated ? 0 : 1;
             case "logout":
                 await oauth.LogoutAsync();
                 await cache.ClearAsync();
-                await Console.Out.WriteLineAsync("OpenAI Codex authentication removed from Threadsmith.");
+                await Console.Out.WriteLineAsync("OpenAI Codex authentication removed from Threadsmith.".AsMemory(), cancellationToken);
                 return 0;
             case "login":
                 if (useInteractiveTerminal)
@@ -202,21 +205,22 @@ public static class Program
                 else
                 {
                     var challenge = await oauth.StartDeviceAsync(cancellationToken);
-                    await Console.Out.WriteLineAsync($"Open {challenge.VerificationUri} and enter code {challenge.UserCode}.");
+                    await Console.Out.WriteLineAsync($"Open {challenge.VerificationUri} and enter code {challenge.UserCode}.".AsMemory(), cancellationToken);
                     await oauth.CompleteDeviceAsync(challenge, TimeSpan.FromMinutes(10), cancellationToken);
                 }
 
                 var accessToken = await oauth.GetAccessTokenAsync(cancellationToken)
                     ?? throw new InvalidOperationException("Codex authentication completed without an access token.");
-                await Console.Out.WriteLineAsync("Getting latest Codex model list...");
+                await Console.Out.WriteLineAsync("Getting latest Codex model list...".AsMemory(), cancellationToken);
                 var catalog = await new OpenAiCodexCatalogClient(httpClient)
                     .DiscoverAsync(accessToken, cancellationToken: cancellationToken);
                 await cache.SaveAsync(catalog, cancellationToken);
-                await Console.Out.WriteLineAsync($"OpenAI Codex authenticated; discovered {catalog.Models.Count} models.");
+                await Console.Out.WriteLineAsync($"OpenAI Codex authenticated; discovered {catalog.Models.Count} models.".AsMemory(), cancellationToken);
                 return 0;
             default:
                 await Console.Error.WriteLineAsync(
-                    "Unknown Codex authentication action; use login, status, or logout.");
+                    "Unknown Codex authentication action; use login, status, or logout.".AsMemory(),
+                    cancellationToken);
                 return 2;
         }
     }
@@ -522,7 +526,7 @@ public static class Program
         {
             if (surface is null)
             {
-                await Console.Error.WriteLineAsync(message);
+                await Console.Error.WriteLineAsync(message.AsMemory(), cancellationToken);
             }
             else
             {

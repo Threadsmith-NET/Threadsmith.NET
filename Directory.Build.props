@@ -9,8 +9,8 @@
     <FileVersion>0.1.0.0</FileVersion>
     <AssemblyVersion>0.1.0.0</AssemblyVersion>
 
-    <!-- .NET 10 LTS baseline (strategy §6; ADR-1). -->
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- .NET 11 STS baseline (strategy §6; ADR-64 supersedes ADR-1). -->
+    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

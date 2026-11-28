@@ -98,7 +98,7 @@ public static class DependencyDirectionTests
     {
         get
         {
-            // Test output is <root>/tests/Threadsmith.Architecture.Tests/bin/Debug/net10.0
+            // Test output is <root>/tests/Threadsmith.Architecture.Tests/bin/Debug/net11.0
             var bin = AppContext.BaseDirectory;
             return Path.GetFullPath(Path.Combine(bin, "..", "..", "..", "..", ".."));
         }

@@ -1789,6 +1789,9 @@ public sealed partial class InteractionCoordinator
                                 _ = await waitTask;
                             }
 
+                            // Capture the wakeup before consuming readiness. A completion between
+                            // this check and Task.WhenAny must remain in the wait set.
+                            var pendingSteeringTask = SteeringPauseWaitSnapshot.Capture(steeringWaitTask, steeringRenderedTask).PendingTask;
                             if (steeringWaitTask?.IsCompleted == true)
                             {
                                 var pauseResult = await steeringWaitTask;
@@ -1922,14 +1925,9 @@ public sealed partial class InteractionCoordinator
                                 pendingTasks.Add(contextMapPresentation);
                             }
 
-                            if (steeringWaitTask?.IsCompleted == false)
+                            if (pendingSteeringTask is not null)
                             {
-                                pendingTasks.Add(steeringWaitTask);
-                            }
-
-                            if (steeringRenderedTask?.IsCompleted == false)
-                            {
-                                pendingTasks.Add(steeringRenderedTask);
+                                pendingTasks.Add(pendingSteeringTask);
                             }
 
                             var completed = await Task.WhenAny(pendingTasks);

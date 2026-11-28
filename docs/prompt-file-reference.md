@@ -507,7 +507,7 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 
 | File | What Threadsmith uses it for | Placeholders |
 |---|---|---|
-| `Tool-diagnostic_query-Description.md` | Diagnostic query guidance with a flat optional UUID `runId`. | `None` |
+| `Tool-diagnostic_query-Description.md` | Native-run diagnostic queries and bounded retained source-edit pages selected by exact effect, revision and owning run. Edit offsets address the unfiltered snapshot, scanning at most 64 entries with fresh authorization; empty filtered pages can continue and matching/omitted totals are unknown. | `None` |
 
 #### `dotnet_analyzers` family
 
@@ -952,7 +952,7 @@ A placeholder's exact value is computed by the host at the call site. The descri
 | <a id="placeholder-coveragejson"></a>`CoverageJson` | Host-owned initial-survey-required phase, or final-review total/required-open/optional/blocked counts, preserved initial areas, pending reconciliation keys, invalid memory links and first-review indicator. Detailed investigation notes and paged pending proposal text remain available through the memories tool. |
 | <a id="placeholder-historyjson"></a>`HistoryJson` | Sanitized bounded Git commit messages and changed paths, pinned history revision, requested depth, and chronological page/continuation cursor supplied by the host. |
 | <a id="placeholder-finishedstatement"></a>`FinishedStatement` | Standalone closing sentence the worker can use to report completion. |
-| <a id="placeholder-feedbackjson"></a>`FeedbackJson` | Sanitized bounded source-edit analysis with generation, independent compiler/analyzer status and coverage, diagnostic producer identities and omissions; pending, obsolete or unmeasured counts and unavailable comparisons are omitted. |
+| <a id="placeholder-feedbackjson"></a>`FeedbackJson` | Sanitized source-edit analysis bounded to a 16 KiB UTF-8 payload before admission, preserving generation, independent compiler/analyzer status and coverage, prioritized diagnostic samples, included/omitted detail counts, text/scope truncation flags and exact `diagnostic_query` recovery selectors. Pending, obsolete or unmeasured counts and unavailable comparisons are omitted. Delivery limits never imply resolved errors or successful validation. |
 
 Repository-intelligence coverage admission: `Context-RepositoryIntelligenceCollection.md` and `Context-RepositoryIntelligenceHistory.md` direct atomic initial survey submission through `memories initializeCoverage(survey)` before history advances. `Context-RepositoryIntelligenceCoverage.md` uses its existing `CoverageJson` token for either initial-survey recovery or final review, including preserved initial areas, pending reconciliation keys, and invalid memory links. `Tool-memories-Description.md` explains cumulative collection confirmations, unchanged-proposal metadata, pending-proposal inspection with `coverage(proposalKey[,proposalOffset])`, explicit `noMemoryReason`/`resolvedProposalKeys`, and evidence-backed `outOfScope` dispositions. These assets provide wording; code owns atomic admission, identity preservation, revision checks, bounded paging, and publication gates. No token names or asset filenames changed.
 

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>Threadsmith.SampleExtensions.MinimalTool</RootNamespace>
     <Description>Sample Threadsmith.NET extension contributing a callable tool and an advisory model-preference contributor (plan-14 §17.25). Demonstrates the reference convention that excludes the contract assembly from the extension output.</Description>
     <IsPackable>false</IsPackable>

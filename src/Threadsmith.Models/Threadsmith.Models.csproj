@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>Threadsmith.Models</RootNamespace>
     <Description>Threadsmith.NET provider-neutral model contracts, selection, configuration, and dispatch. Provider SDK and wire types must not leak into this facade, domain events, or persistent state (strategy §7.1, §8.1).</Description>
   </PropertyGroup>

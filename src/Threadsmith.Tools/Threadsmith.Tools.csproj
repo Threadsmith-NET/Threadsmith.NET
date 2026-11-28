@@ -1,20 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>Threadsmith.Tools</RootNamespace>
     <Description>Threadsmith.NET tool contracts, registry, invocation pipeline, policy, and built-in general (read-only) tools (strategy §8).</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Threadsmith.ModelTooling.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.Mutations.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Architecture.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Skills" />
     <InternalsVisibleTo Include="Threadsmith.Execution" />
     <PackageReference Include="PDFtoImage" />
     <PackageReference Include="Microsoft.Extensions.Configuration" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <ProjectReference Include="..\Threadsmith.Core\Threadsmith.Core.csproj" />
     <ProjectReference Include="..\Threadsmith.Policies\Threadsmith.Policies.csproj" />
     <ProjectReference Include="..\Threadsmith.Models\Threadsmith.Models.csproj" />

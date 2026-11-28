@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Core;
+using Threadsmith.Tools;
 
 /// <summary>Owns direct edit admission, exact review and durable effects without model-provider or plan dependencies.</summary>
 public sealed class SourceEditApplication :
@@ -261,134 +262,16 @@ public sealed class SourceEditApplication :
     public SourceEditAnalysis? TakeFeedback(SessionId sessionId, RunId runId) => TakeFeedback(sessionId, runId, retainGoalFeedback: false);
 
     /// <summary>Claims actionable goal feedback through provider dispatch when requested.</summary>
-    public SourceEditAnalysis? TakeFeedback(SessionId sessionId, RunId runId, bool retainGoalFeedback)
-    {
-        if (!_feedback.TryGetValue(sessionId, out var delivered) || (delivered.RunId != runId && !delivered.CarryForward))
-        {
-            return null;
-        }
-
-        var latest = GetLatestFeedback(delivered, out var replacementPending);
-
-        // A failed lookup may have recorded its first failure on this delivery.
-        if (!_feedback.TryGetValue(sessionId, out var current) || current.EffectId != delivered.EffectId
-            || (current.Revision > delivered.Revision && (latest is null || latest.Revision < current.Revision)))
-        {
-            return null;
-        }
-
-        delivered = current;
-        if (replacementPending)
-        {
-            // Refresh may still be publishing a completed candidate or installing
-            // replacement analysis for a retired snapshot of the same applied effect.
-            return null;
-        }
-
-        if (latest?.Obsolete != false || (latest.CommittedGeneration is null && !latest.Pending && latest.Analyzers.Status != "pending"))
-        {
-            return TakeUnavailableFeedback(delivered, latest);
-        }
-
-        var resumeReview = delivered.PausedGoalReview is { ClaimedBy: null } review && latest.Revision == review.Revision;
-        if (latest.Revision < delivered.Revision || (latest.Revision == delivered.Revision && !resumeReview) || latest.CommittedGeneration is null)
-        {
-            return null;
-        }
-
-        if (delivered.PausedGoalReview is not null || (retainGoalFeedback
-            && SourceEditAnalysisProjection.HasNewActionableFindings(latest, delivered.Reviewed)))
-        {
-            return _feedback.TryUpdate(sessionId, delivered with { Revision = latest.Revision, CarryForward = true, PausedGoalReview = new(latest.Revision, runId) }, delivered) ? latest : null;
-        }
-
-        if (!retainGoalFeedback && delivered.RunId != runId && !latest.Pending && latest.Analyzers.Status != "pending")
-        {
-            return _feedback.TryRemove(new KeyValuePair<SessionId, FeedbackDelivery>(sessionId, delivered)) ? latest : null;
-        }
-
-        return _feedback.TryUpdate(sessionId, delivered with { Revision = latest.Revision }, delivered) ? latest : null;
-    }
+    public SourceEditAnalysis? TakeFeedback(SessionId sessionId, RunId runId, bool retainGoalFeedback) =>
+        TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback)?.Analysis;
 
     /// <summary>Observes pending compiler and enabled analyzer work once per applied effect before model continuation or final completion.</summary>
     public Task<SourceEditAnalysis?> WaitForFinalFeedbackAsync(SessionId sessionId, RunId runId, CancellationToken cancellationToken = default) =>
         WaitForFinalFeedbackAsync(sessionId, runId, retainGoalFeedback: false, cancellationToken);
 
     /// <summary>Retains newly actionable goal feedback until a receiving work round succeeds.</summary>
-    public async Task<SourceEditAnalysis?> WaitForFinalFeedbackAsync(SessionId sessionId, RunId runId, bool retainGoalFeedback, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var feedback = TakeFeedback(sessionId, runId, retainGoalFeedback);
-        if (!_feedback.TryGetValue(sessionId, out var delivery) || delivery.SessionId != sessionId
-            || delivery.FinalWaitAttempted || !HasPendingFeedback(delivery, runId)
-            || !_feedback.TryUpdate(sessionId, delivery with { FinalWaitAttempted = true }, delivery))
-        {
-            return RequireFinalFeedbackReview(sessionId, feedback);
-        }
-
-        if (_finalFeedbackWait == TimeSpan.Zero)
-        {
-            var available = TakeFeedback(sessionId, runId, retainGoalFeedback)
-                ?? (retainGoalFeedback ? feedback : GetLatestFeedback(delivery) ?? feedback);
-            return RequireFinalFeedbackReview(sessionId, available);
-        }
-
-        using var deadline = new CancellationTokenSource(_finalFeedbackWait, _timeProvider);
-        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        if (!HasPendingFeedback(delivery, runId))
-        {
-            return RequireFinalFeedbackReview(sessionId, TakeFeedback(sessionId, runId, retainGoalFeedback) ?? feedback);
-        }
-
-        var pending = GetLatestFeedback(delivery);
-        var checks = pending is { Pending: true, Analyzers.Status: "pending" } ? "compiler analysis and analyzers"
-            : pending?.Analyzers.Status == "pending" ? "analyzers" : "compiler analysis";
-        await _events.PublishAsync(
-            new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", $"Waiting for {checks} to finish.") { PendingSemanticEffectId = delivery.EffectId },
-            cancellationToken);
-        try
-        {
-            while (HasPendingFeedback(delivery, runId))
-            {
-                _ = GetLatestFeedback(delivery, out var replacementPending);
-                if (replacementPending && _semanticRefresh is not null)
-                {
-                    await _semanticRefresh.EnsureCurrentAsync(sessionId, SemanticRefreshReason.HostMutation, waiting.Token);
-                    continue;
-                }
-
-                // Observe the existing semantic owner, including replacement snapshots and retirement.
-                // Polling also handles promotion after the compiler completion event has already fired.
-                await Task.Delay(TimeSpan.FromMilliseconds(100), waiting.Token);
-            }
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            if (_feedback.TryGetValue(sessionId, out var timedOut) && timedOut.EffectId == delivery.EffectId)
-            {
-                _feedback.TryUpdate(sessionId, timedOut with { CarryForward = true }, timedOut);
-            }
-
-            await _events.PublishAsync(
-                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: semantic checks did not finish before the final-feedback deadline. Still-current results may reach a future turn."),
-                cancellationToken);
-            var available = TakeFeedback(sessionId, runId, retainGoalFeedback)
-                ?? (retainGoalFeedback ? feedback : GetLatestFeedback(delivery) ?? feedback);
-            return RequireFinalFeedbackReview(sessionId, available);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            var failure = ReportFeedbackFailure(delivery, "Replacement semantic refresh", exception);
-            await _events.PublishAsync(
-                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", failure.Omissions[0]),
-                cancellationToken);
-            var current = _feedback.GetValueOrDefault(sessionId) ?? delivery;
-            return RequireFinalFeedbackReview(sessionId, TakeUnavailableFeedback(current, failure) ?? feedback);
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        return RequireFinalFeedbackReview(sessionId, TakeFeedback(sessionId, runId, retainGoalFeedback) ?? feedback);
-    }
+    public async Task<SourceEditAnalysis?> WaitForFinalFeedbackAsync(SessionId sessionId, RunId runId, bool retainGoalFeedback, CancellationToken cancellationToken) =>
+        (await WaitForFinalFeedbackDeliveryAsync(sessionId, runId, retainGoalFeedback, cancellationToken))?.Analysis;
 
     /// <summary>Releases delivery bookkeeping when its ordinary conversation run ends.</summary>
     public void CompleteRun(RunId runId, bool cancelled = false, SessionId? sessionId = null)
@@ -588,7 +471,7 @@ public sealed class SourceEditApplication :
             var completionIssue = SourceEditAnalysisProjection.GetCompletionIssue(latest, delivery.EffectId);
             if (delivery.FinalFeedbackRevision is not null)
             {
-                const string reason = "Validation incomplete: final semantic feedback was not reviewed before the model's round budget ended.";
+                const string reason = "Validation incomplete: final semantic feedback was not reviewed before the run ended.";
                 risks.Add(reason);
                 completionReasons.Add(reason);
                 if (status == ExecutionCheckpointPhase.Completed)
@@ -881,15 +764,146 @@ public sealed class SourceEditApplication :
         && GetLatestFeedback(delivery, out var replacementPending) is { Obsolete: false, CommittedGeneration: not null } latest
         && !replacementPending && NeedsGoalFeedbackReview(sessionId, latest);
 
-    private SourceEditAnalysis? RequireFinalFeedbackReview(SessionId sessionId, SourceEditAnalysis? analysis)
+    /// <summary>Captures the exact analyzer owner with the result before consuming delivery bookkeeping.</summary>
+    internal async Task<SourceEditFeedbackDelivery?> WaitForFinalFeedbackDeliveryAsync(SessionId sessionId, RunId runId, bool retainGoalFeedback, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var feedback = TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback);
+        if (!_feedback.TryGetValue(sessionId, out var delivery) || delivery.SessionId != sessionId
+            || delivery.FinalWaitAttempted || !HasPendingFeedback(delivery, runId)
+            || !_feedback.TryUpdate(sessionId, delivery with { FinalWaitAttempted = true }, delivery))
+        {
+            return RequireFinalFeedbackReview(sessionId, feedback);
+        }
+
+        if (_finalFeedbackWait == TimeSpan.Zero)
+        {
+            var available = TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback)
+                ?? (retainGoalFeedback ? feedback : GetLatestFeedbackDelivery(delivery) ?? feedback);
+            return RequireFinalFeedbackReview(sessionId, available);
+        }
+
+        using var deadline = new CancellationTokenSource(_finalFeedbackWait, _timeProvider);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        if (!HasPendingFeedback(delivery, runId))
+        {
+            return RequireFinalFeedbackReview(sessionId, TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback) ?? feedback);
+        }
+
+        var pending = GetLatestFeedback(delivery);
+        var checks = pending is { Pending: true, Analyzers.Status: "pending" } ? "compiler analysis and analyzers"
+            : pending?.Analyzers.Status == "pending" ? "analyzers" : "compiler analysis";
+        await _events.PublishAsync(
+            new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", $"Waiting for {checks} to finish.") { PendingSemanticEffectId = delivery.EffectId },
+            cancellationToken);
+        try
+        {
+            while (HasPendingFeedback(delivery, runId))
+            {
+                _ = GetLatestFeedback(delivery, out var replacementPending);
+                if (replacementPending && _semanticRefresh is not null)
+                {
+                    await _semanticRefresh.EnsureCurrentAsync(sessionId, SemanticRefreshReason.HostMutation, waiting.Token);
+                    continue;
+                }
+
+                // Observe the existing semantic owner, including replacement snapshots and retirement.
+                // Polling also handles promotion after the compiler completion event has already fired.
+                await Task.Delay(TimeSpan.FromMilliseconds(100), waiting.Token);
+            }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            if (_feedback.TryGetValue(sessionId, out var timedOut) && timedOut.EffectId == delivery.EffectId)
+            {
+                _feedback.TryUpdate(sessionId, timedOut with { CarryForward = true }, timedOut);
+            }
+
+            await _events.PublishAsync(
+                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: semantic checks did not finish before the final-feedback deadline. Still-current results may reach a future turn."),
+                cancellationToken);
+            var available = TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback)
+                ?? (retainGoalFeedback ? feedback : GetLatestFeedbackDelivery(delivery) ?? feedback);
+            return RequireFinalFeedbackReview(sessionId, available);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            var failure = ReportFeedbackFailure(delivery, "Replacement semantic refresh", exception);
+            await _events.PublishAsync(
+                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", failure.Omissions[0]),
+                cancellationToken);
+            var current = _feedback.GetValueOrDefault(sessionId) ?? delivery;
+            var unavailable = TakeUnavailableFeedback(current, failure);
+            return RequireFinalFeedbackReview(sessionId, unavailable is null ? feedback : new SourceEditFeedbackDelivery(current.RunId, unavailable));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return RequireFinalFeedbackReview(sessionId, TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback) ?? feedback);
+    }
+
+    private SourceEditFeedbackDelivery? TakeFeedbackDelivery(SessionId sessionId, RunId runId, bool retainGoalFeedback)
+    {
+        if (!_feedback.TryGetValue(sessionId, out var delivered) || (delivered.RunId != runId && !delivered.CarryForward))
+        {
+            return null;
+        }
+
+        var latest = GetLatestFeedback(delivered, out var replacementPending);
+
+        // A failed lookup may have recorded its first failure on this delivery.
+        if (!_feedback.TryGetValue(sessionId, out var current) || current.EffectId != delivered.EffectId
+            || (current.Revision > delivered.Revision && (latest is null || latest.Revision < current.Revision)))
+        {
+            return null;
+        }
+
+        delivered = current;
+        if (replacementPending)
+        {
+            // Refresh may still be publishing a completed candidate or installing
+            // replacement analysis for a retired snapshot of the same applied effect.
+            return null;
+        }
+
+        if (latest?.Obsolete != false || (latest.CommittedGeneration is null && !latest.Pending && latest.Analyzers.Status != "pending"))
+        {
+            var unavailable = TakeUnavailableFeedback(delivered, latest);
+            return unavailable is null ? null : new SourceEditFeedbackDelivery(delivered.RunId, unavailable);
+        }
+
+        var resumeReview = delivered.PausedGoalReview is { ClaimedBy: null } review && latest.Revision == review.Revision;
+        if (latest.Revision < delivered.Revision || (latest.Revision == delivered.Revision && !resumeReview) || latest.CommittedGeneration is null)
+        {
+            return null;
+        }
+
+        if (delivered.PausedGoalReview is not null || (retainGoalFeedback
+            && SourceEditAnalysisProjection.HasNewActionableFindings(latest, delivered.Reviewed)))
+        {
+            return _feedback.TryUpdate(sessionId, delivered with { Revision = latest.Revision, CarryForward = true, PausedGoalReview = new(latest.Revision, runId) }, delivered) ? new SourceEditFeedbackDelivery(delivered.RunId, latest) : null;
+        }
+
+        if (!retainGoalFeedback && delivered.RunId != runId && !latest.Pending && latest.Analyzers.Status != "pending")
+        {
+            return _feedback.TryRemove(new KeyValuePair<SessionId, FeedbackDelivery>(sessionId, delivered)) ? new SourceEditFeedbackDelivery(delivered.RunId, latest) : null;
+        }
+
+        return _feedback.TryUpdate(sessionId, delivered with { Revision = latest.Revision }, delivered) ? new SourceEditFeedbackDelivery(delivered.RunId, latest) : null;
+    }
+
+    private SourceEditFeedbackDelivery? GetLatestFeedbackDelivery(FeedbackDelivery delivery) =>
+        GetLatestFeedback(delivery) is { } analysis ? new SourceEditFeedbackDelivery(delivery.RunId, analysis) : null;
+
+    private SourceEditFeedbackDelivery? RequireFinalFeedbackReview(SessionId sessionId, SourceEditFeedbackDelivery? feedback)
+    {
+        var analysis = feedback?.Analysis;
         if (analysis is not null && _feedback.TryGetValue(sessionId, out var delivery) && delivery.EffectId == analysis.EffectId
             && delivery.Revision <= analysis.Revision)
         {
             _feedback.TryUpdate(sessionId, delivery with { FinalFeedbackRevision = analysis.Revision }, delivery);
         }
 
-        return analysis;
+        return feedback;
     }
 
     private SourceEditAnalysis? TakeUnavailableFeedback(FeedbackDelivery delivery, SourceEditAnalysis? latest)
@@ -1086,3 +1100,6 @@ public sealed class SourceEditApplication :
         public TaskCompletionSource<MutationCommitResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }
+
+/// <summary>One consumed feedback snapshot and the original run required by its semantic owner.</summary>
+internal sealed record SourceEditFeedbackDelivery(RunId RunId, SourceEditAnalysis Analysis);

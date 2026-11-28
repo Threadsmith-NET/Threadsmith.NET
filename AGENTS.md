@@ -9,7 +9,7 @@ This file defines repository-wide rules for AI coding agents.
 
 ## Baseline
 
-- **Runtime:** .NET 10 LTS, C# (`<LangVersion>latest</LangVersion>`). ADR-1.
+- **Runtime:** .NET 11 STS, C# (`<LangVersion>latest</LangVersion>`). ADR-64 supersedes ADR-1.
 - **Nullable:** enabled solution-wide by `Directory.Build.props`; G-1 owns null safety and test-project exceptions.
 - **Central Package Management:** all external package versions are pinned in `Directory.Packages.props`. Add packages there, not with inline versions.
 - **Solution:** `src/Threadsmith.sln` (classic `.sln` format). Product projects live under `src/`; tests under `tests/`; throwaway spikes under `spikes/`.
@@ -30,6 +30,9 @@ This file defines repository-wide rules for AI coding agents.
 
 - **Use the active Git checkout.** Confirm that `git rev-parse --show-toplevel` matches the user's active checkout before edits, builds, tests, or publishing. Work directly there; do not substitute copied source trees, snapshots, or another checkout found by name.
 - **Read before writing.** Inspect existing code before proposing new abstractions.
+- **Prefer native tools over shell file operations.** Use Threadsmith's native tools for reading, searching, editing, and writing files. Use `run_process` for SDK commands, builds, tests, and approved repository scripts. Do not use shell cmdlets such as `Set-Content`, `Add-Content`, or `Out-File` for file changes; capture command output and save it through the appropriate native file tool.
+- **Adapt to command-policy denials.** Choose an available permitted native tool rather than retrying the same command, requesting broader permissions, or substituting another shell filesystem API when that tool can complete the task.
+- **Distinguish script execution from direct shell commands.** An approved repository script may use those cmdlets internally. Do not confuse that with submitting them directly through `run_process`, or infer that a script was blocked merely because its source contains a denied cmdlet. Report the actual launch and exit result.
 - **Write deterministic tests (G-24).** Test outcomes must not depend on runner speed, arbitrary wall-clock budgets, sleeps, polling limits, or inherited production/SDK deadlines. Use observable completion, explicit barriers, test-runner cancellation, and controllable clocks for deadline behavior. Respect mutable-state ownership when taking snapshots; a queue acknowledgement is not proof that rendering or background work finished. Never fix flakes by increasing timeouts or retrying until green.
 - **Review test fixtures for CI independence before running them.** Trace nested deadlines (including regex matching), shared resources, ambient machine configuration, and the exact producer/phase of completion events. Force competing completion orders with barriers. Keep functional semantics separate from timeout configuration and failure-handling tests; use scoped dependencies, never process-wide test switches. G-24 and `CONTRIBUTING.md` describe the required review and validation evidence.
 - **Don't Repeat Yourself (DRY).** Reuse the established execution path and extend it when needed. An alternate path requires a concrete technical reason; special authorization or context alone does not justify separate lifecycle, tool, delegation, or presentation machinery. Prefer extend existing classes, implement existing interfaces (extend if needed). 

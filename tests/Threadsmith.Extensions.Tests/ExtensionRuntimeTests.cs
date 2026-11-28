@@ -115,7 +115,7 @@ public sealed class ExtensionRuntimeTests
         var bin = AppContext.BaseDirectory;
         var repoRoot = Path.GetFullPath(Path.Combine(bin, "..", "..", "..", "..", ".."));
         var configuration = bin.Contains("Debug", StringComparison.Ordinal) ? "Debug" : "Release";
-        return Path.Combine(repoRoot, "tests", "Threadsmith.Extensions.Tests", "Fixtures", fixtureProjectDirName, "bin", configuration, "net10.0");
+        return Path.Combine(repoRoot, "tests", "Threadsmith.Extensions.Tests", "Fixtures", fixtureProjectDirName, "bin", configuration, "net11.0");
     }
 
     private static string ResolveProjectOutput(string projectDir, string assemblyName)
@@ -123,7 +123,7 @@ public sealed class ExtensionRuntimeTests
         var bin = AppContext.BaseDirectory;
         var repoRoot = Path.GetFullPath(Path.Combine(bin, "..", "..", "..", "..", ".."));
         var configuration = bin.Contains("Debug", StringComparison.Ordinal) ? "Debug" : "Release";
-        return Path.Combine(repoRoot, "samples", "extensions", projectDir, "bin", configuration, "net10.0");
+        return Path.Combine(repoRoot, "samples", "extensions", projectDir, "bin", configuration, "net11.0");
     }
 }
 

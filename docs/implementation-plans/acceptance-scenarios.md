@@ -142,6 +142,7 @@ These stable scenarios are end-to-end product-behavior specifications. Active im
 2. Confirm the write is reported as applied and compiler findings identify generation, coverage and pending/omitted analysis.
 3. Repair the relevant source through another ordinary edit call and confirm errors resolve on the matching generation.
 4. Explicitly invoke build/test validation and confirm failed or omitted checks cannot establish successful acceptance; ordinary response completion does not start these checks.
+5. Produce more retained findings than fit one feedback message. Confirm the next model request receives bounded details with full measured totals and explicit delivery omissions. Query omitted findings through `diagnostic_query` using the supplied effect, revision and owning run, optional project/file/code filters and returned offsets. Confirm another session/workspace or superseded revision cannot supply a mixed page, and truncation never changes failed or incomplete validation into success.
 
 **Verifies:** advisory findings remain actionable across edits without rejecting valid writes or turning introduced errors into an ignored baseline.
 

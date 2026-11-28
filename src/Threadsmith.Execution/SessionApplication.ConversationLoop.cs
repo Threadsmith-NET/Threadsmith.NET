@@ -57,7 +57,7 @@ public sealed partial class SessionApplication
             return;
         }
 
-        SourceEditAnalysis? deferredFeedback = null;
+        SourceEditFeedbackDelivery? deferredFeedback = null;
         SourceEditAnalysis? feedbackAwaitingReview = null;
         for (var modelRound = 1; maximumModelRounds <= 0 || modelRound <= maximumModelRounds; modelRound++)
         {
@@ -66,13 +66,14 @@ public sealed partial class SessionApplication
             // Finish pending edit checks before the model chooses its next tools, including
             // builds and tests. Reuse the final-feedback owner, deadline and cancellation.
             var boundaryFeedback = deferredFeedback ?? (_sourceEdits is null ? null
-                : await _sourceEdits.WaitForFinalFeedbackAsync(
+                : await _sourceEdits.WaitForFinalFeedbackDeliveryAsync(
                     registration.SessionId,
                     runId,
                     _sessions.TryGetValue(registration.SessionId, out var session) && session.Goal is not null,
                     cancellationToken));
-            if (boundaryFeedback is { } feedback)
+            if (boundaryFeedback is { } feedbackDelivery)
             {
+                var feedback = feedbackDelivery.Analysis;
                 if (deferredFeedback is null)
                 {
                     await _events.PublishAsync(
@@ -82,6 +83,15 @@ public sealed partial class SessionApplication
 
                 deferredFeedback = null;
                 feedbackAwaitingReview = feedback;
+                var projectedFeedback = SourceEditAnalysisProjection.Create(SourceEditAnalysisProjection.Bound(feedback));
+                projectedFeedback["Recovery"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Tool"] = "diagnostic_query",
+                    ["editEffectId"] = feedback.EffectId,
+                    ["editRevision"] = feedback.Revision,
+                    ["runId"] = feedbackDelivery.RunId.Value,
+                    ["diagnosticOffset"] = 0,
+                };
                 loopState.CommitStandaloneMessage(
                     modelRound,
                     new ModelMessage
@@ -94,7 +104,7 @@ public sealed partial class SessionApplication
                             {
                                 Content = _prompts.Render(PromptFileNames.ContextSourceEditFeedback, new Dictionary<string, string>(StringComparer.Ordinal)
                                 {
-                                    ["FeedbackJson"] = _sanitizer.Sanitize(SourceEditAnalysisProjection.Create(feedback).ToJsonString()),
+                                    ["FeedbackJson"] = _sanitizer.Sanitize(projectedFeedback.ToJsonString()),
                                 }),
                             },
                         ],
@@ -279,8 +289,9 @@ public sealed partial class SessionApplication
                     continue;
                 }
 
-                var finalFeedback = _sourceEdits is null ? null
-                    : await _sourceEdits.WaitForFinalFeedbackAsync(registration.SessionId, runId, activeGoal is not null, cancellationToken);
+                var finalFeedbackDelivery = _sourceEdits is null ? null
+                    : await _sourceEdits.WaitForFinalFeedbackDeliveryAsync(registration.SessionId, runId, activeGoal is not null, cancellationToken);
+                var finalFeedback = finalFeedbackDelivery?.Analysis;
                 if (_sourceEdits is not null && finalFeedback is not null)
                 {
                     var needsReview = activeGoal is null || _sourceEdits.NeedsGoalFeedbackReview(registration.SessionId, finalFeedback);
@@ -300,7 +311,7 @@ public sealed partial class SessionApplication
                         && (maximumModelRounds <= 0 || modelRound < maximumModelRounds))
                     {
                         // Evidence completed during this response must reach the model before it finishes.
-                        deferredFeedback = finalFeedback;
+                        deferredFeedback = finalFeedbackDelivery;
                         if (!outcome.TextRetainedInToolGroup && !string.IsNullOrWhiteSpace(outcome.TextOutput))
                         {
                             loopState.CommitStandaloneMessage(

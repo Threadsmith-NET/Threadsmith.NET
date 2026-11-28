@@ -2,6 +2,7 @@ namespace Threadsmith.Mutations.Tests;
 
 using Threadsmith.Core;
 using Threadsmith.Execution;
+using Threadsmith.Tools;
 using Xunit;
 
 /// <summary>Verifies concise completion notices independently of disk effects and execution timing.</summary>

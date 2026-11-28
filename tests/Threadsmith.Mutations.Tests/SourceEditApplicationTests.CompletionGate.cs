@@ -138,6 +138,8 @@ public sealed partial class SourceEditApplicationTests
         var outcome = await edits.RecordRunOutcomeAsync(fixture.SessionId, fixture.RunId, ExecutionCheckpointPhase.Completed, ct);
 
         Assert.Equal(ExecutionCheckpointPhase.Failed, outcome!.Status);
+        Assert.Contains(outcome.ResidualRisks, risk => risk == "Validation incomplete: final semantic feedback was not reviewed before the run ended.");
+        Assert.DoesNotContain(outcome.ResidualRisks, risk => risk.Contains("round budget", StringComparison.Ordinal));
     }
 
     private static SourceEditAnalysis CreateCleanCompletionAnalysis(AdvisoryAnalyzer analyzer)

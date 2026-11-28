@@ -219,7 +219,28 @@ public sealed record DiagnosticQueryItem(
 public sealed record DiagnosticQueryResult(
     IReadOnlyList<DiagnosticQueryItem> Items,
     int Total,
-    string? ContinuationToken);
+    string? ContinuationToken)
+{
+    /// <summary>Bounded advisory edit evidence, when querying the semantic owner instead of native runs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SourceEditAnalysis? EditAnalysis { get; init; }
+
+    /// <summary>Offset in the filtered edit diagnostics, independent of native-run continuation tokens.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DiagnosticOffset { get; init; }
+
+    /// <summary>Next offset for this exact edit revision, or null when the filtered results are exhausted.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? NextDiagnosticOffset { get; init; }
+
+    /// <summary>Whether diagnostic strings were shortened for model delivery.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DiagnosticTextTruncated { get; init; }
+
+    /// <summary>Scope notes omitted from this page, without changing measured analysis coverage.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? OmittedScopeDetailCount { get; init; }
+}
 
 /// <summary>Atomic exact trait selector for test discovery.</summary>
 public sealed record TestTraitSelector

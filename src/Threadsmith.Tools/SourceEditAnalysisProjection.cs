@@ -1,5 +1,6 @@
-namespace Threadsmith.Execution;
+namespace Threadsmith.Tools;
 
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Threadsmith.Core;
@@ -7,6 +8,101 @@ using Threadsmith.Core;
 /// <summary>Projects advisory evidence without presenting unmeasured error counts as validation.</summary>
 internal static class SourceEditAnalysisProjection
 {
+    /// <summary>UTF-8 ceiling for one automatic feedback payload, excluding its fixed prompt envelope.</summary>
+    internal const int MaximumFeedbackBytes = 16 * 1024;
+
+    /// <summary>Bounds model delivery without changing the semantic owner's retained evidence.</summary>
+    public static SourceEditFeedbackPage Bound(SourceEditAnalysis analysis, bool prioritize = true)
+    {
+        var textTruncated = false;
+        string BoundText(string value, int maximum)
+        {
+            if (value.Length <= maximum)
+            {
+                return value;
+            }
+
+            textTruncated = true;
+            return value[..maximum] + "…";
+        }
+
+        SourceEditDiagnostic BoundFinding(SourceEditDiagnostic item, int maximumMessage, int maximumIdentity, int maximumPath) => item with
+        {
+            Code = BoundText(item.Code, maximumIdentity),
+            Message = BoundText(item.Message, maximumMessage),
+            File = item.File is null ? null : BoundText(item.File, maximumPath),
+            Project = BoundText(item.Project, maximumIdentity),
+            TargetFramework = BoundText(item.TargetFramework, maximumIdentity),
+            Origin = BoundText(item.Origin, maximumIdentity),
+            Producer = BoundText(item.Producer, maximumIdentity),
+            AnalyzerIdentity = item.AnalyzerIdentity is null ? null : BoundText(item.AnalyzerIdentity, maximumIdentity),
+        };
+
+        // Bound before serialization: neither a diagnostic flood nor a single huge string
+        // may allocate the full model-facing JSON tree. The original snapshot stays intact.
+        var findings = prioritize
+            ? analysis.Diagnostics.OrderBy(item => item.Severity == DiagnosticSeverity.Error ? 0 : item.Severity == DiagnosticSeverity.Warning ? 1 : 2)
+                .ThenBy(item => item.Origin == "introduced" ? 0 : item.Origin == "unknown" ? 1 : 2)
+                .DistinctBy(item => item with { Line = null, Column = null })
+            : analysis.Diagnostics.AsEnumerable();
+        var selected = findings.Take(64).Select(item => BoundFinding(item, 2048, 256, 1024)).ToArray();
+        var omittedScopeDetails = Math.Max(0, analysis.Omissions.Count - 8) + Math.Max(0, analysis.Analyzers.Omissions.Count - 8);
+        var bounded = analysis with
+        {
+            Diagnostics = selected,
+            Omissions = analysis.Omissions.Take(8).Select(item => BoundText(item, 512)).ToArray(),
+            Analyzers = analysis.Analyzers with
+            {
+                Status = BoundText(analysis.Analyzers.Status, 128),
+                FailureReason = analysis.Analyzers.FailureReason is null ? null : BoundText(analysis.Analyzers.FailureReason, 512),
+                Omissions = analysis.Analyzers.Omissions.Take(8).Select(item => BoundText(item, 512)).ToArray(),
+            },
+        };
+        while (true)
+        {
+            bounded = bounded with { FindingProjectionTruncated = analysis.FindingProjectionTruncated || selected.Length < analysis.Diagnostics.Count || textTruncated };
+            var page = new SourceEditFeedbackPage(bounded, analysis.Diagnostics.Count - selected.Length, omittedScopeDetails, textTruncated);
+
+            // Reserve room for the fixed recovery selector and transport framing added by callers.
+            if (Encoding.UTF8.GetByteCount(Create(page).ToJsonString()) <= MaximumFeedbackBytes - 1024)
+            {
+                return page;
+            }
+
+            selected = [.. selected.Take(selected.Length / 2)];
+            bounded = bounded with { Diagnostics = selected };
+            if (selected.Length == 0)
+            {
+                omittedScopeDetails += bounded.Omissions.Count + bounded.Analyzers.Omissions.Count;
+
+                // A nonempty page must advance even when escaped strings or scope notes
+                // consume the normal allowance. Keep one smaller finding before dropping it.
+                selected = analysis.Diagnostics.Count == 0 ? [] : [BoundFinding(findings.First(), 512, 128, 256)];
+                bounded = bounded with
+                {
+                    Diagnostics = selected,
+                    Omissions = [],
+                    Analyzers = bounded.Analyzers with
+                    {
+                        Omissions = [],
+                        FailureReason = bounded.Analyzers.FailureReason is null ? null : BoundText(bounded.Analyzers.FailureReason, 128),
+                    },
+                };
+            }
+        }
+    }
+
+    /// <summary>Marks delivery omissions independently of retained evidence and measured coverage.</summary>
+    public static JsonObject Create(SourceEditFeedbackPage page)
+    {
+        var result = Create(page.Analysis);
+        result["IncludedDiagnosticCount"] = page.Analysis.Diagnostics.Count;
+        result["OmittedDiagnosticCount"] = page.OmittedDiagnosticCount;
+        result["OmittedScopeDetailCount"] = page.OmittedScopeDetailCount;
+        result["DiagnosticTextTruncated"] = page.TextTruncated;
+        return result;
+    }
+
     /// <summary>Finds new errors or warnings relative to the bounded diagnostics already supplied for the same edit.</summary>
     public static bool HasNewActionableFindings(SourceEditAnalysis analysis, SourceEditAnalysis reviewed)
     {
@@ -274,3 +370,6 @@ internal static class SourceEditAnalysisProjection
         return detail.Length > 360 ? detail[..360] + "…" : detail;
     }
 }
+
+/// <summary>Bounded delivery only; the original analysis remains owned by the semantic engine.</summary>
+internal sealed record SourceEditFeedbackPage(SourceEditAnalysis Analysis, int OmittedDiagnosticCount, int OmittedScopeDetailCount, bool TextTruncated);

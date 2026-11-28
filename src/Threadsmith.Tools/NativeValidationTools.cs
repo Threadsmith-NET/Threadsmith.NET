@@ -221,6 +221,15 @@ public sealed record DiagnosticQueryInput : IConceptToolInput
     /// <summary>Optional owning run identity.</summary>
     public Guid? RunId { get; init; }
 
+    /// <summary>Exact applied edit identity from automatic feedback; reads retained advisory evidence without a build.</summary>
+    public Guid? EditEffectId { get; init; }
+
+    /// <summary>Exact semantic revision from that feedback; prevents pages from mixing snapshots.</summary>
+    public long? EditRevision { get; init; }
+
+    /// <summary>Zero-based offset into filtered edit diagnostics; use the returned nextDiagnosticOffset.</summary>
+    public int DiagnosticOffset { get; init; }
+
     /// <summary>Optional exact project.</summary>
     public string? Project { get; init; }
 
@@ -249,9 +258,10 @@ public sealed class DiagnosticQueryTool : Tool<DiagnosticQueryInput, DiagnosticQ
     private readonly NativeValidationModelProjection _projection;
     private readonly ToolDefinition _definition;
     private readonly INativeValidationToolService _service;
+    private readonly ISourceEditAnalyzer? _editAnalyzer;
 
     /// <summary>Initializes a new instance of the <see cref="DiagnosticQueryTool"/> class.</summary>
-    public DiagnosticQueryTool(INativeValidationToolService service, IPromptLoader promptLoader, ValidationResourceLimits? limits = null)
+    public DiagnosticQueryTool(INativeValidationToolService service, IPromptLoader promptLoader, ValidationResourceLimits? limits = null, ISourceEditAnalyzer? editAnalyzer = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         _projection = new NativeValidationModelProjection(limits);
@@ -262,6 +272,7 @@ public sealed class DiagnosticQueryTool : Tool<DiagnosticQueryInput, DiagnosticQ
             RepositoryTrustLevel.TrustedRead,
             executable: false);
         _service = service;
+        _editAnalyzer = editAnalyzer;
     }
 
     /// <inheritdoc />
@@ -273,6 +284,13 @@ public sealed class DiagnosticQueryTool : Tool<DiagnosticQueryInput, DiagnosticQ
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (input.EditEffectId is { } effectId)
+        {
+            ValidateInput(input);
+            return QueryEditDiagnostics(input, context, effectId, cancellationToken);
+        }
+
         var query = new DiagnosticQuery
         {
             InvocationId = input.InvocationId,
@@ -307,6 +325,20 @@ public sealed class DiagnosticQueryTool : Tool<DiagnosticQueryInput, DiagnosticQ
     /// <inheritdoc />
     protected override void ValidateInput(DiagnosticQueryInput input)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(input.DiagnosticOffset);
+        if (input.EditEffectId is { } effectId)
+        {
+            if (effectId == Guid.Empty || input.EditRevision is null or < 0
+                || input.InvocationId is not null || input.ContinuationToken is not null || input.BaselineClass is not null)
+            {
+                throw new ToolArgumentValidationException("Edit diagnostic queries require an exact editEffectId and editRevision; native invocation, baseline and continuation selectors cannot be combined with them.");
+            }
+        }
+        else if (input.EditRevision is not null || input.DiagnosticOffset != 0)
+        {
+            throw new ToolArgumentValidationException("Edit revision and diagnostic offset require editEffectId.");
+        }
+
         if (input.ContinuationToken is { Length: > 128 })
         {
             throw new ArgumentOutOfRangeException(nameof(input), "Diagnostic continuation token exceeds the host limit.");
@@ -343,6 +375,78 @@ public sealed class DiagnosticQueryTool : Tool<DiagnosticQueryInput, DiagnosticQ
         {
             return false;
         }
+    }
+
+    private ToolExecution<DiagnosticQueryResult> QueryEditDiagnostics(
+        DiagnosticQueryInput input,
+        ToolExecutionContext context,
+        Guid effectId,
+        CancellationToken cancellationToken)
+    {
+        if (context.Invocation.IsChildAgent || context.Invocation.WorkspaceId is not { } workspaceId || _editAnalyzer is null)
+        {
+            throw new ToolArgumentValidationException("Retained edit diagnostics require the owning parent session and semantic workspace.");
+        }
+
+        var analysis = _editAnalyzer.GetLatestAnalysis(context.SessionId, input.RunId is { } run ? new RunId(run) : context.RunId, workspaceId, effectId)
+            ?? throw new ToolArgumentValidationException("The requested edit diagnostics are no longer retained for this session, run and workspace.");
+        if (analysis.EffectId != effectId || analysis.Revision != input.EditRevision)
+        {
+            throw new ToolArgumentValidationException("The requested edit revision is no longer current; review the latest feedback before paging its diagnostics.");
+        }
+
+        var pathAccess = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var filterFile = input.File?.Replace('\\', '/');
+        bool Matches(SourceEditDiagnostic item)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if ((input.Project is not null && !string.Equals(item.Project, input.Project, StringComparison.OrdinalIgnoreCase))
+                || (filterFile is not null && !string.Equals(item.File?.Replace('\\', '/'), filterFile, StringComparison.Ordinal))
+                || (input.Code is not null && !string.Equals(item.Code, input.Code, StringComparison.Ordinal))
+                || (input.Severity is { } severity && item.Severity != severity)
+                || (input.Origin is { } origin && item.Producer != (origin == DiagnosticOrigin.Compiler ? "compiler" : "analyzer")))
+            {
+                return false;
+            }
+
+            if (item.File is null)
+            {
+                return true;
+            }
+
+            if (pathAccess.TryGetValue(item.File, out var allowed))
+            {
+                return allowed;
+            }
+
+            try
+            {
+                _ = ToolPathRules.NormalizeAndValidate(item.File, context.Invocation);
+                allowed = true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                allowed = false;
+            }
+
+            pathAccess.Add(item.File, allowed);
+            return allowed;
+        }
+
+        var matches = analysis.Diagnostics.Where(Matches);
+        var total = matches.Count();
+        var page = SourceEditAnalysisProjection.Bound(analysis with { Diagnostics = matches.Skip(input.DiagnosticOffset).Take(64).ToArray() }, prioritize: false);
+        var next = input.DiagnosticOffset + page.Analysis.Diagnostics.Count;
+        var result = new DiagnosticQueryResult([], total, null)
+        {
+            EditAnalysis = page.Analysis,
+            DiagnosticOffset = input.DiagnosticOffset,
+            NextDiagnosticOffset = next < total ? next : null,
+            DiagnosticTextTruncated = page.TextTruncated,
+            OmittedScopeDetailCount = page.OmittedScopeDetailCount,
+        };
+        var truncated = next < total || page.TextTruncated || page.OmittedScopeDetailCount > 0;
+        return new(result, [new ToolProvenanceSource("source-edit-analysis", effectId.ToString("D"))], truncated, ModelResultContent: _projection.Create(result, truncated));
     }
 }
 
@@ -716,6 +820,16 @@ internal sealed class NativeValidationModelProjection
     /// <summary>Projects one diagnostic page without repeated run provenance.</summary>
     internal string Create(DiagnosticQueryResult result, bool isTruncated)
     {
+        if (result.EditAnalysis is { } editAnalysis)
+        {
+            var projected = SourceEditAnalysisProjection.Create(new SourceEditFeedbackPage(
+                editAnalysis, result.Total - editAnalysis.Diagnostics.Count, result.OmittedScopeDetailCount ?? 0, result.DiagnosticTextTruncated ?? false));
+            projected["TotalMatchingDiagnostics"] = result.Total;
+            projected["DiagnosticOffset"] = result.DiagnosticOffset;
+            projected["NextDiagnosticOffset"] = result.NextDiagnosticOffset;
+            return projected.ToJsonString();
+        }
+
         var bounds = new TextBounds();
         return JsonSerializer.Serialize(
             new

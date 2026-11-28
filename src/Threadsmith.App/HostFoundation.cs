@@ -1195,7 +1195,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             new DotNetBuildTool(nativeValidation, promptLoader, operationalLimits.Validation),
             new DotNetAnalyzerTool(nativeValidation, promptLoader, operationalLimits.Validation),
             new DotNetFormatCheckTool(nativeValidation, promptLoader, operationalLimits.Validation),
-            new DiagnosticQueryTool(nativeValidation, promptLoader, operationalLimits.Validation),
+            new DiagnosticQueryTool(nativeValidation, promptLoader, operationalLimits.Validation, semanticEngines),
             new TestDiscoveryTool(nativeValidation, promptLoader, operationalLimits.Validation),
             new TargetedTestTool(nativeValidation, promptLoader, operationalLimits.Validation),
             new CodeExploreOutputFormattingTool(

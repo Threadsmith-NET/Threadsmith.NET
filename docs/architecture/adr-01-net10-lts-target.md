@@ -1,6 +1,6 @@
 # ADR-1: .NET 10 LTS target
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-64](adr-64-net11-sts-toolchain-baseline.md)
 - **Date:** 2026-07-31
 - **Strategy source:** §6 (Technology Choices), §29 (ADR 1)
 - **Validated by:** all M0 spikes (`spikes/`)

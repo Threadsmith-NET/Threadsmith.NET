@@ -49,18 +49,22 @@ public sealed partial class SourceEditApplicationTests
         var second = await tool.ExecuteAsync(input with { DiagnosticOffset = first.Value.NextDiagnosticOffset!.Value }, context, ct);
         var last = await tool.ExecuteAsync(input with { DiagnosticOffset = second.Value.NextDiagnosticOffset!.Value }, context, ct);
 
-        Assert.Equal(130, first.Value.Total);
-        Assert.Equal(64, first.Value.EditAnalysis!.Diagnostics.Count);
-        Assert.Equal(65, second.Value.EditAnalysis!.Diagnostics[0].Line);
+        Assert.Null(first.Value.Total);
+        Assert.Equal(63, first.Value.EditAnalysis!.Diagnostics.Count);
+        Assert.Equal(64, first.Value.NextDiagnosticOffset);
+        Assert.Equal(64, second.Value.EditAnalysis!.Diagnostics[0].Line);
         Assert.Equal(130, last.Value.EditAnalysis!.Diagnostics[^1].Line);
         Assert.Null(last.Value.NextDiagnosticOffset);
         Assert.Equal(132, first.Value.EditAnalysis.CurrentErrors);
         Assert.True(first.IsTruncated);
         Assert.True(Encoding.UTF8.GetByteCount(first.ModelResultContent!) <= SourceEditAnalysisProjection.MaximumFeedbackBytes);
         using var projected = JsonDocument.Parse(first.ModelResultContent!);
-        Assert.Equal(66, projected.RootElement.GetProperty("OmittedDiagnosticCount").GetInt32());
+        Assert.Equal(JsonValueKind.Null, projected.RootElement.GetProperty("OmittedDiagnosticCount").ValueKind);
+        Assert.Equal(JsonValueKind.Null, projected.RootElement.GetProperty("TotalMatchingDiagnostics").ValueKind);
         Assert.Equal(analysis.Diagnostics, analyzer.Analysis.Diagnostics);
-        Assert.Equal(130, (await tool.ExecuteAsync(input with { File = null }, context, ct)).Value.Total);
+        var unrestricted = await tool.ExecuteAsync(input with { File = null, DiagnosticOffset = 128 }, context, ct);
+        Assert.Equal(3, unrestricted.Value.EditAnalysis!.Diagnostics.Count);
+        Assert.DoesNotContain(unrestricted.Value.EditAnalysis.Diagnostics, item => item.File == "../Outside.cs");
 
         await Assert.ThrowsAsync<ToolArgumentValidationException>(() => tool.ExecuteAsync(input with { EditRevision = 80 }, context, ct));
         await Assert.ThrowsAsync<ToolArgumentValidationException>(() => tool.ExecuteAsync(input with { RunId = Guid.NewGuid() }, context, ct));

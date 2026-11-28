@@ -1,4 +1,4 @@
-namespace Threadsmith.SemanticFixtures.Roslyn59;
+namespace Threadsmith.SemanticFixtures.Roslyn512;
 
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
@@ -12,8 +12,8 @@ public sealed class SemanticFixtureAnalyzer : DiagnosticAnalyzer
 {
     private static readonly DiagnosticDescriptor ProbeRule = new(
         "TS1170",
-        "Roslyn 5.9 analyzer probe",
-        "The Roslyn 5.9 analyzer probe loaded successfully",
+        "Roslyn 5.12 analyzer probe",
+        "The Roslyn 5.12 analyzer probe loaded successfully",
         "Compatibility",
         DiagnosticSeverity.Info,
         isEnabledByDefault: true);

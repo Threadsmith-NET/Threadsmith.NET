@@ -305,7 +305,7 @@ public sealed class CapabilityRegistryTests
         var bin = AppContext.BaseDirectory;
         var repoRoot = Path.GetFullPath(Path.Combine(bin, "..", "..", "..", "..", ".."));
         var configuration = bin.Contains("Debug", StringComparison.Ordinal) ? "Debug" : "Release";
-        return Path.Combine(repoRoot, "samples", "extensions", "MinimalToolExtension", "bin", configuration, "net10.0");
+        return Path.Combine(repoRoot, "samples", "extensions", "MinimalToolExtension", "bin", configuration, "net11.0");
     }
 
     private static string ResolveFixtureOutputDirectory(string fixtureDirectory, string assemblyFileName)
@@ -321,7 +321,7 @@ public sealed class CapabilityRegistryTests
             fixtureDirectory,
             "bin",
             configuration,
-            "net10.0");
+            "net11.0");
         Assert.True(File.Exists(Path.Combine(output, assemblyFileName)));
         return output;
     }

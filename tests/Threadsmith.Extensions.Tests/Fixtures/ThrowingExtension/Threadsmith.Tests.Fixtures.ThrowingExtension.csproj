@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>Threadsmith.Tests.Fixtures.Throwing</RootNamespace>
     <Description>Fixture extension whose activation throws, exercising host-survives-activation-failure (strategy §17.26, plan-15).</Description>
     <IsPackable>false</IsPackable>

@@ -66,7 +66,7 @@ internal static class IntegrationComposition
         }
         else
         {
-            await Console.Error.WriteLineAsync(diagnostic);
+            await Console.Error.WriteLineAsync(diagnostic.AsMemory(), cancellationToken);
         }
 
         return extensionHost;
@@ -177,8 +177,7 @@ internal static class IntegrationComposition
                             RepositoryPath = capturedPolicy?.RepositoryPath ?? repositoryRoot,
                             SecurityPolicy = capturedPolicy,
                             PolicyBinding = policyBinding,
-                            TrustLevel = capturedPolicy is { MaximumTrust: < RepositoryTrustLevel.TrustedRead }
-                                ? capturedPolicy.MaximumTrust : RepositoryTrustLevel.TrustedRead,
+                            TrustLevel = capturedPolicy is { MaximumTrust: < RepositoryTrustLevel.TrustedRead } ? capturedPolicy.MaximumTrust : RepositoryTrustLevel.TrustedRead,
                             ApprovedRoots = ["."],
                             AllowedNetworkHosts = capturedPolicy?.AllowedNetworkHosts.ToArray() ?? trustedConfiguration
                                 .GetSection("tools:allowedNetworkHosts").Get<string[]>() ?? [],

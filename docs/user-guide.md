@@ -38,7 +38,7 @@ This guide documents the currently implemented user-facing behavior. Features de
 
 Threadsmith can run from source or from a self-contained release artifact. Source builds require:
 
-- .NET 10 SDK;
+- .NET 11 SDK selected by `global.json` (11.0.100 or a later 11.0.1xx patch);
 - PowerShell for the commands shown in this guide;
 - a terminal with clipboard support for the best interactive experience;
 - a model endpoint only when using a configured non-fake model profile.
@@ -58,7 +58,7 @@ To validate the complete repository:
 dotnet test --solution src\Threadsmith.sln
 ```
 
-Threadsmith uses centrally pinned dependencies and targets .NET 10. If the SDK cannot select the target framework, confirm `dotnet --info` reports an installed .NET 10 SDK.
+Threadsmith uses centrally pinned dependencies and targets .NET 11. If the SDK cannot select the target framework, confirm `dotnet --version` selects the 11.0.1xx feature band; use `dotnet --info` and `dotnet --list-sdks` to diagnose installed SDKs.
 
 Self-contained Windows x64/ARM64 setup executables, Linux x64/ARM64 archives, and macOS Intel/Apple-silicon packages include the matching .NET runtime. Verify the release checksum and select the artifact matching the operating system and architecture. Linux archive installation refuses symbolic-link prefixes, unrelated existing launchers, and non-empty directories that lack an exact matching `.threadsmith-install-root` ownership marker; a first install may target only an absent or empty directory. See [release packaging and publication](operations/release-packaging.md) for platform commands and verification details.
 
@@ -128,8 +128,8 @@ Build once and run the application DLL directly:
 
 ```powershell
 dotnet build src\Threadsmith.sln
-dotnet src\Threadsmith.App\bin\Debug\net10.0\Threadsmith.App.dll --tui
-dotnet src\Threadsmith.App\bin\Debug\net10.0\Threadsmith.App.dll "inspect this repository"
+dotnet src\Threadsmith.App\bin\Debug\net11.0\Threadsmith.App.dll --tui
+dotnet src\Threadsmith.App\bin\Debug\net11.0\Threadsmith.App.dll "inspect this repository"
 ```
 
 ### Customizing deployed prompts

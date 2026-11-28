@@ -12,11 +12,11 @@ public static class SemanticToolchainArchitectureTests
 
     /// <summary>The repository SDK and all direct Roslyn packages move as one exact family.</summary>
     [Fact]
-    public static void RepositoryPinsOneRoslyn59AndSdk104xxToolchain()
+    public static void RepositoryPinsOneRoslyn512AndSdk1101xxToolchain()
     {
         using var globalJson = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepositoryRoot, "global.json")));
         var sdk = globalJson.RootElement.GetProperty("sdk");
-        Assert.Equal("10.0.404", sdk.GetProperty("version").GetString());
+        Assert.Equal("11.0.100", sdk.GetProperty("version").GetString());
         Assert.Equal("latestPatch", sdk.GetProperty("rollForward").GetString());
 
         var packages = XDocument.Load(Path.Combine(RepositoryRoot, "Directory.Packages.props"))
@@ -36,7 +36,7 @@ public static class SemanticToolchainArchitectureTests
             "Microsoft.CodeAnalysis.Workspaces.MSBuild",
         };
         Assert.Equal(expected.Order(StringComparer.Ordinal), packages.Keys.Order(StringComparer.Ordinal));
-        Assert.All(packages.Values, version => Assert.Equal("5.9.0", version));
+        Assert.All(packages.Values, version => Assert.Equal("5.12.0", version));
     }
 
     /// <summary>Only the locator may supply MSBuild behavior; framework references stay compile-only.</summary>

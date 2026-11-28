@@ -372,4 +372,4 @@ internal static class SourceEditAnalysisProjection
 }
 
 /// <summary>Bounded delivery only; the original analysis remains owned by the semantic engine.</summary>
-internal sealed record SourceEditFeedbackPage(SourceEditAnalysis Analysis, int OmittedDiagnosticCount, int OmittedScopeDetailCount, bool TextTruncated);
+internal sealed record SourceEditFeedbackPage(SourceEditAnalysis Analysis, int? OmittedDiagnosticCount, int OmittedScopeDetailCount, bool TextTruncated);

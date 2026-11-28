@@ -1367,7 +1367,7 @@ Run scenarios A and H on Windows Terminal and one common Linux terminal, recordi
 ### MTP-140 — real stdio connect, invoke, and forced shutdown
 
 1. Build `tests/Threadsmith.McpTransports.Tests/Threadsmith.McpTransports.Tests.csproj`.
-2. Run `tests\\Threadsmith.McpTransports.Tests\\bin\\Debug\\net10.0\\Threadsmith.McpTransports.Tests.exe` without live HTTP variables.
+2. Run `tests\\Threadsmith.McpTransports.Tests\\bin\\Debug\\net11.0\\Threadsmith.McpTransports.Tests.exe` without live HTTP variables.
 3. Inspect the stdio echo and hung-shutdown results.
 
 Expected: the in-repo server performs a real SDK handshake, imports `echo`, returns the supplied message through `McpImportedTool`, disconnects cleanly, and the controlled hung server process is absent after the bounded drain/kill timeout. HTTP live verification is skipped with setup guidance.

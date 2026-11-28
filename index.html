@@ -205,7 +205,7 @@
             Explore the source
           </a>
         </div>
-        <p class="hero-note"><span>Apache 2.0</span><span>Full Beta · actively evolving</span><span>.NET 10</span></p>
+        <p class="hero-note"><span>Apache 2.0</span><span>Full Beta · actively evolving</span><span>.NET 11</span></p>
       </div>
       <div>
         <div class="workbench">
@@ -337,13 +337,14 @@
       <div>
         <div class="eyebrow">Built in the open</div>
         <h2 id="start-title">Bring a solution.<br>Start a conversation.</h2>
-        <p>Build from source with the .NET 10 SDK. Configure your model provider, choose your repository's trust level, and open the terminal.</p>
+        <p>Build from source with the .NET 11 SDK selected by <code>global.json</code>. Configure your model provider, choose your repository's trust level, and open the terminal.</p>
         <div class="actions"><a class="button primary" href="https://github.com/Threadsmith-NET/Threadsmith.NET#quick-start">Read the quick start <span aria-hidden="true">↗</span></a></div>
       </div>
       <div class="codebox">
-        <div class="code-top"><span>FROM SOURCE / .NET 10 SDK</span><button id="copy" type="button" aria-label="Copy quick-start commands">Copy</button></div>
+        <div class="code-top"><span>FROM SOURCE / .NET 11 SDK</span><button id="copy" type="button" aria-label="Copy quick-start commands">Copy</button></div>
         <pre tabindex="0" aria-label="Quick-start commands"><code id="commands">git clone https://github.com/Threadsmith-NET/Threadsmith.NET.git
 cd Threadsmith.NET
+dotnet restore src/Threadsmith.sln
 dotnet build src/Threadsmith.sln
 dotnet run --project src/Threadsmith.App -- --tui</code></pre>
         <div class="code-note" id="copy-status" role="status">Build and launch against Threadsmith's own repository.</div>

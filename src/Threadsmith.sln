@@ -107,7 +107,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Threadsmith.Models.Anthropi
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Threadsmith.AnthropicProvider.Tests", "..\tests\Threadsmith.AnthropicProvider.Tests\Threadsmith.AnthropicProvider.Tests.csproj", "{FA45CC76-1C36-4F11-841E-B03315BA4265}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Threadsmith.SemanticFixtures.Roslyn59", "..\tests\Threadsmith.SemanticFixtures.Roslyn59\Threadsmith.SemanticFixtures.Roslyn59.csproj", "{A1170000-0000-4000-8000-000000000117}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Threadsmith.SemanticFixtures.Roslyn512", "..\tests\Threadsmith.SemanticFixtures.Roslyn512\Threadsmith.SemanticFixtures.Roslyn512.csproj", "{A1170000-0000-4000-8000-000000000117}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Threadsmith.RepositoryIntelligence", "Threadsmith.RepositoryIntelligence\Threadsmith.RepositoryIntelligence.csproj", "{0D5E93D9-BB9F-477B-B5FA-E3BA9736B075}"
 EndProject

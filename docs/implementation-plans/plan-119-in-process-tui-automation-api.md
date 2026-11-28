@@ -256,7 +256,7 @@ The CLI and headless surfaces retain their current behavior and shared authority
 
 When JSON options are omitted, API configuration is the existing machine/user/repository hierarchy for the calling process's account. Supplied inputs change only the corresponding user source; full and partial documents have the same semantics as user files. Normal CLI file loading is unchanged.
 
-The consumer targets .NET 10 and uses async creation/disposal. Shared composition extraction must preserve App's deployment and test access; update existing friend-assembly/test boundaries deliberately rather than making internals public. Package/project-reference output must carry the runtime assets and platform requirements previously supplied by the executable layout. Document existing platform/native constraints; do not hide asset failure with model or semantic fallbacks invented for this API.
+The consumer targets .NET 11 and uses async creation/disposal. Shared composition extraction must preserve App's deployment and test access; update existing friend-assembly/test boundaries deliberately rather than making internals public. Package/project-reference output must carry the runtime assets and platform requirements previously supplied by the executable layout. Document existing platform/native constraints; do not hide asset failure with model or semantic fallbacks invented for this API.
 
 ## 14. Acceptance Criteria
 

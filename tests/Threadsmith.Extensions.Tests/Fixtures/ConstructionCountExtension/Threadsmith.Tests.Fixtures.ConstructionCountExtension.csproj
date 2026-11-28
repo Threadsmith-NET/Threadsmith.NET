@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>Threadsmith.Tests.Fixtures.ConstructionCount</RootNamespace>
     <Description>Minimal extension that counts how many times its constructor runs, used by the F2 double-construction test (plan-15).</Description>
     <IsPackable>false</IsPackable>

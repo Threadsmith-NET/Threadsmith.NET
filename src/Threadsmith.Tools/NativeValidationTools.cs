@@ -227,7 +227,7 @@ public sealed record DiagnosticQueryInput : IConceptToolInput
     /// <summary>Exact semantic revision from that feedback; prevents pages from mixing snapshots.</summary>
     public long? EditRevision { get; init; }
 
-    /// <summary>Zero-based offset into filtered edit diagnostics; use the returned nextDiagnosticOffset.</summary>
+    /// <summary>Zero-based position in the unfiltered retained edit snapshot; follow NextDiagnosticOffset even after an empty filtered page.</summary>
     public int DiagnosticOffset { get; init; }
 
     /// <summary>Optional exact project.</summary>
@@ -395,57 +395,21 @@ public sealed class DiagnosticQueryTool : Tool<DiagnosticQueryInput, DiagnosticQ
             throw new ToolArgumentValidationException("The requested edit revision is no longer current; review the latest feedback before paging its diagnostics.");
         }
 
-        var pathAccess = new Dictionary<string, bool>(StringComparer.Ordinal);
-        var filterFile = input.File?.Replace('\\', '/');
-        bool Matches(SourceEditDiagnostic item)
+        bool CanReadPath(string path)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if ((input.Project is not null && !string.Equals(item.Project, input.Project, StringComparison.OrdinalIgnoreCase))
-                || (filterFile is not null && !string.Equals(item.File?.Replace('\\', '/'), filterFile, StringComparison.Ordinal))
-                || (input.Code is not null && !string.Equals(item.Code, input.Code, StringComparison.Ordinal))
-                || (input.Severity is { } severity && item.Severity != severity)
-                || (input.Origin is { } origin && item.Producer != (origin == DiagnosticOrigin.Compiler ? "compiler" : "analyzer")))
-            {
-                return false;
-            }
-
-            if (item.File is null)
-            {
-                return true;
-            }
-
-            if (pathAccess.TryGetValue(item.File, out var allowed))
-            {
-                return allowed;
-            }
-
             try
             {
-                _ = ToolPathRules.NormalizeAndValidate(item.File, context.Invocation);
-                allowed = true;
+                _ = ToolPathRules.NormalizeAndValidate(path, context.Invocation);
+                return true;
             }
             catch (UnauthorizedAccessException)
             {
-                allowed = false;
+                return false;
             }
-
-            pathAccess.Add(item.File, allowed);
-            return allowed;
         }
 
-        var matches = analysis.Diagnostics.Where(Matches);
-        var total = matches.Count();
-        var page = SourceEditAnalysisProjection.Bound(analysis with { Diagnostics = matches.Skip(input.DiagnosticOffset).Take(64).ToArray() }, prioritize: false);
-        var next = input.DiagnosticOffset + page.Analysis.Diagnostics.Count;
-        var result = new DiagnosticQueryResult([], total, null)
-        {
-            EditAnalysis = page.Analysis,
-            DiagnosticOffset = input.DiagnosticOffset,
-            NextDiagnosticOffset = next < total ? next : null,
-            DiagnosticTextTruncated = page.TextTruncated,
-            OmittedScopeDetailCount = page.OmittedScopeDetailCount,
-        };
-        var truncated = next < total || page.TextTruncated || page.OmittedScopeDetailCount > 0;
+        var result = SourceEditDiagnosticPager.CreatePage(analysis, input, CanReadPath, cancellationToken);
+        var truncated = result.NextDiagnosticOffset is not null || result.DiagnosticTextTruncated == true || result.OmittedScopeDetailCount > 0;
         return new(result, [new ToolProvenanceSource("source-edit-analysis", effectId.ToString("D"))], truncated, ModelResultContent: _projection.Create(result, truncated));
     }
 }

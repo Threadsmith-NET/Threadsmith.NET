@@ -507,7 +507,7 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 
 | File | What Threadsmith uses it for | Placeholders |
 |---|---|---|
-| `Tool-diagnostic_query-Description.md` | Native-run diagnostic queries and bounded retained source-edit pages selected by exact effect, revision and owning run, with filters and explicit delivery limits. | `None` |
+| `Tool-diagnostic_query-Description.md` | Native-run diagnostic queries and bounded retained source-edit pages selected by exact effect, revision and owning run. Edit offsets address the unfiltered snapshot, scanning at most 64 entries with fresh authorization; empty filtered pages can continue and matching/omitted totals are unknown. | `None` |
 
 #### `dotnet_analyzers` family
 

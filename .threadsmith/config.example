@@ -598,7 +598,7 @@
       // Zero permits one call. All values must be nonnegative Int32 integers.
       "NumberOfExactToolInvocationsPerTurn": 3,
       "defaultTimeoutSeconds": 30,
-      // Maximum 4294967 seconds, imposed by the .NET 10 cancellation timer range.
+      // Maximum 4294967 seconds, imposed by the .NET cancellation timer range.
       "maxTimeoutSeconds": 60,
       // Null retains the platform default (powershell on Windows, bash elsewhere).
       "shellExecutable": null,

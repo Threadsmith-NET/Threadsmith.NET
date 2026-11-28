@@ -11,7 +11,7 @@ Subsystem summaries:
 - [Semantic confidence](semantic-confidence.md) and [semantic mutations](semantic-mutations.md)
 - [Test selection](test-selection.md) and [validation pipeline](validation-pipeline.md)
 
-Key governing decisions include [central tool policy](adr-11-central-tool-policy-pipeline.md), [typed transactional mutations](adr-13-typed-transactional-mutations.md), [governed declarative skills](adr-34-governed-declarative-skills.md), and [canonical release payloads](adr-37-canonical-release-payload-and-installers.md).
+Key governing decisions include the current [.NET 11 STS toolchain baseline](adr-64-net11-sts-toolchain-baseline.md), [central tool policy](adr-11-central-tool-policy-pipeline.md), [typed transactional mutations](adr-13-typed-transactional-mutations.md), [governed declarative skills](adr-34-governed-declarative-skills.md), and [canonical release payloads](adr-37-canonical-release-payload-and-installers.md). ADR-64 supersedes ADR-1, whose .NET 10 decision remains historical.
 
 [ADR-54](adr-54-direct-fetch-approval-durations.md) defines one-attempt, live-session, and saved user hostname approval choices.
 

@@ -43,7 +43,7 @@ public static class ExtensionSecretAccessTests
         var root = Directory.CreateTempSubdirectory().FullName;
         var package = Directory.CreateDirectory(Path.Combine(root, "package")).FullName;
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        var fixture = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../Fixtures/SettingsExtension/bin", configuration, "net10.0"));
+        var fixture = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../Fixtures/SettingsExtension/bin", configuration, "net11.0"));
         var resolver = new TestResolver();
         resolver.Result.SetResult(new SecretResolutionResult { Value = new SecretValue("fixture-value") });
         var events = new RecordingEventStream();

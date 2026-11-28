@@ -60,7 +60,7 @@ public static class McpProfileConfigurationLoader
         return profiles;
     }
 
-    /// <summary>Validates profile deadlines against the .NET 10 timer representation.</summary>
+    /// <summary>Validates profile deadlines against the runtime timer representation.</summary>
     internal static void ValidateTimeouts(McpConnectionProfile profile)
     {
         var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1L);

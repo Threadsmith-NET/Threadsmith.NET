@@ -1,4 +1,4 @@
-namespace Threadsmith.SemanticFixtures.Roslyn59;
+namespace Threadsmith.SemanticFixtures.Roslyn512;
 
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -16,14 +16,14 @@ public sealed class SemanticFixtureGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(barrier, static (_, file) => SemanticFixtureConstruction.WaitForRelease(file.Path));
 #pragma warning restore RS1035
         context.RegisterPostInitializationOutput(static output => output.AddSource(
-            "GeneratedByRoslyn59.g.cs",
+            "GeneratedByRoslyn512.g.cs",
             SourceText.From(
                 """
                 namespace SmallSolution.Contracts;
 
-                public sealed class GeneratedByRoslyn59
+                public sealed class GeneratedByRoslyn512
                 {
-                    public static string Value => "Roslyn 5.9";
+                    public static string Value => "Roslyn 5.12";
                 }
 
                 """,

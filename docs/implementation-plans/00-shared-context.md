@@ -25,7 +25,7 @@ This file consolidates the durable architecture contract from the strategy docum
 
 | Area | Choice | Notes |
 |---|---|---|
-| Runtime | .NET 10 LTS | Current LTS baseline |
+| Runtime | .NET 11 STS | ADR-64 supersedes ADR-1 |
 | Language | C# | Native fit for Roslyn/MSBuild/DI/async/generators |
 | Interactive terminal | TUIKit 1.11.2 | Full-screen composer, bounded retained transcript, and fixed status footer; ADR-62 |
 | Compiler services | Roslyn | Syntax, semantic models, symbols, diagnostics, refactoring, workspace |
@@ -144,7 +144,7 @@ Durable events carry explicit schema versions for forward-compatible restoration
 ## F. ADRs to create early (strategy §29)
 
 Create Architectural Decision Records for:
-1. .NET 10 LTS target. 2. Conversation-first inline terminal (ADR-15 supersedes the Terminal.Gui choices in ADR-2/ADR-9). 3. UI as projection + command adapter. 4. Explicit execution state machine. 5. Event-oriented durable session model. 6. SQLite + artifact files. 7. Roslyn + MSBuild as semantic sources of truth. 8. Typed mutations with text-patch fallback. 9. Worktree isolation preference. 10. Host-owned model abstraction. 11. External SDK adapters. 12. Stable extension abstractions package. 13. One collectible `AssemblyLoadContext` per extension generation. 14. Shared contract assembly resolution from the default context. 15. Trusted in-process vs. future out-of-process extensions. 16. No raw terminal-library views from unloadable extensions. 17. Capability invocation leases + draining. 18. Structured baseline vs. introduced diagnostics. 19. Phase-specific governed context (`docs/architecture/adr-12-phase-specific-governed-context.md` implements strategy decision 19; ADR-31 amends it with bounded conversational continuity). 20. Policy-gated side effects.
+1. .NET 11 STS target (ADR-64 supersedes ADR-1). 2. Conversation-first inline terminal (ADR-15 supersedes the Terminal.Gui choices in ADR-2/ADR-9). 3. UI as projection + command adapter. 4. Explicit execution state machine. 5. Event-oriented durable session model. 6. SQLite + artifact files. 7. Roslyn + MSBuild as semantic sources of truth. 8. Typed mutations with text-patch fallback. 9. Worktree isolation preference. 10. Host-owned model abstraction. 11. External SDK adapters. 12. Stable extension abstractions package. 13. One collectible `AssemblyLoadContext` per extension generation. 14. Shared contract assembly resolution from the default context. 15. Trusted in-process vs. future out-of-process extensions. 16. No raw terminal-library views from unloadable extensions. 17. Capability invocation leases + draining. 18. Structured baseline vs. introduced diagnostics. 19. Phase-specific governed context (`docs/architecture/adr-12-phase-specific-governed-context.md` implements strategy decision 19; ADR-31 amends it with bounded conversational continuity). 20. Policy-gated side effects.
 
 ---
 

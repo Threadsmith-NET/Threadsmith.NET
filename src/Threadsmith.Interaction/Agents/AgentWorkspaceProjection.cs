@@ -315,12 +315,13 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             {
                 await FlushAsync(child, cancellationToken);
                 var text = child.BlockSpacing.BeforeBlock()
-                    + InteractionPresentationFormatter.FormatToolCompletion(start, completed, _showOperationDurations, out var endsWithPlaceholder, maximumInspectionCharacters: _limits.MaximumToolInspectionCharacters, limits: _limits);
+                    + InteractionPresentationFormatter.FormatToolCompletion(start, completed, _showOperationDurations, out var endsWithPlaceholder, out var memorySummary, maximumInspectionCharacters: _limits.MaximumToolInspectionCharacters, limits: _limits);
                 child.BlockSpacing.Observe(text);
                 var segments = new List<PresentationTextSegment>();
                 InteractionEventSegments.Append(segments, completed, text, _showOperationDurations);
                 var completionItem = new PresentationTextItem(segments)
                 {
+                    Disclosure = InteractionEventSegments.CreateDisclosure(completed, segments, memorySummary),
                     SourceDetail = InteractionEventSegments.GetSourceDetail(completed),
                     EndsWithToolDetailPlaceholder = endsWithPlaceholder,
                 };

@@ -700,7 +700,7 @@ public sealed partial class InteractionCoordinator
                             output.Add(new PresentationTextItem(eventSegments)
                             {
                                 Notification = InteractionEventSegments.CreateNotification(domainEvent),
-                                Disclosure = InteractionEventSegments.CreateDisclosure(domainEvent, eventSegments),
+                                Disclosure = InteractionEventSegments.CreateDisclosure(domainEvent, eventSegments, transcript.ToolMemorySummary),
                                 SourceDetail = InteractionEventSegments.GetSourceDetail(domainEvent),
                                 EndsWithToolDetailPlaceholder = transcript.EndsWithToolDetailPlaceholder,
                                 WakeIdleInput = domainEvent is DiagnosticObserved { Code: "intelligence.refresh.pending" },

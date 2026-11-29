@@ -317,6 +317,51 @@ public static partial class AgentWorkspaceTests
         Assert.Equal(main.Text, text);
     }
 
+    /// <summary>Child memory query failures and incomplete results keep the same visible notices as MAIN.</summary>
+    [Theory]
+    [InlineData("error")]
+    [InlineData("incomplete")]
+    public static async Task ChildMemoryQueryNoticesStayVisible(string outcome)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var session = SessionId.New();
+        var target = Target(session);
+        var sink = new RecordingSurface();
+        await using var projection = new AgentWorkspaceProjection(sink, null, null, null, new AgentNameCatalog(["Avery"]), false, false, ct);
+        await projection.AttachAsync(session, ct);
+        await projection.ObserveAsync(new DelegationCheckpointWritten(session, DateTimeOffset.UnixEpoch, target.DelegationId, RunId.New(), DelegationCheckpointPhase.Accepted, 1, "run"), ct);
+        await projection.ObserveAsync(new AgentRunLifecycleObserved(session, DateTimeOffset.UnixEpoch, target.DelegationId, target.AssignmentId, target.RunId, AgentRole.Explorer, AgentRunStatus.Running, 1, string.Empty), ct);
+        await projection.ObserveAsync(Instructions(target), ct);
+        sink.Output.Clear();
+        var started = new ToolInvocationStarted(session, DateTimeOffset.UnixEpoch, ToolInvocationId.New(), "repository_intelligence", target.RunId);
+        var result = JsonSerializer.Serialize(new
+        {
+            Outcome = outcome,
+            IsComplete = false,
+            Resolution = "Repository query needs attention.",
+            Entries = outcome == "incomplete" ? new[] { new { Id = "partial", Text = "partial note" } } : [],
+        });
+        var completed = new ToolInvocationCompleted(session, started.OccurredAt, started.ToolInvocationId, true, ResultJson: result);
+        Assert.True(await projection.ObserveAsync(started, ct));
+        Assert.True(await projection.ObserveAsync(completed, ct));
+        var batch = Assert.Single(sink.Output);
+        Assert.Equal(target, batch.Target);
+        var item = Assert.IsType<PresentationTextItem>(Assert.Single(batch.Items));
+        Assert.Null(item.Disclosure);
+        var main = new ConversationTranscript(string.Empty, showOperationDurations: false);
+        main.Apply(started);
+        main.Apply(completed);
+        Assert.Equal(main.Text, string.Concat(item.Segments.Select(segment => segment.Text)));
+        var view = new TranscriptView();
+        view.Present(batch);
+        var buffer = new CellBuffer(160, 40);
+        view.Render(new BufferSurface(buffer));
+        var screen = TUIKit.Testing.Snapshot.ToText(buffer);
+        Assert.Contains("Outcome: " + outcome, screen, StringComparison.Ordinal);
+        Assert.Contains("Repository query needs attention.", screen, StringComparison.Ordinal);
+        Assert.DoesNotContain("[+]", screen, StringComparison.Ordinal);
+    }
+
     /// <summary>Child tool starts publish immediately and one completion leaves the other tool visible.</summary>
     [Fact]
     public static async Task ConcurrentChildToolsPublishIndependentActivityImmediately()

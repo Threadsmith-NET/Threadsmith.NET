@@ -64,6 +64,9 @@ internal sealed class ConversationTranscript
     /// <summary>Gets whether the last applied event ended a tool completion with generated empty detail.</summary>
     internal bool EndsWithToolDetailPlaceholder { get; private set; }
 
+    /// <summary>Gets the count-only memory summary owned by the last applied tool completion.</summary>
+    internal string? ToolMemorySummary { get; private set; }
+
     /// <summary>Gets the character count without materializing the conversation text.</summary>
     internal int Length => _text.Length;
 
@@ -82,6 +85,7 @@ internal sealed class ConversationTranscript
     internal bool Apply(IDomainEvent domainEvent, IReadOnlyList<PresentationTextSegment>? toolProgress = null)
     {
         EndsWithToolDetailPlaceholder = false;
+        ToolMemorySummary = null;
         ArgumentNullException.ThrowIfNull(domainEvent);
         switch (domainEvent)
         {
@@ -533,11 +537,13 @@ internal sealed class ConversationTranscript
             completed,
             _showOperationDurations,
             out var endsWithPlaceholder,
+            out var memorySummary,
             _inspectCodeExploreOutput(),
             progress,
             _limits.MaximumToolInspectionCharacters,
             _limits);
         EndsWithToolDetailPlaceholder = endsWithPlaceholder;
+        ToolMemorySummary = memorySummary;
         AppendLifecycleBlock(text);
     }
 

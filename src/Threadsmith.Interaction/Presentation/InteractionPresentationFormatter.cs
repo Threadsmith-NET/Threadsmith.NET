@@ -131,13 +131,14 @@ internal static partial class InteractionPresentationFormatter
         IReadOnlyList<PresentationTextSegment>? progress = null,
         int maximumInspectionCharacters = MaximumToolInspectionCharacters,
         TuiResourceLimits? limits = null)
-        => FormatToolCompletion(started, completed, showOperationDurations, out _, inspectCodeExploreOutput, progress, maximumInspectionCharacters, limits);
+        => FormatToolCompletion(started, completed, showOperationDurations, out _, out _, inspectCodeExploreOutput, progress, maximumInspectionCharacters, limits);
 
     /// <summary>Formats one completed tool invocation as the compact interactive tools block.</summary>
     /// <param name="started">The matching invocation start event.</param>
     /// <param name="completed">The invocation completion event.</param>
     /// <param name="showOperationDurations">Whether valid host-measured durations should be shown.</param>
     /// <param name="endsWithPlaceholder">Whether the final line is the generated empty detail.</param>
+    /// <param name="memorySummary">Count-only disclosure summary when the block contains memory results.</param>
     /// <param name="inspectCodeExploreOutput">Whether successful code_explore blocks include final model-visible output.</param>
     /// <param name="progress">Final host-owned progress entries collected for this invocation.</param>
     /// <param name="maximumInspectionCharacters">Configured expanded-output character limit.</param>
@@ -148,6 +149,7 @@ internal static partial class InteractionPresentationFormatter
         ToolInvocationCompleted completed,
         bool showOperationDurations,
         out bool endsWithPlaceholder,
+        out string? memorySummary,
         bool inspectCodeExploreOutput = false,
         IReadOnlyList<PresentationTextSegment>? progress = null,
         int maximumInspectionCharacters = MaximumToolInspectionCharacters,
@@ -175,8 +177,9 @@ internal static partial class InteractionPresentationFormatter
             lines.AddRange(buildLines.Skip(1));
         }
 
+        memorySummary = null;
         if (IsBuiltInMemoryTool(started, source)
-            && GetMemoryOutput(started, completed, maximumInspectionCharacters) is { } memoryOutput)
+            && GetMemoryOutput(started, completed, maximumInspectionCharacters, out memorySummary) is { } memoryOutput)
         {
             lines.Add(new TuiBlockLine(
                 TuiBlockLineKind.Body,
@@ -872,8 +875,9 @@ internal static partial class InteractionPresentationFormatter
         }
     }
 
-    private static string? GetMemoryOutput(ToolInvocationStarted started, ToolInvocationCompleted completed, int maximumInspectionCharacters)
+    private static string? GetMemoryOutput(ToolInvocationStarted started, ToolInvocationCompleted completed, int maximumInspectionCharacters, out string? summary)
     {
+        summary = null;
         if (!completed.Succeeded)
         {
             return string.IsNullOrWhiteSpace(started.TransientActivityDetail)
@@ -914,6 +918,8 @@ internal static partial class InteractionPresentationFormatter
                 var proposal = string.IsNullOrWhiteSpace(started.TransientActivityDetail)
                     ? "Proposed memory text unavailable."
                     : "Proposed memory:\n" + started.TransientActivityDetail;
+                var candidateCount = entries.GetArrayLength();
+                summary = $"{candidateCount} {(candidateCount == 1 ? "memory" : "memories")} to reconcile (not added)";
                 return PrepareMemoryOutput(
                     "Not added: host requests reconciliation before adding.\n" + proposal,
                     maximumInspectionCharacters);
@@ -1031,6 +1037,25 @@ internal static partial class InteractionPresentationFormatter
             {
                 output.AppendLine();
                 output.AppendLine(warning.GetString());
+            }
+
+            var returnedCount = entries.GetArrayLength();
+            var operation = outcome.GetString() switch
+            {
+                "matches" => "recalled",
+                "listed" => "listed",
+                "added" => "added",
+                "updated" => "updated",
+                "reconciliationRequired" => "to reconcile",
+                "no_matches" or "noMatches" => "returned",
+                _ => null,
+            };
+
+            // Domain failures can be successful tool invocations. Keep their notices visible.
+            if (operation is not null
+                && (!root.TryGetProperty("IsComplete", out var complete) || complete.ValueKind != JsonValueKind.False))
+            {
+                summary = $"{returnedCount} {(returnedCount == 1 ? "memory" : "memories")} {operation}";
             }
 
             return PrepareMemoryOutput(output.ToString().TrimEnd(), maximumInspectionCharacters);

@@ -79,6 +79,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private readonly Lazy<ComposerAutocomplete> _commandAutocomplete;
     private readonly Lazy<AgentTabStrip> _agentTabs;
     private Size _layoutSize;
+    private bool _composerExpanded;
     private IToolStatisticsHealthSource? _toolStatisticsHealth;
     private TuiResourceLimits _limits;
     private bool _workspaceInitialized;
@@ -700,8 +701,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
                 if (_layoutSize != _backend.Size)
                 {
-                    _layoutSize = _backend.Size;
-                    _app.Layout = WorkspaceLayout.Create(_layoutSize);
+                    ApplyWorkspaceLayout();
                     RefreshDiscovery();
                     _app.RenderOnce();
                 }
@@ -1475,7 +1475,26 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
         public bool HandleMouse(MouseEvent mouse)
         {
-            if (!_owner.CanEdit || _owner._app.Modals.IsActive || !ModalFrame.Fits(_owner._backend.Size))
+            if (_owner._app.Modals.IsActive || !ModalFrame.Fits(_owner._backend.Size))
+            {
+                return true;
+            }
+
+            var toggle = WorkspaceLayout.ComposerToggle(_owner._backend.Size);
+            if (mouse.X >= toggle.Left && mouse.X < toggle.Right && mouse.Y >= toggle.Top && mouse.Y < toggle.Bottom)
+            {
+                if (mouse.Kind == MouseEventKind.Press && mouse.Button == MouseButton.Left)
+                {
+                    _owner._composerExpanded = !_owner._composerExpanded;
+                    _owner.ApplyWorkspaceLayout();
+                    _owner._mouseOwner = "composer-toggle";
+                    _owner.RefreshDiscovery();
+                }
+
+                return true;
+            }
+
+            if (!_owner.CanEdit)
             {
                 return true;
             }
@@ -1517,6 +1536,12 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             if (!_owner.CanEdit)
             {
                 _prompt.Draw(surface, 2, 0, " Read-Only ", background);
+            }
+
+            var toggle = WorkspaceLayout.ComposerToggle(_owner._backend.Size);
+            if (toggle.Width > 0)
+            {
+                surface.Set(toggle.Left, toggle.Top, Cell.Glyph(_owner._composerExpanded ? "↓" : "↑", background, 1));
             }
         }
 

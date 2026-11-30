@@ -6,17 +6,36 @@ using TUIKit.Layout;
 /// <summary>Single source of border/content geometry for render, input, selection, and overlays.</summary>
 internal static class WorkspaceLayout
 {
-    /// <summary>Builds the fixed workspace rows while preserving two output rows at 40 by 12.</summary>
-    internal static Layout Create(Size size)
+    /// <summary>Builds workspace rows while preserving at least two output text rows.</summary>
+    internal static Layout Create(Size size, bool composerExpanded = false)
     {
         if (!ModalFrame.Fits(size))
         {
             return new LayoutBuilder().Fill("transcript").Build();
         }
 
-        var composerHeight = Math.Clamp(size.Height - 9, 3, 8);
+        var composerHeight = composerExpanded && CanExpandComposer(size)
+            ? size.Height / 2
+            : DefaultComposerHeight(size);
         return new LayoutBuilder().DockTop("title", 1).DockTop("tabs", 1)
             .DockBottom("status", 1).DockBottom("composer", composerHeight).Fill("transcript").Build();
+    }
+
+    /// <summary>Requires a larger editor and room for output beneath its header and borders.</summary>
+    internal static bool CanExpandComposer(Size size)
+    {
+        var expandedHeight = size.Height / 2;
+
+        // Title, tabs, and status each reserve one terminal row.
+        var outputSize = new Size(size.Width, Math.Max(0, size.Height - 3 - expandedHeight));
+        return ModalFrame.Fits(size) && expandedHeight > DefaultComposerHeight(size)
+            && OutputContent(outputSize).Height >= 2;
+    }
+
+    /// <summary>Shares the toggle's top-border cell between painting and hit testing.</summary>
+    internal static Rect ComposerToggle(Size terminalSize)
+    {
+        return CanExpandComposer(terminalSize) ? new Rect(terminalSize.Width - 3, 0, 1, 1) : default;
     }
 
     /// <summary>Gets the unpadded status row immediately inside the output border.</summary>
@@ -74,5 +93,10 @@ internal static class WorkspaceLayout
     internal static TUIKit.Input.MouseEvent Translate(TUIKit.Input.MouseEvent mouse, Rect rect)
     {
         return new(mouse.Kind, mouse.Button, mouse.X - rect.Left, mouse.Y - rect.Top, mouse.Modifiers, mouse.ClickCount);
+    }
+
+    private static int DefaultComposerHeight(Size size)
+    {
+        return Math.Clamp(size.Height - 9, 3, 8);
     }
 }

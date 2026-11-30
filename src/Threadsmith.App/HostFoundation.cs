@@ -941,7 +941,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         var retentionOptions = new RetentionOptions
         {
             Enabled = configuration.GetValue("persistence:retention:enabled", true),
-            SessionAge = TimeSpan.FromDays(configuration.GetValue("persistence:retention:sessionAgeDays", 30)),
+            SessionAge = TimeSpan.FromDays(configuration.GetValue("persistence:retention:sessionAgeDays", 14)),
             MetadataOnly = configuration.GetValue("persistence:retention:metadataOnly", false),
             RetainFullPrompts = configuration.GetValue("persistence:retention:retainFullPrompts", true),
             RetainFullModelOutput = configuration.GetValue("persistence:retention:retainFullModelOutput", true),
@@ -953,7 +953,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             RetainConversationBodies = configuration.GetValue("persistence:retention:retainConversationBodies", false),
             ConversationMessageBodyAge = configuration.GetValue(
                 "persistence:retention:conversationMessageBodyAge",
-                TimeSpan.FromDays(30)),
+                TimeSpan.FromDays(14)),
         };
         var executionStore = new ExecutionCheckpointStore(connectionString);
         await progress.RunAsync(

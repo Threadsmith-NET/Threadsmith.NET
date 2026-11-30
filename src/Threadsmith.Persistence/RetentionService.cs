@@ -10,7 +10,7 @@ public sealed record RetentionOptions
     public bool Enabled { get; init; } = true;
 
     /// <summary>Minimum session age before retention cleanup may remove it.</summary>
-    public TimeSpan SessionAge { get; init; } = TimeSpan.FromDays(30);
+    public TimeSpan SessionAge { get; init; } = TimeSpan.FromDays(14);
 
     /// <summary>Whether full prompt artifacts are retained.</summary>
     public bool RetainFullPrompts { get; init; } = true;
@@ -37,7 +37,7 @@ public sealed record RetentionOptions
     public bool RetainConversationBodies { get; init; }
 
     /// <summary>Independent retention age for full archived message bodies.</summary>
-    public TimeSpan ConversationMessageBodyAge { get; init; } = TimeSpan.FromDays(30);
+    public TimeSpan ConversationMessageBodyAge { get; init; } = TimeSpan.FromDays(14);
 
     /// <summary>Whether metadata-only retention is required (sensitive repositories, §19.6).</summary>
     public bool MetadataOnly { get; init; }

@@ -6,6 +6,7 @@ Bare `--tui` and `--tui=tuikit` launch the retained TUIKit frontend.
 
 - `Enter`: accept a highlighted command suggestion when visible; otherwise submit the current composer text. A committed ordinary entry moves into the retained transcript before the composer clears. During a turn on MAIN, Enter requests one steering pause at the next safe model/tool boundary; repeated presses reuse the pending request. Startup input is discarded while the timed loading splash owns the screen.
 - `Ctrl+Enter`: insert a newline without submitting.
+- Composer border `↑` / `↓`: click the arrow two cells left of the upper-right corner to expand the composer to half the terminal height (rounded down), or restore its default height. Expansion preserves the draft and selection and leaves at least two output text rows visible. The arrow hides when the terminal is too small or half-height would not increase the composer size. Shrinking into that state collapses it; growing restores the up arrow without automatically expanding. Modals and F12 terminal-native mouse selection block this control.
 - `Ctrl+V` or `Shift+Insert`: paste clipboard text into the composer as one operation.
 - `Ctrl+C`: copy selected transcript or composer text. When no text is selected, exit or cancel through Threadsmith's normal cancellation path.
 - `Ctrl+Shift+C`: copy the complete composer draft.

@@ -77,6 +77,9 @@ public sealed class SessionLifecycleApplication :
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    /// <summary>Gets the last activated durable session, or null before a successful transition.</summary>
+    public SessionCatalogEntry? ActiveSession => Volatile.Read(ref _active);
+
     /// <inheritdoc />
     public Task<SessionTransitionResult> HandleAsync(
         CreateNewSessionCommand command,
@@ -125,7 +128,7 @@ public sealed class SessionLifecycleApplication :
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(_active
+        return Task.FromResult(ActiveSession
             ?? throw new InvalidOperationException("No active session has been initialized."));
     }
 
@@ -254,7 +257,8 @@ public sealed class SessionLifecycleApplication :
 
                 _repositoryIdentity = nextIdentity;
                 _repositoryDisplayName = nextDisplayName;
-                _ = await CreateNewAsync(source, commitRepositoryBinding, cancellationToken);
+                var result = await CreateNewAsync(source, commitRepositoryBinding, cancellationToken);
+                _sessionActivated?.Invoke(result.ActiveSession);
             }
             catch (Exception bindingFailure)
             {
@@ -402,7 +406,13 @@ public sealed class SessionLifecycleApplication :
             entry,
             new SessionDurableUsage(0, 0, false, false, false),
             cancellationToken);
-        await SeedRepositoryProjectionAsync(source is null ? null : _projections.GetSession(source.SessionId), entry.SessionId, false, cancellationToken);
+
+        // Only /new within the same repository inherits workspace/solution state.
+        // A repository switch receives its authoritative state from RepositoryOpened.
+        var sourceProjection = source?.RepositoryIdentity == entry.RepositoryIdentity
+            ? _projections.GetSession(source.SessionId)
+            : null;
+        await SeedRepositoryProjectionAsync(sourceProjection, entry.SessionId, false, cancellationToken);
         _contextAssembler.InvalidateInspections();
         _projections.InvalidateContextInspections();
         if (commitRepositoryBinding is not null)

@@ -427,7 +427,7 @@ public class InteractionController
     }
 
     /// <summary>Opens a repository for the active TUI session.</summary>
-    public Task<RepositoryOpenResult> OpenRepositoryAsync(
+    public async Task<RepositoryOpenResult> OpenRepositoryAsync(
         string repositoryPath,
         RepositoryTrustLevel trustLevel,
         CancellationToken cancellationToken = default)
@@ -439,7 +439,13 @@ public class InteractionController
                 ?? throw new InvalidOperationException("The TUI session is not open.");
         }
 
-        return _presenter.OpenRepositoryAsync(sessionId, repositoryPath, trustLevel, cancellationToken);
+        var result = await _presenter.OpenRepositoryAsync(sessionId, repositoryPath, trustLevel, cancellationToken);
+        if (result.SessionId is { } destinationSessionId && destinationSessionId != sessionId)
+        {
+            Activate(destinationSessionId);
+        }
+
+        return result;
     }
 
     /// <summary>

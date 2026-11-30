@@ -76,6 +76,7 @@ public sealed class RepositoryLifecycle :
     private readonly SessionPolicyBinding? _policyBinding;
     private readonly Func<IReadOnlyList<string>>? _repositoryOpenWarnings;
     private readonly Func<SessionId, string, CancellationToken, Task>? _repositoryReady;
+    private readonly Func<SessionId?>? _activeSession;
 
     private readonly Lock _sessionGate = new();
 
@@ -96,7 +97,8 @@ public sealed class RepositoryLifecycle :
         int maximumConfigurationBytes = 1024 * 1024,
         Func<IReadOnlyList<string>>? repositoryOpenWarnings = null,
         Func<SessionId, string, CancellationToken, Task>? repositoryReady = null,
-        SessionPolicyBinding? policyBinding = null)
+        SessionPolicyBinding? policyBinding = null,
+        Func<SessionId?>? activeSession = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(factsStore);
@@ -115,6 +117,7 @@ public sealed class RepositoryLifecycle :
         _repositoryOpenWarnings = repositoryOpenWarnings;
         _repositoryReady = repositoryReady;
         _policyBinding = policyBinding;
+        _activeSession = activeSession;
     }
 
     /// <inheritdoc />
@@ -318,8 +321,15 @@ public sealed class RepositoryLifecycle :
         }
 
         await _factsStore.UpsertAsync(facts, cancellationToken);
+        if (_repositoryOpened is not null && _policyBinding is null)
+        {
+            await _repositoryOpened(repositoryPath, cancellationToken);
+        }
+
+        // Binding can create a new durable session for a different repository.
+        var sessionId = _activeSession?.Invoke() ?? command.SessionId;
         var session = new RepositorySession(
-            command.SessionId,
+            sessionId,
             workspaceId,
             repositoryPath,
             trust,
@@ -332,18 +342,18 @@ public sealed class RepositoryLifecycle :
         };
         lock (_sessionGate)
         {
-            if (_workspacesBySession.Remove(command.SessionId, out var previousWorkspaceId))
+            if (_workspacesBySession.Remove(sessionId, out var previousWorkspaceId))
             {
                 _sessions.Remove(previousWorkspaceId);
             }
 
             _sessions.Add(workspaceId, session);
-            _workspacesBySession.Add(command.SessionId, workspaceId);
+            _workspacesBySession.Add(sessionId, workspaceId);
         }
 
         await _events.PublishAsync(
             new RepositoryOpened(
-                command.SessionId,
+                sessionId,
                 DateTimeOffset.UtcNow,
                 repositoryPath,
                 workspaceId,
@@ -353,14 +363,9 @@ public sealed class RepositoryLifecycle :
                 SchemaVersion = 2,
             },
             cancellationToken);
-        if (_repositoryOpened is not null && _policyBinding is null)
-        {
-            await _repositoryOpened(repositoryPath, cancellationToken);
-        }
-
         if (_repositoryReady is not null)
         {
-            await _repositoryReady(command.SessionId, repositoryPath, cancellationToken);
+            await _repositoryReady(sessionId, repositoryPath, cancellationToken);
         }
 
         return new RepositoryOpenResult(
@@ -371,6 +376,7 @@ public sealed class RepositoryLifecycle :
             environment,
             solutionFiles)
         {
+            SessionId = sessionId,
             SemanticWorkloadResolverEnabled = workloadResolverPreference ?? GetSdkWorkloadResolverDefault(environment),
             Warnings = _repositoryOpenWarnings?.Invoke() ?? [],
         };

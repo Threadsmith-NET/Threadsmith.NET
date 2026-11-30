@@ -1,5 +1,15 @@
 # Threadsmith.NET Manual Test Plan
 
+## MTP-EXIT-RESUME — Relaunch the active session after shutdown
+
+Use disposable repositories and non-secret messages. Record OS, terminal, shell, launcher (apphost or `dotnet` DLL), and actual commands/results. Mark unavailable platforms unverified.
+
+1. Start the TUI, exchange a message, and enter `/quit`. Confirm terminal cleanup restores the normal screen, cursor, input and mouse modes before one copyable resume command appears. Run it in PowerShell on Windows or a POSIX shell on macOS/Linux. Confirm the same session and recent saved messages are restored before the composer appears, with normal trust/solution startup and compatible saved model/reasoning selection preserved even when repository defaults differ.
+2. Repeat using Ctrl+C at an idle composer, during model/tool work, and after session activation during startup. Verify shutdown cancels and joins work, and prints the command after cleanup. Cancelling before activation prints no command. Forced process termination and closing the terminal are not guaranteed to print anything.
+3. Use `/new`, `/resume <other-id>`, and `/clone` before exiting. Confirm each command targets the session active at exit, not the initial session or clone source. Start in repository A, use `/open` to switch to B, and repeat `/quit` and Ctrl+C; relaunch must target B's session while retaining the original absolute database and artifact locations. Repeat with custom persistence-path/artifact-directory overrides and a saved message large enough to use artifact storage.
+4. Exercise apphost and `dotnet <application.dll>` launchers, paths with spaces, ASCII and typographic apostrophes (U+2018, U+2019, U+201A, U+201B), shell metacharacters such as `;` and `#`, and explicit solution selection. In PowerShell, first inspect the command with its parser only (do not execute adversarial text): verify one command with literal arguments that exactly match the original paths, including adjacent mixed quote characters. Copy the complete command for ordinary-path relaunch; verify literal argument handling, no arbitrary original overrides or secrets, and no automatic trust escalation. Missing, malformed, duplicate, unavailable and cross-repository `--resume` IDs must fail visibly; invalid CLI combinations must fail before startup side effects. Headless commands must not gain a shutdown banner.
+
+
 ## MTP-GOAL-01 — Stop, continue, and cancel a session goal
 
 Use a disposable session. For repeatable replies, use a scripted provider that supports normal text finishes and can hold a work response or a continuation check open. Record the terminal, OS, and provider used.

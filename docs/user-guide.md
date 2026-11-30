@@ -154,6 +154,8 @@ Common arguments include:
 | `--tui=tuikit` | Explicitly start the retained TUIKit terminal. |
 | `--repository <path>` | Open a repository other than the current directory. |
 | `--solution <path>` | Select a solution or supported project explicitly. |
+| `--resume <session-id>` | With `--tui`, restore an exact durable session before the first composer prompt. |
+| `--resume-database <absolute-path>`, `--resume-artifacts <absolute-path>` | With `--resume`, pin the original durable stores; included automatically in the exit command. |
 | `--trust <level>` | Request a trust level without an interactive selector. |
 | `--set:<key>=<value>` | Apply a one-process configuration override. Do not use this for real secrets. |
 

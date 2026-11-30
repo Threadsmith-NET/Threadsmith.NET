@@ -893,9 +893,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var memoryOptions = new RepositoryMemoryConfiguration(configuration, configuration, paths.RepositoryRoot).CaptureCurrent();
-        var databasePath = Path.GetFullPath(
-            configuration.GetValue<string>("persistence:path") ?? ".threadsmith/threadsmith.db",
-            paths.RepositoryRoot);
+        var (databasePath, artifactDirectory) = ConfigurationBootstrap.ResolvePersistencePaths(configuration, paths);
         Directory.CreateDirectory(Path.GetDirectoryName(databasePath)
             ?? throw new InvalidOperationException("The persistence path has no parent directory."));
         var eventStore = new SqliteEventStore($"Data Source={databasePath}");
@@ -912,9 +910,6 @@ internal sealed class HostFoundation : IAsyncDisposable
             }
         }
 
-        var artifactDirectory = Path.GetFullPath(
-            configuration.GetValue<string>("persistence:artifactDirectory") ?? ".threadsmith/artifacts",
-            paths.RepositoryRoot);
         var artifactStore = new ArtifactStore(
             $"Data Source={databasePath}",
             artifactDirectory,

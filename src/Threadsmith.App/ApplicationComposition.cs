@@ -550,7 +550,8 @@ internal static class ApplicationComposition
                 maximumConfigurationBytes: host.TrustedConfiguration.GetValue("repository:configurationBytes", 1024 * 1024),
                 repositoryOpenWarnings: () => repositoryBindings.LastWarnings,
                 repositoryReady: intelligenceOperations.BindAsync,
-                policyBinding: host.PolicyBinding);
+                policyBinding: host.PolicyBinding,
+                activeSession: () => repositoryBindings.ActiveSessionId);
 
             var delegateAgentsOptions = host.TrustedConfiguration
                 .GetSection("agents:delegation")
@@ -1243,6 +1244,9 @@ internal sealed partial class RepositoryScopedBindingCoordinator
     /// <summary>Gets warnings from the latest successful repository binding.</summary>
     internal IReadOnlyList<string> LastWarnings { get; private set; } = [];
 
+    /// <summary>Gets the session selected by the attached lifecycle after repository binding.</summary>
+    internal SessionId? ActiveSessionId => _sessionLifecycle?.ActiveSession?.SessionId;
+
     /// <summary>Initializes a new instance of the <see cref="RepositoryScopedBindingCoordinator"/> class.</summary>
     internal RepositoryScopedBindingCoordinator(
         string initialRepositoryRoot,
@@ -1349,7 +1353,9 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                     throw new InvalidDataException("PolicyGenerationStale: specialized integration definitions changed; restart Threadsmith to validate and rebuild MCP, hook, skill, provider and secret adapters before continuing.");
                 }
 
-                if (_activeModels is not null)
+                // Model composition already bound the initial repository. Rebinding it here would
+                // overwrite a session selection restored before startup repository discovery.
+                if (_activeModels is not null && (!_initialSkillBindingPending || !sameRepository))
                 {
                     await _activeModels.BindRepositoryAsync(nextRepositoryRoot, cancellationToken);
                 }

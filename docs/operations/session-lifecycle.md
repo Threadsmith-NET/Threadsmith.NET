@@ -11,6 +11,14 @@ Threadsmith stores repository-bound session metadata in the configured SQLite da
 
 Transitions require a complete safe boundary. Finish or cancel active model, tool, mutation, validation, skill, hook, or delegated work before retrying.
 
+## Relaunching after exit
+
+Use `threadsmith --tui --repository <path> --resume <session-id>` to resume at startup through the same lifecycle and history renderer as `/resume`. The ID must be a nonempty GUID; startup resume cannot be combined with a conversational request, MCP action, or standalone authentication action. An unavailable or repository-mismatched ID reports a startup error rather than silently creating another session. Repository trust and solution readiness still follow normal startup; historical permissions are not granted by resumption.
+
+After `/quit` or a graceful Ctrl+C exit, Threadsmith restores the terminal and prints a copyable command for the session active at exit, including after `/new`, `/resume`, `/clone`, or `/open`. The command uses the current executable (or `dotnet` plus the application DLL), repository, selected solution when available, and exact session ID. It also carries absolute `--resume-database` and `--resume-artifacts` paths: these process-owned stores can remain in the original repository after `/open`, and archived message bodies can depend on that artifact directory. These resume-only options pin `persistence:path` and `persistence:artifactDirectory` after ordinary configuration loading, so even relative environment settings cannot redirect the resumed stores. Both require `--tui --resume` and absolute paths. All other configuration precedence is unchanged; trust flags, secrets, raw-model-log paths, and arbitrary original command-line overrides are not copied.
+
+Windows commands are quoted for **PowerShell** and include its `&` invocation operator; macOS/Linux commands use POSIX-shell quoting. Run them on the same machine while the executable and persisted history remain available. No resume command is printed before a durable session is activated, for headless commands, or when paths contain terminal control characters. A forced kill or closed terminal cannot reliably print shutdown output.
+
 ## Restoration and compatibility
 
 Resume combines tolerant event replay with the conversation archive and persisted session model/reasoning snapshot. Unknown legacy state is reported and is not fabricated. If an exact persisted reasoning level is no longer supported it resets visibly to `none`; a missing or incompatible model reports `/models` guidance rather than silently assigning repository defaults.

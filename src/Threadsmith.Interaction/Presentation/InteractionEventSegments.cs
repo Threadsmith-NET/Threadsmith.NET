@@ -139,7 +139,11 @@ internal static class InteractionEventSegments
                     $"memory-context:{memories.SessionId.Value}:{memories.RunId.Value}:{memories.OccurredAt.UtcTicks}",
                     summary,
                     PresentationTextRole.Status,
-                    0);
+                    0)
+                {
+                    PreserveHeader = true,
+                    Header = new(" MEMORIES: automatic recall - completed\n", PresentationTextRole.Memory),
+                };
             case ToolInvocationCompleted completed when toolMemorySummary is not null:
                 analysis = null;
                 id = $"memory-tool:{completed.SessionId.Value}:{completed.ToolInvocationId.Value}";

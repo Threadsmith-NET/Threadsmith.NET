@@ -39,6 +39,9 @@ public sealed record PresentationDisclosure(string Id, string Summary, Presentat
 {
     /// <summary>Gets whether the original header stays visible above a bracketed disclosure summary.</summary>
     public bool PreserveHeader { get; init; }
+
+    /// <summary>Gets an optional interactive-only header when the original output has no lifecycle header.</summary>
+    public PresentationTextSegment? Header { get; init; }
 }
 
 /// <summary>A brief host-authored notification accompanying ordinary output.</summary>

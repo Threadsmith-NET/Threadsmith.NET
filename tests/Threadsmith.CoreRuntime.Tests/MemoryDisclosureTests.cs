@@ -127,9 +127,15 @@ public sealed class MemoryDisclosureTests
         var screen = Render(view);
         Assert.Contains("[+] 2 memories recalled; 1 omitted", screen, StringComparison.Ordinal);
         Assert.DoesNotContain("situational note", screen, StringComparison.Ordinal);
-        var row = Array.FindIndex(screen.Split('\n'), line => line.Contains("[+]", StringComparison.Ordinal));
-        Assert.True(row >= 0);
-        Assert.True(view.HandleMouse(new MouseEvent(MouseEventKind.Press, MouseButton.Left, 1, row, KeyModifiers.None, 1)));
+        var lines = screen.Split('\n');
+        var row = Array.FindIndex(lines, line => line.Contains("[+]", StringComparison.Ordinal));
+        Assert.True(row > 0);
+        Assert.Equal("MEMORIES: automatic recall - completed", lines[row - 1].Trim());
+        Assert.Equal("   └ [+] 2 memories recalled; 1 omitted", lines[row].TrimEnd());
+        Assert.Equal(transcript.Text, string.Concat(TranscriptView.Project(item, 160).Select(segment => segment.Text)));
+        Assert.DoesNotContain("MEMORIES:", transcript.Text, StringComparison.Ordinal);
+        var column = lines[row].IndexOf("[+]", StringComparison.Ordinal);
+        Assert.True(view.HandleMouse(new MouseEvent(MouseEventKind.Press, MouseButton.Left, column, row, KeyModifiers.None, 1)));
         screen = Render(view);
         Assert.Contains("situational note", screen, StringComparison.Ordinal);
         Assert.Contains("intelligence note", screen, StringComparison.Ordinal);
@@ -139,6 +145,50 @@ public sealed class MemoryDisclosureTests
         var preferenceOnly = memories with { Items = [ordinaryPreference] };
         Assert.False(transcript.Apply(preferenceOnly));
         Assert.Null(InteractionEventSegments.CreateDisclosure(preferenceOnly, []));
+    }
+
+    /// <summary>Each automatically recalled category uses a header followed by an indented disclosure.</summary>
+    [Theory]
+    [InlineData(RepositoryMemoryOwnership.Ordinary)]
+    [InlineData(RepositoryMemoryOwnership.Intelligence)]
+    public void AutomaticRecallUsesBracketedLayoutForEachCategory(RepositoryMemoryOwnership ownership)
+    {
+        var memories = new MemoriesIncluded(
+            SessionId.New(),
+            DateTimeOffset.UnixEpoch,
+            RunId.New(),
+            [
+                new RepositoryMemoryContextItemProjection
+                {
+                    Id = RepositoryMemoryId.New(),
+                    MemoryType = RepositoryMemoryType.Situational,
+                    Ownership = ownership,
+                    Text = "category note",
+                    Included = true,
+                    Rationale = "selected",
+                    EstimatedTokens = 4,
+                },
+            ]);
+        var transcript = new ConversationTranscript(string.Empty);
+        Assert.True(transcript.Apply(memories));
+        var view = new TranscriptView();
+        view.Present(new PresentationBatch([Project(memories, transcript)]));
+
+        var lines = Render(view).Split('\n');
+        var headerRow = Array.FindIndex(lines, line => line.Contains("MEMORIES:", StringComparison.Ordinal));
+        Assert.True(headerRow >= 0);
+        Assert.Equal("MEMORIES: automatic recall - completed", lines[headerRow].Trim());
+        Assert.Equal("   └ [+] 1 memory recalled", lines[headerRow + 1].TrimEnd());
+        Assert.True(view.HandleMouse(new MouseEvent(MouseEventKind.Press, MouseButton.Left, 1, headerRow, KeyModifiers.None, 1)));
+        Assert.DoesNotContain("category note", Render(view), StringComparison.Ordinal);
+        Assert.True(view.HandleKey(KeyEvent.Special(KeyCode.Down, KeyModifiers.Ctrl)));
+        Assert.True(view.HandleKey(KeyEvent.Special(KeyCode.Enter)));
+        var screen = Render(view);
+        Assert.Contains("   │ [-] 1 memory recalled", screen, StringComparison.Ordinal);
+        Assert.Contains("category note", screen, StringComparison.Ordinal);
+        Assert.Contains(ownership == RepositoryMemoryOwnership.Intelligence ? "Repository Intelligence" : "Situational memories", screen, StringComparison.Ordinal);
+        Assert.True(view.HandleKey(KeyEvent.Char(' ')));
+        Assert.DoesNotContain("category note", Render(view, 80), StringComparison.Ordinal);
     }
 
     /// <summary>Empty results disclose a count while failures and untrusted shapes remain unchanged.</summary>

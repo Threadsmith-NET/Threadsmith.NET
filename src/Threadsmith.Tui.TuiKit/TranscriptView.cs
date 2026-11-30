@@ -582,7 +582,10 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         {
             PresentationUserInputItem echo => Encoding.UTF8.GetByteCount(echo.Prompt) + Encoding.UTF8.GetByteCount(echo.Text) + 1,
             PresentationTextItem text => text.Segments.Sum(segment => Encoding.UTF8.GetByteCount(segment.Text))
-                + (text.Disclosure is { } disclosure ? Encoding.UTF8.GetByteCount(disclosure.Summary) + Encoding.UTF8.GetByteCount(disclosure.Id) : 0)
+                + (text.Disclosure is { } disclosure
+                    ? Encoding.UTF8.GetByteCount(disclosure.Summary) + Encoding.UTF8.GetByteCount(disclosure.Id)
+                        + Encoding.UTF8.GetByteCount(disclosure.Header?.Text ?? string.Empty)
+                    : 0)
                 + (text.SourceDetail?.Source is { } script ? Encoding.UTF8.GetByteCount(script) : 0),
             PresentationSourceItem source => Encoding.UTF8.GetByteCount(source.SafeSource),
             PresentationMarkdownItem markdown => Encoding.UTF8.GetByteCount(markdown.SafeSource)
@@ -1007,6 +1010,12 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         {
             yield return new("\n", PresentationTextRole.Default);
             yield break;
+        }
+
+        if (disclosure.Header is { } header)
+        {
+            yield return new("\n", PresentationTextRole.Default);
+            yield return header;
         }
 
         var remaining = disclosure.DetailsOffset;

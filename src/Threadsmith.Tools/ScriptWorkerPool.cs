@@ -24,13 +24,14 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
     where T : class, IAsyncDisposable
 {
     private readonly Lock _gate = new();
-    private readonly Channel<Creation> _ready = Channel.CreateUnbounded<Creation>();
+    private readonly Channel<T> _ready = Channel.CreateUnbounded<T>();
     private readonly CancellationTokenSource _shutdown = new();
     private readonly TaskCompletionSource _creatorsStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Func<CancellationToken, Task<T>> _create;
     private readonly ScriptWorkerOptions _options;
     private readonly TimeProvider _timeProvider;
     private readonly List<Exception> _shutdownErrors = [];
+    private Exception? _lastCreationError;
     private int _slots;
     private int _creators;
     private bool _disposed;
@@ -63,18 +64,15 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
 
         await _shutdown.CancelAsync();
         await _creatorsStopped.Task.WaitAsync(CancellationToken.None);
-        while (_ready.Reader.TryRead(out var creation))
+        while (_ready.Reader.TryRead(out var worker))
         {
-            if (creation.Worker is { } worker)
+            try
             {
-                try
-                {
-                    await worker.DisposeAsync();
-                }
-                catch (Exception exception)
-                {
-                    _shutdownErrors.Add(exception);
-                }
+                await worker.DisposeAsync();
+            }
+            catch (Exception exception)
+            {
+                _shutdownErrors.Add(exception);
             }
         }
 
@@ -101,14 +99,17 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
         Start();
         using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(_options.WorkerCreationTimeOut), _timeProvider);
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token, _shutdown.Token);
-        Creation creation;
+        T worker;
         try
         {
-            creation = await _ready.Reader.ReadAsync(waiting.Token);
+            worker = await _ready.Reader.ReadAsync(waiting.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested && !_shutdown.IsCancellationRequested)
         {
-            throw new TimeoutException($"No fresh scripting worker became available within {_options.WorkerCreationTimeOut} ms.");
+            lock (_gate)
+            {
+                throw new TimeoutException($"No fresh scripting worker became available within {_options.WorkerCreationTimeOut} ms.", _lastCreationError);
+            }
         }
 
         lock (_gate)
@@ -121,17 +122,6 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
             }
         }
 
-        if (creation.Error is TimeoutException timeout)
-        {
-            throw new TimeoutException(timeout.Message, timeout);
-        }
-
-        if (creation.Error is { } error)
-        {
-            throw new InvalidOperationException("The C# scripting worker could not be prepared.", error);
-        }
-
-        var worker = creation.Worker ?? throw new InvalidOperationException("Worker creation produced no worker.");
         if (_disposed)
         {
             await worker.DisposeAsync();
@@ -158,30 +148,54 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
         T? worker = null;
         try
         {
-            Creation creation;
-            try
+            var retryDelayMilliseconds = 100;
+            while (!_shutdown.IsCancellationRequested)
             {
-                using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(_options.WorkerCreationTimeOut), _timeProvider);
-                using var creating = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token, deadline.Token);
-                worker = await _create(creating.Token);
-                creation = new Creation(worker, null);
-            }
-            catch (OperationCanceledException exception) when (!_shutdown.IsCancellationRequested)
-            {
-                creation = new Creation(null, new TimeoutException($"Scripting worker creation exceeded {_options.WorkerCreationTimeOut} ms.", exception));
-            }
-            catch (Exception exception)
-            {
-                creation = new Creation(null, exception);
-            }
-
-            lock (_gate)
-            {
-                if (!_disposed)
+                Exception? error = null;
+                try
                 {
-                    _ready.Writer.TryWrite(creation);
-                    worker = null; // Ownership transfers to the queue.
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(_options.WorkerCreationTimeOut), _timeProvider);
+                    using var creating = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token, deadline.Token);
+                    worker = await _create(creating.Token);
                 }
+                catch (OperationCanceledException exception) when (!_shutdown.IsCancellationRequested)
+                {
+                    error = new TimeoutException($"Scripting worker creation exceeded {_options.WorkerCreationTimeOut} ms.", exception);
+                }
+                catch (Exception exception)
+                {
+                    error = exception;
+                }
+
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        break;
+                    }
+
+                    if (error is null)
+                    {
+                        _ready.Writer.TryWrite(worker ?? throw new InvalidOperationException("Worker creation produced no worker."));
+                        worker = null; // Ownership transfers to the queue.
+                        _lastCreationError = null;
+                        break;
+                    }
+
+                    _lastCreationError = error;
+                }
+
+                // Keep this slot owned by its creator, but never queue a failed preparation as a ready worker.
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(retryDelayMilliseconds), _timeProvider, _shutdown.Token);
+                }
+                catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                retryDelayMilliseconds = Math.Min(retryDelayMilliseconds * 2, 1000);
             }
 
             if (worker is not null)
@@ -208,6 +222,4 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
             }
         }
     }
-
-    private sealed record Creation(T? Worker, Exception? Error);
 }

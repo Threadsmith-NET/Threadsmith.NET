@@ -615,5 +615,9 @@ public sealed partial class SourceEditApplicationTests
         public Task<IReadOnlyList<MutationEffectRecord>> GetUnresolvedEffectsAsync(string repositoryIdentity, CancellationToken cancellationToken = default) => _store.GetUnresolvedEffectsAsync(repositoryIdentity, cancellationToken);
 
         public IAsyncEnumerable<MutationEffectRecord> ReadRunEffectsAsync(SessionId sessionId, RunId runId, CancellationToken cancellationToken = default) => throw new IOException("Cumulative evidence unavailable");
+
+        public Task<IReadOnlyList<MutationCreationContent>?> GetCreationContentAsync(Guid effectId, CancellationToken cancellationToken = default) => _store.GetCreationContentAsync(effectId, cancellationToken);
+
+        public IAsyncEnumerable<MutationEffectRecord> ReadUnresolvedEffectsAsync(string repositoryIdentity, CancellationToken cancellationToken = default) => _store.ReadUnresolvedEffectsAsync(repositoryIdentity, cancellationToken);
     }
 }

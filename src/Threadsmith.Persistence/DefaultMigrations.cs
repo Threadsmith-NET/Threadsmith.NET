@@ -593,6 +593,7 @@ public sealed class DefaultMigrations
         new ReceiptEvidenceMigration(),
         new ToolStatisticsMigration(),
         new SessionPreviewMigration(),
+        new MutationCreationContentMigration(),
     ];
 
     /// <summary>Uses the effective repository capacity during first import so valid manual memories are not prematurely evicted.</summary>

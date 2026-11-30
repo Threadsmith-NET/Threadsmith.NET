@@ -170,20 +170,25 @@ public sealed partial class SourceEditApplicationTests
         Assert.False((await fixture.Store.GetEffectAsync(command.EffectId, ct))!.HasWriteIntent);
     }
 
-    /// <summary>Cancellation after the writer returns cannot erase an applied disk outcome.</summary>
+    /// <summary>Cancellation after disk commit preserves final bytes and defers recovery publication.</summary>
     [Fact]
-    public async Task CancellationAfterDiskCommit_ReconcilesAppliedOutcome()
+    public async Task CancellationAfterDiskCommit_DefersPublicationUntilLiveRetry()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         fixture.Commits.AfterCommit = cancellation.Cancel;
 
-        var receipt = await fixture.Application.HandleAsync(fixture.Replace("Example", "Changed", false), cancellation.Token);
+        var command = fixture.Replace("Example", "Changed", false);
+        var receipt = await fixture.Application.HandleAsync(command, cancellation.Token);
 
-        Assert.Equal(SourceEditStatus.Applied, receipt.Status);
+        Assert.Equal(SourceEditStatus.RecoveryRequired, receipt.Status);
+        Assert.Contains("cancelled recovery publication", receipt.Detail, StringComparison.Ordinal);
         Assert.Equal("class Changed { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
-        Assert.Equal(SourceEditStatus.Applied, (await fixture.Store.GetEffectAsync(receipt.EffectId, ct))!.Receipt!.Status);
+        Assert.Equal(SourceEditStatus.RecoveryRequired, (await fixture.Store.GetEffectAsync(receipt.EffectId, ct))!.Receipt!.Status);
+        Assert.Single(await fixture.Store.GetUnresolvedEffectsAsync(RepositoryIdentity.Create(fixture.Repository), ct));
+        Assert.Equal(SourceEditStatus.Applied, (await fixture.Application.HandleAsync(command, ct)).Status);
+        Assert.Empty(await fixture.Store.GetUnresolvedEffectsAsync(RepositoryIdentity.Create(fixture.Repository), ct));
         Assert.Equal(1, fixture.Commits.Count);
     }
 
@@ -467,8 +472,8 @@ public sealed partial class SourceEditApplicationTests
     private sealed class EditFixture : IAsyncDisposable
     {
         private readonly string _root;
-        private readonly TransactionalWorkspaceCoordinator _workspaces;
         private readonly WorkspaceResourceLimits _limits;
+        private TransactionalWorkspaceCoordinator _workspaces;
 
         private EditFixture(string root, WorkspaceId workspaceId, DomainEventStream events, TransactionalWorkspaceCoordinator workspaces, ExecutionCheckpointStore store, IExecutionArtifactPublisher artifacts, WorkspaceResourceLimits limits)
         {
@@ -485,6 +490,8 @@ public sealed partial class SourceEditApplicationTests
 
         public string Repository => Path.Combine(_root, "repo");
 
+        public string ConnectionString => $"Data Source={Path.Combine(_root, "state.db")};Pooling=False";
+
         public string SourcePath => Path.Combine(Repository, "Example.cs");
 
         public SessionId SessionId { get; } = SessionId.New();
@@ -493,15 +500,15 @@ public sealed partial class SourceEditApplicationTests
 
         public WorkspaceId WorkspaceId { get; }
 
-        public DomainEventStream Events { get; }
+        public DomainEventStream Events { get; private set; }
 
-        public ExecutionCheckpointStore Store { get; }
+        public ExecutionCheckpointStore Store { get; private set; }
 
-        public IExecutionArtifactPublisher Artifacts { get; }
+        public IExecutionArtifactPublisher Artifacts { get; private set; }
 
-        public CountingCommits Commits { get; }
+        public CountingCommits Commits { get; private set; }
 
-        public SourceEditApplication Application { get; }
+        public SourceEditApplication Application { get; private set; }
 
         public TransactionalWorkspace Workspace => Assert.IsType<TransactionalWorkspace>(_workspaces.GetWorkspace(WorkspaceId));
 
@@ -524,6 +531,27 @@ public sealed partial class SourceEditApplicationTests
             var store = new ExecutionCheckpointStore(connection);
             var artifacts = new ExecutionArtifactPublisher(new ArtifactStore(connection, Path.Combine(root, "artifacts"), new SecretOutputSanitizer()));
             return new(root, workspaceId, events, workspaces, store, artifacts, limits);
+        }
+
+        public async Task ReopenAsync(CancellationToken ct, RepositoryTrustLevel trust = RepositoryTrustLevel.TrustedMutation, IMutationApprovalPolicy? mutationPolicy = null, IReadOnlyList<string>? prohibited = null)
+        {
+            await _workspaces.DisposeAsync();
+            await Events.DisposeAsync();
+            Events = new DomainEventStream(timeProvider: new FakeTimeProvider());
+            var policy = new MutationApprovalPolicyService();
+            await policy.SetPolicyAsync(MutationApprovalPolicy.TrustSession, ct);
+            _workspaces = new TransactionalWorkspaceCoordinator(Events, mutationApprovalPolicy: mutationPolicy ?? policy, resourceLimits: _limits);
+            // Metadata-only registration deliberately excludes recovered paths. Recovery must refresh them.
+            var baseline = new WorkspaceBaseline(WorkspaceId, Repository, DateTimeOffset.UtcNow, [], TrustLevel: trust, ProhibitedPaths: prohibited)
+            {
+                SecurityPolicy = mutationPolicy?.SecurityPolicy,
+            };
+            await _workspaces.RegisterBaselineAsync(baseline, null, null, deferRecovery: true, ct);
+            var connection = $"Data Source={Path.Combine(_root, "state.db")};Pooling=False";
+            Store = new ExecutionCheckpointStore(connection);
+            Artifacts = new ExecutionArtifactPublisher(new ArtifactStore(connection, Path.Combine(_root, "artifacts"), new SecretOutputSanitizer()));
+            Commits = new CountingCommits(_workspaces);
+            Application = CreateApplication();
         }
 
         public SourceEditApplication CreateApplication(IMutationEffectStore? effects = null, ISourceEditAnalyzer? analyzer = null, ISemanticRefreshCoordinator? refresh = null, EditAnalysisOptions? editOptions = null, TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILogger<SourceEditApplication>? logger = null)
@@ -578,6 +606,8 @@ public sealed partial class SourceEditApplicationTests
     {
         private readonly IMutationEffectStore _store;
 
+        public bool FailIntent { get; init; }
+
         public FailingCompletionStore(IMutationEffectStore store)
         {
             _store = store;
@@ -585,6 +615,11 @@ public sealed partial class SourceEditApplicationTests
 
         public Task<bool> TryBeginEffectAsync(MutationEffectRecord record, CancellationToken cancellationToken = default)
         {
+            if (FailIntent)
+            {
+                throw new IOException("Simulated initial intent persistence failure.");
+            }
+
             return _store.TryBeginEffectAsync(record, cancellationToken);
         }
 
@@ -592,6 +627,10 @@ public sealed partial class SourceEditApplicationTests
         {
             return _store.GetEffectAsync(effectId, cancellationToken);
         }
+
+        public Task<IReadOnlyList<MutationCreationContent>?> GetCreationContentAsync(Guid effectId, CancellationToken cancellationToken = default) => _store.GetCreationContentAsync(effectId, cancellationToken);
+
+        public IAsyncEnumerable<MutationEffectRecord> ReadUnresolvedEffectsAsync(string repositoryIdentity, CancellationToken cancellationToken = default) => _store.ReadUnresolvedEffectsAsync(repositoryIdentity, cancellationToken);
 
         public Task CompleteEffectAsync(Guid effectId, SourceEditReceipt receipt, CancellationToken cancellationToken = default)
         {
@@ -617,9 +656,16 @@ public sealed partial class SourceEditApplicationTests
 
         public Action? AfterCommit { get; set; }
 
+        public Func<CommitMutationSetCommand, CancellationToken, Task<MutationCommitResult>>? WriteOverride { get; set; }
+
         public async Task<MutationCommitResult> HandleAsync(CommitMutationSetCommand command, CancellationToken cancellationToken = default)
         {
             Count++;
+            if (WriteOverride is { } write)
+            {
+                return await write(command, cancellationToken);
+            }
+
             var result = await _workspaces.HandleAsync(command, cancellationToken);
             AfterCommit?.Invoke();
             cancellationToken.ThrowIfCancellationRequested();

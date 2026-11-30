@@ -411,6 +411,22 @@ public interface ITransactionalWorkspace : IAsyncDisposable
         throw new NotSupportedException("This workspace cannot reconcile durable edit effects.");
     }
 
+    /// <summary>Checks current authority for every endpoint before publishing recovered state.</summary>
+    Task ValidateRecoveryAuthorityAsync(MutationEffectSnapshot snapshot, CancellationToken cancellationToken = default)
+    {
+        throw new NotSupportedException("This workspace cannot authorize durable effect recovery.");
+    }
+
+    /// <summary>Completes only missing approved creations when all other changed endpoints are already final.</summary>
+    Task<MutationEffectReconciliation> RecoverMissingCreationsAsync(
+        MutationEffectSnapshot snapshot,
+        IReadOnlyList<MutationCreationContent> creations,
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        throw new NotSupportedException("This workspace cannot complete interrupted creations.");
+    }
+
     /// <summary>Immutable repository baseline captured for this workspace.</summary>
     WorkspaceBaseline Baseline { get; }
 

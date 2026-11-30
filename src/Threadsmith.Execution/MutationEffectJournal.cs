@@ -13,6 +13,7 @@ internal sealed class MutationEffectJournal
     private readonly IDomainEventStream _events;
     private readonly IMutationEffectStore? _effectStore;
     private readonly IExecutionArtifactPublisher? _artifacts;
+    private readonly Func<SessionId, IReadOnlyList<SemanticFileChange>, CancellationToken, Task<bool>>? _refreshSemantics;
 
     /// <summary>Initializes a new instance of the <see cref="MutationEffectJournal"/> class.</summary>
     public MutationEffectJournal(
@@ -21,7 +22,8 @@ internal sealed class MutationEffectJournal
         IExecutionCheckpointStore checkpoints,
         IDomainEventStream events,
         IMutationEffectStore? effectStore = null,
-        IExecutionArtifactPublisher? artifacts = null)
+        IExecutionArtifactPublisher? artifacts = null,
+        Func<SessionId, IReadOnlyList<SemanticFileChange>, CancellationToken, Task<bool>>? refreshSemantics = null)
     {
         ArgumentNullException.ThrowIfNull(commits);
         ArgumentNullException.ThrowIfNull(workspaces);
@@ -33,6 +35,7 @@ internal sealed class MutationEffectJournal
         _events = events;
         _effectStore = effectStore;
         _artifacts = artifacts;
+        _refreshSemantics = refreshSemantics;
     }
 
     /// <summary>Returns an existing outcome without replaying its side effect.</summary>
@@ -54,11 +57,11 @@ internal sealed class MutationEffectJournal
         }
 
         return record.Receipt is { Status: not SourceEditStatus.RecoveryRequired } receipt
-            ? receipt : await ReconcileEditAsync(record, workspace, cancellationToken);
+            ? receipt : await ReconcileEditAsync(record, workspace, command.SessionId, cancellationToken);
     }
 
     /// <summary>Reconciles prior interrupted effects before admitting a subsequent edit.</summary>
-    public async Task ReconcileRepositoryAsync(ITransactionalWorkspace workspace, CancellationToken cancellationToken)
+    public async Task ReconcileRepositoryAsync(ITransactionalWorkspace workspace, SessionId sessionId, CancellationToken cancellationToken)
     {
         var store = _effectStore ?? throw new InvalidOperationException("The direct effect store is unavailable.");
         if (await _checkpoints.HasUnresolvedLegacyEffectsAsync(RepositoryIdentity.Create(workspace.Isolation.RepositoryPath), cancellationToken))
@@ -66,14 +69,13 @@ internal sealed class MutationEffectJournal
             throw new InvalidOperationException("Legacy execution has unproven disk effects. Explicit repository recovery is required; old plans cannot be resumed.");
         }
 
-        var pending = await store.GetUnresolvedEffectsAsync(
-            RepositoryIdentity.Create(workspace.Isolation.RepositoryPath), cancellationToken);
-        foreach (var record in pending)
+        await foreach (var record in store.ReadUnresolvedEffectsAsync(
+            RepositoryIdentity.Create(workspace.Isolation.RepositoryPath), cancellationToken))
         {
-            var receipt = await ReconcileEditAsync(record, workspace, cancellationToken);
+            var receipt = await ReconcileEditAsync(record, workspace, sessionId, cancellationToken);
             if (receipt.Status == SourceEditStatus.RecoveryRequired || !receipt.DurableOutcomeRecorded)
             {
-                throw new InvalidOperationException("An earlier edit has uncertain effects. Reconcile the repository before making further edits.");
+                throw new InvalidOperationException("An earlier edit blocks further source editing. " + receipt.Detail);
             }
         }
     }
@@ -126,6 +128,7 @@ internal sealed class MutationEffectJournal
             RequestIdentity = GetEditRequestIdentity(command),
             MutationSetId = staged.MutationSet.MutationSetId,
             OriginalFiles = originals ?? new Dictionary<string, ExecutionArtifactReference?>(),
+            CreationContent = snapshot.CreationContent,
         };
         return await CommitEffectAsync(
             record,
@@ -163,7 +166,7 @@ internal sealed class MutationEffectJournal
             }
 
             return previous.Receipt is { Status: not SourceEditStatus.RecoveryRequired } replayReceipt
-                ? replayReceipt : await ReconcileEditAsync(previous, workspace, cancellationToken);
+                ? replayReceipt : await ReconcileEditAsync(previous, workspace, record.SessionId, cancellationToken);
         }
 
         var operation = new ExecutionOperationRecord
@@ -197,7 +200,7 @@ internal sealed class MutationEffectJournal
         catch (Exception)
         {
             // After write intent, caller cancellation cannot abandon recording the proven disk outcome.
-            return await ReconcileEditAsync(record, workspace, CancellationToken.None);
+            return await ReconcileEditAsync(record, workspace, record.SessionId, CancellationToken.None, cancellationToken);
         }
 
         return await RecordEditOutcomeAsync(record, receipt, CancellationToken.None);
@@ -248,8 +251,11 @@ internal sealed class MutationEffectJournal
     private async Task<SourceEditReceipt> ReconcileEditAsync(
         MutationEffectRecord record,
         ITransactionalWorkspace workspace,
-        CancellationToken cancellationToken)
+        SessionId refreshSessionId,
+        CancellationToken cancellationToken,
+        CancellationToken? publicationToken = null)
     {
+        var recoveryToken = publicationToken ?? cancellationToken;
         var artifacts = _artifacts ?? throw new InvalidOperationException("The effect artifact owner is unavailable.");
         var reference = record.SnapshotArtifact ?? throw new InvalidDataException("A write intent has no exact snapshot.");
         var json = await artifacts.ReadAsync(reference, cancellationToken)
@@ -261,7 +267,77 @@ internal sealed class MutationEffectJournal
             throw new InvalidDataException("The durable mutation snapshot has a different effect identity.");
         }
 
-        var reconciliation = await workspace.ReconcileEffectAsync(snapshot, cancellationToken);
+        MutationEffectReconciliation reconciliation;
+        var recovered = false;
+        string? blockedReason = null;
+        try
+        {
+            reconciliation = await workspace.ReconcileEffectAsync(snapshot, cancellationToken);
+            if (recoveryToken.IsCancellationRequested && reconciliation == MutationEffectReconciliation.Indeterminate)
+            {
+                reconciliation = MutationEffectReconciliation.Indeterminate;
+                blockedReason = "The caller cancelled; only disk inspection was performed. A later admitted invocation must complete recovery.";
+            }
+            else if (reconciliation == MutationEffectReconciliation.Indeterminate)
+            {
+                var creations = record.CreationContent;
+                if (creations is null && record.HasCreationContent)
+                {
+                    var store = _effectStore ?? throw new InvalidOperationException("The direct effect store is unavailable.");
+                    creations = await store.GetCreationContentAsync(record.EffectId, recoveryToken);
+                }
+
+                if (creations is { Count: > 0 })
+                {
+                    reconciliation = await workspace.RecoverMissingCreationsAsync(snapshot, creations, record.SessionId, recoveryToken);
+                    recovered = reconciliation == MutationEffectReconciliation.Applied;
+                }
+                else
+                {
+                    blockedReason = "The mixed effect lacks approved creation content; legacy and rollback intents are inspection-only.";
+                }
+            }
+
+            if (reconciliation == MutationEffectReconciliation.Applied)
+            {
+                // Failure inspection and recording survive cancellation, but recovery publication must not.
+                recoveryToken.ThrowIfCancellationRequested();
+                await workspace.ValidateRecoveryAuthorityAsync(snapshot, recoveryToken);
+
+                // Keep intent unresolved until every affected path is visible to dependent work,
+                // even when it lies outside the next requesting edit.
+                await _workspaces.PromoteBaselineAsync(workspace.Baseline.WorkspaceId, snapshot.Endpoints.Select(endpoint => endpoint.RelativePath).ToArray(), recoveryToken);
+                var changes = snapshot.Endpoints.Select(endpoint =>
+                {
+                    var kind = endpoint switch
+                    {
+                        { AfterSha256: null } => SemanticFileChangeKind.Deleted,
+                        { BeforeSha256: null } => SemanticFileChangeKind.Created,
+                        _ => SemanticFileChangeKind.Changed,
+                    };
+                    return new SemanticFileChange(refreshSessionId, Path.GetFullPath(endpoint.RelativePath, workspace.Isolation.RepositoryPath), kind, SemanticRefreshReason.HostMutation);
+                }).ToArray();
+                if (_refreshSemantics is not null && !await _refreshSemantics(refreshSessionId, changes, recoveryToken))
+                {
+                    throw new IOException("Recovered disk effects are final, but workspace semantic refresh is unavailable.");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (recoveryToken.IsCancellationRequested)
+        {
+            reconciliation = MutationEffectReconciliation.Indeterminate;
+            blockedReason = "The caller cancelled recovery publication; the existing intent remains unresolved.";
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or MutationPolicyException or NotSupportedException)
+        {
+            reconciliation = MutationEffectReconciliation.Indeterminate;
+            blockedReason = exception.Message;
+        }
+
         var status = reconciliation switch
         {
             MutationEffectReconciliation.Applied => SourceEditStatus.Applied,
@@ -269,12 +345,17 @@ internal sealed class MutationEffectJournal
             _ => SourceEditStatus.RecoveryRequired,
         };
         var changed = status == SourceEditStatus.Applied ? snapshot.Endpoints.Select(item => item.RelativePath).ToArray() : [];
-        var detail = status == SourceEditStatus.Applied ? "The interrupted edit's exact final bytes were verified; the effect was not replayed."
-            : status == SourceEditStatus.NotApplied ? "The edit's exact original bytes remain present; the effect was not replayed."
-            : "The repository matches neither the complete original nor final byte identities. Explicit recovery is required.";
+        var detail = "Editing remains blocked: " + (blockedReason ?? "The repository matches neither the complete original nor final byte identities; unsupported remaining operations require explicit recovery.");
         if (status == SourceEditStatus.Applied)
         {
+            detail = recovered
+                ? "The interrupted edit's missing approved creations were recovered and all final bytes verified."
+                : "The interrupted edit's exact final bytes were verified; the effect was not replayed.";
             detail += " " + FormatVerifiedEffects(snapshot);
+        }
+        else if (status == SourceEditStatus.NotApplied)
+        {
+            detail = "The edit's exact original bytes remain present; the effect was not replayed.";
         }
 
         var receipt = new SourceEditReceipt(record.EffectId, record.MutationSetId, status, changed, detail)

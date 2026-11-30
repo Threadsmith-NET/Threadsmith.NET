@@ -35,7 +35,11 @@ public sealed record PresentationTextItem(IReadOnlyList<PresentationTextSegment>
 }
 
 /// <summary>Stable identity and concise header for an expandable host output block.</summary>
-public sealed record PresentationDisclosure(string Id, string Summary, PresentationTextRole Role, int DetailsOffset);
+public sealed record PresentationDisclosure(string Id, string Summary, PresentationTextRole Role, int DetailsOffset)
+{
+    /// <summary>Gets whether the original header stays visible above a bracketed disclosure summary.</summary>
+    public bool PreserveHeader { get; init; }
+}
 
 /// <summary>A brief host-authored notification accompanying ordinary output.</summary>
 /// <param name="Text">Short terminal-safe summary.</param>

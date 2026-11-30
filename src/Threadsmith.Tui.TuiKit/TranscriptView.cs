@@ -915,10 +915,9 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         var blocks = new Dictionary<MarkdownFencedBody, FencedBlock>(ReferenceEqualityComparer.Instance);
         var firstId = _nextId;
         var scriptBlockStart = _lines.LastOrDefault() is { Text.Length: 0 } tail ? tail.Id : _nextId;
-        long? disclosureHeaderId = null;
-        var headerObserved = false;
+        PresentationTextSegment? disclosureHeader = null;
         var segments = item is PresentationTextItem { Disclosure: { } } disclosureItem
-            ? ProjectDisclosure(disclosureItem) : Project(item, _width > 0 ? _width : 80, (segment, code, prefix, part) =>
+            ? ProjectDisclosure(disclosureItem, header => disclosureHeader = header) : Project(item, _width > 0 ? _width : 80, (segment, code, prefix, part) =>
             {
                 if (item is PresentationMarkdownItem markdown && code.FencedBody is { } body)
                 {
@@ -939,12 +938,10 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             var display = openToolBlock is not null && item is PresentationTextItem text && ReferenceEquals(segment, text.Segments[^1])
                 ? segment with { Text = openToolBlock } : segment;
             display.Validate();
-            AppendContent(display, frames.GetValueOrDefault(segment));
-            if (item is PresentationTextItem { Disclosure: not null } && !headerObserved)
-            {
-                headerObserved = true;
-                disclosureHeaderId = _lines.FirstOrDefault(line => line.Id >= firstId && !string.IsNullOrEmpty(line.Text))?.Id;
-            }
+            var controlId = ReferenceEquals(segment, disclosureHeader) && item is PresentationTextItem { Disclosure: { } heading }
+                ? heading.Id
+                : null;
+            AppendContent(display, frames.GetValueOrDefault(segment), controlId);
         }
 
         if (item is PresentationTextItem { Disclosure: { } disclosure })
@@ -954,21 +951,23 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             {
                 _disclosureLines[line.Id] = disclosure.Id;
             }
-
-            if (disclosureHeaderId is { } headerId && _lines.Any(line => line.Id == headerId))
-            {
-                _disclosureHeaders[headerId] = new(disclosure.Id);
-            }
         }
 
         AppendScriptSource(item, openToolBlock, scriptBlockStart);
     }
 
-    private IEnumerable<PresentationTextSegment> ProjectDisclosure(PresentationTextItem item)
+    private IEnumerable<PresentationTextSegment> ProjectDisclosure(PresentationTextItem item, Action<PresentationTextSegment> observeHeader)
     {
         var disclosure = item.Disclosure ?? throw new InvalidOperationException("Missing disclosure metadata.");
         var expanded = _expandedDisclosures.Contains(disclosure.Id);
-        yield return new($"\n[{(expanded ? '-' : '+')}] {disclosure.Summary}\n", disclosure.Role);
+        foreach (var segment in ProjectDisclosurePrefix(item, expanded))
+        {
+            yield return segment;
+        }
+
+        var header = new PresentationTextSegment($"[{(expanded ? '-' : '+')}] {disclosure.Summary}\n", disclosure.Role);
+        observeHeader(header);
+        yield return header;
         if (!expanded)
         {
             yield break;
@@ -980,6 +979,15 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             yield break;
         }
 
+        foreach (var segment in ProjectDisclosureDetails(item))
+        {
+            yield return segment;
+        }
+    }
+
+    private static IEnumerable<PresentationTextSegment> ProjectDisclosureDetails(PresentationTextItem item)
+    {
+        var disclosure = item.Disclosure ?? throw new InvalidOperationException("Missing disclosure metadata.");
         var skip = disclosure.DetailsOffset;
         foreach (var segment in item.Segments)
         {
@@ -990,6 +998,31 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
 
             skip = Math.Max(0, skip - segment.Text.Length);
         }
+    }
+
+    private static IEnumerable<PresentationTextSegment> ProjectDisclosurePrefix(PresentationTextItem item, bool expanded)
+    {
+        var disclosure = item.Disclosure ?? throw new InvalidOperationException("Missing disclosure metadata.");
+        if (!disclosure.PreserveHeader)
+        {
+            yield return new("\n", PresentationTextRole.Default);
+            yield break;
+        }
+
+        var remaining = disclosure.DetailsOffset;
+        foreach (var segment in item.Segments)
+        {
+            if (remaining <= 0)
+            {
+                break;
+            }
+
+            var length = Math.Min(remaining, segment.Text.Length);
+            yield return segment with { Text = segment.Text[..length] };
+            remaining -= length;
+        }
+
+        yield return new(InteractionPresentationFormatter.ToolBlockDetailIndent + (expanded ? "│ " : "└ "), PresentationTextRole.Muted);
     }
 
     private PresentationItem PrepareRetentionItem(PresentationItem item)
@@ -1014,7 +1047,8 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         }
 
         return new PresentationTextItem([
-            new("\n" + disclosure.Summary + "\n", disclosure.Role),
+            .. ProjectDisclosurePrefix(text, expanded: true),
+            new(disclosure.Summary + "\n", disclosure.Role),
             new("   └ Details omitted by transcript retention limits.\n", PresentationTextRole.Warning),
         ]);
     }
@@ -1023,7 +1057,8 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
     {
         var disclosure = item.Disclosure ?? throw new InvalidOperationException("Missing disclosure metadata.");
         return PresentationBytes(item) <= _byteBudget
-            && FitsDisclosure("\n[-] " + disclosure.Summary + "\n" + string.Concat(item.Segments.Select(segment => segment.Text)));
+            && FitsDisclosure(string.Concat(ProjectDisclosurePrefix(item, expanded: true).Select(segment => segment.Text))
+                + "[-] " + disclosure.Summary + "\n" + string.Concat(ProjectDisclosureDetails(item).Select(segment => segment.Text)));
     }
 
     private bool FitsDisclosure(string projection)

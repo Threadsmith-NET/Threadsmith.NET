@@ -109,16 +109,42 @@ internal static class InteractionEventSegments
             && detail.ToolInvocationId == completed.ToolInvocationId ? detail : null;
     }
 
-    /// <summary>Marks host semantic evidence for optional interactive disclosure without changing its full output.</summary>
-    internal static PresentationDisclosure? CreateDisclosure(IDomainEvent domainEvent, IReadOnlyList<PresentationTextSegment> segments)
+    /// <summary>Marks host evidence for optional interactive disclosure without changing its full output.</summary>
+    internal static PresentationDisclosure? CreateDisclosure(IDomainEvent domainEvent, IReadOnlyList<PresentationTextSegment> segments, string? toolMemorySummary = null)
     {
         SourceEditAnalysis? analysis;
         string id;
         PresentationTextRole role;
         var countsAvailable = true;
         string? checkName = null;
+        string summary;
         switch (domainEvent)
         {
+            case MemoriesIncluded memories:
+                var visible = memories.Items.Where(item => item.Ownership == RepositoryMemoryOwnership.Intelligence
+                    || item.MemoryType != RepositoryMemoryType.StandingPreference).ToArray();
+                if (visible.Length == 0 || segments.Count == 0)
+                {
+                    return null;
+                }
+
+                var recalled = visible.Count(item => item.Included);
+                summary = $"{recalled} {(recalled == 1 ? "memory" : "memories")} recalled";
+                if (visible.Length > recalled)
+                {
+                    summary += $"; {visible.Length - recalled} omitted";
+                }
+
+                return new PresentationDisclosure(
+                    $"memory-context:{memories.SessionId.Value}:{memories.RunId.Value}:{memories.OccurredAt.UtcTicks}",
+                    summary,
+                    PresentationTextRole.Status,
+                    0);
+            case ToolInvocationCompleted completed when toolMemorySummary is not null:
+                analysis = null;
+                id = $"memory-tool:{completed.SessionId.Value}:{completed.ToolInvocationId.Value}";
+                role = PresentationTextRole.ToolSuccess;
+                break;
             case SemanticCheckCompleted completed:
                 analysis = completed.Analysis;
                 id = $"semantic:{completed.SessionId.Value}:{completed.RunId.Value}:{completed.SemanticCheckId.Value}";
@@ -142,11 +168,18 @@ internal static class InteractionEventSegments
             return null;
         }
 
-        var summary = InteractionPresentationFormatter.GetSemanticFeedbackSummary(analysis, countsAvailable, checkName);
+        summary = toolMemorySummary ?? InteractionPresentationFormatter.GetSemanticFeedbackSummary(analysis, countsAvailable, checkName);
 
         var headerStart = text.IndexOf(header, StringComparison.Ordinal);
         var newline = text.IndexOf('\n', headerStart);
-        return new PresentationDisclosure(id, header + " — " + summary, role, newline < 0 ? text.Length : newline + 1);
+        return new PresentationDisclosure(
+            id,
+            toolMemorySummary is null ? header + " — " + summary : summary,
+            toolMemorySummary is null ? role : PresentationTextRole.Status,
+            newline < 0 ? text.Length : newline + 1)
+        {
+            PreserveHeader = toolMemorySummary is not null,
+        };
     }
 
     /// <summary>Adds a shared lifecycle block while preserving header and muted detail roles.</summary>

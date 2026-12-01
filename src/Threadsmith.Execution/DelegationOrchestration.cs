@@ -3,6 +3,8 @@ namespace Threadsmith.Execution;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Core;
 using Threadsmith.Telemetry;
 
@@ -338,15 +340,23 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
     private readonly SemaphoreSlim? _implementers;
     private readonly ConcurrentDictionary<RunId, ParentLimiter> _parents = new();
     private readonly AgentSchedulerOptions _options;
+    private readonly ILogger<AgentRunScheduler> _logger;
+    private readonly IOutputSanitizer _sanitizer;
     private readonly TimeProvider _timeProvider;
     private readonly CancellationTokenSource _shutdown = new();
     private long _admittedOrQueued;
     private int _stopped;
 
     /// <summary>Initializes a new instance of the <see cref="AgentRunScheduler"/> class.</summary>
-    public AgentRunScheduler(AgentSchedulerOptions? options = null, TimeProvider? timeProvider = null)
+    public AgentRunScheduler(
+        AgentSchedulerOptions? options = null,
+        TimeProvider? timeProvider = null,
+        ILogger<AgentRunScheduler>? logger = null,
+        IOutputSanitizer? sanitizer = null)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _logger = logger ?? NullLogger<AgentRunScheduler>.Instance;
+        _sanitizer = sanitizer ?? new SecretOutputSanitizer();
         _options = options ?? new AgentSchedulerOptions();
         _options.Validate();
         _global = CreateLimiter(_options.MaximumActiveChildren);
@@ -573,6 +583,14 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
         }
         catch (Exception exception)
         {
+            _logger.LogError(
+                "Child run {ChildRunId} ({Role}) failed in delegation {DelegationId} for parent {ParentRunId} in session {SessionId}: {ExceptionDetails}",
+                assignment.ChildRunId.Value,
+                assignment.Role,
+                plan.DelegationId.Value,
+                plan.Provenance.ParentRunId.Value,
+                plan.Provenance.SessionId.Value,
+                _sanitizer.Sanitize(exception.ToString()));
             outcome = ChildAgentFailureDetails.TryGet(exception, out var failure)
                 ? CreateTerminal(
                     plan,
@@ -589,7 +607,7 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
                     plan,
                     assignment,
                     AgentRunStatus.Failed,
-                    $"{exception.GetType().Name}: child execution failed");
+                    ChildAgentFailureDetails.FormatReason(exception, _sanitizer));
             await ApplyFailurePolicyAsync(plan, assignment, parentCancellation);
         }
 
@@ -1597,7 +1615,7 @@ public sealed class DelegationCoordinator :
                         plan,
                         assignment,
                         AgentRunStatus.Failed,
-                        $"{exception.GetType().Name}: child execution failed");
+                        ChildAgentFailureDetails.FormatReason(exception, _owner._sanitizer));
                 await RecordAsync(outcome, cancellationToken);
                 throw;
             }

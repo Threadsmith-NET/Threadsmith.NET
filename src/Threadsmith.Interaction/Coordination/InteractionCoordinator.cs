@@ -639,18 +639,6 @@ public sealed partial class InteractionCoordinator
                         ]));
                     }
 
-                    if (domainEvent is RunSteeringSubmitted submitted)
-                    {
-                        output.Add(new PresentationTextItem(
-                        [
-                            new PresentationTextSegment(
-                                submitted.HasText
-                                    ? "Steering submitted; resuming the run.\n"
-                                    : "Steering dismissed; resuming the run.\n",
-                                PresentationTextRole.Status),
-                        ]));
-                    }
-
                     var emittedModelOutput = false;
                     if (streamingThinkingActive && domainEvent is not ModelReasoningObserved)
                     {
@@ -682,6 +670,18 @@ public sealed partial class InteractionCoordinator
                         {
                             output.Add(pendingAnswer);
                             emittedModelOutput = true;
+                        }
+
+                        if (domainEvent is RunSteeringSubmitted submitted)
+                        {
+                            output.Add(new PresentationTextItem(
+                            [
+                                new PresentationTextSegment(
+                                    submitted.HasText
+                                        ? "\n\nSteering submitted; resuming the run.\n"
+                                        : "Steering dismissed; resuming the run.\n",
+                                    PresentationTextRole.Status),
+                            ]));
                         }
 
                         var eventSegments = new List<PresentationTextSegment>();

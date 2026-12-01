@@ -1047,7 +1047,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         DelegateAgentsOptions? options = null,
         IModelProvider? trustedModels = null,
         ActiveTurnCompactionCandidateProfile? compactionProfile = null,
-        ExecutionLimits? executionLimits = null)
+        ExecutionLimits? executionLimits = null,
+        IConversationToolSnapshotStore? snapshots = null)
     {
         return CreateRunner(
             provider,
@@ -1061,7 +1062,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             options,
             trustedModels,
             compactionProfile,
-            executionLimits);
+            executionLimits,
+            snapshots);
     }
 
     private static ModelExplorerAssignmentRunner CreateRunner(
@@ -1076,7 +1078,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         DelegateAgentsOptions? options = null,
         IModelProvider? trustedModels = null,
         ActiveTurnCompactionCandidateProfile? compactionProfile = null,
-        ExecutionLimits? executionLimits = null)
+        ExecutionLimits? executionLimits = null,
+        IConversationToolSnapshotStore? snapshots = null)
     {
         var catalog = new ConfiguredModelCatalog(profiles);
         return new ModelExplorerAssignmentRunner(
@@ -1095,6 +1098,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             usage,
             trustedModels: trustedModels,
             compactionProfile: compactionProfile,
+            snapshots: snapshots,
             executionLimits: executionLimits);
     }
 

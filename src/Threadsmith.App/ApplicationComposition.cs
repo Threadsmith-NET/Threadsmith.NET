@@ -579,7 +579,10 @@ internal static class ApplicationComposition
                 };
             }
 
-            var agentScheduler = new AgentRunScheduler(agentSchedulerOptions);
+            var agentScheduler = new AgentRunScheduler(
+                agentSchedulerOptions,
+                logger: host.LoggerFactory.CreateLogger<AgentRunScheduler>(),
+                sanitizer: host.Sanitizer);
             var delegationCoordinator = new DelegationCoordinator(
                 agentScheduler,
                 persistence.DelegationCheckpoints,

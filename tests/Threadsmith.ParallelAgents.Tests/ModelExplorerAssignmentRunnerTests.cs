@@ -733,7 +733,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             EvidenceSensitivity.Sensitive));
 
         // Act
-        var context = new AgentContextAssembler(evidence).Assemble(plan, assignment);
+        var context = await new AgentContextAssembler(evidence).AssembleAsync(plan, assignment, TestContext.Current.CancellationToken);
 
         // Assert
         Assert.Contains(context.Evidence, item => item.EvidenceId == ordinaryId);

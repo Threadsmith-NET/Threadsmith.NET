@@ -133,6 +133,9 @@ public sealed record Evidence
     public string? StaleReason { get; init; }
 }
 
+/// <summary>Metadata and an optional bounded page from the same evidence revision.</summary>
+public sealed record EvidencePage(Evidence Metadata, TextEvidenceReadResult? Page);
+
 /// <summary>Stores governed evidence and applies queued invalidations at turn boundaries.</summary>
 public interface IEvidenceStore
 {
@@ -150,7 +153,10 @@ public interface IEvidenceStore
 
     /// <summary>
     /// Adds a complete batch only when the caller's synchronous commit arbiter succeeds at the same commit gate.
+    /// Callers must keep inputs unchanged until completion. Host admission limits reject oversized batches
+    /// before claiming the caller disposition; archive storage failure after that claim does not reject it.
     /// </summary>
+    /// <exception cref="InvalidDataException">The batch exceeds host admission limits or repeats an identity.</exception>
     /// <returns>Whether both the caller disposition and evidence batch committed.</returns>
     Task<bool> TryAddBatchAsync(
         IReadOnlyList<Evidence> evidence,
@@ -160,14 +166,111 @@ public interface IEvidenceStore
     /// <summary>Gets a detached session evidence snapshot.</summary>
     IReadOnlyList<Evidence> Snapshot(SessionId sessionId);
 
+    /// <summary>Gets detached evidence for one run, optionally including run-neutral evidence, in collection order.</summary>
+    IReadOnlyList<Evidence> SnapshotForRun(SessionId sessionId, RunId runId, bool includeRunNeutral = true);
+
+    /// <summary>Streams ordered, payload-free context candidates from the selected run and optional run-neutral evidence.</summary>
+    IAsyncEnumerable<EvidenceCandidate> QueryCandidatesAsync(
+        SessionId sessionId,
+        RunId runId,
+        EvidenceArchiveOrder order,
+        bool includeRunNeutral = true,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return EvidenceSelection.Order(
+            SnapshotForRun(sessionId, runId, includeRunNeutral).Select(EvidenceSelection.Candidate),
+            order).ToAsyncEnumerable();
+    }
+
     /// <summary>Gets one detached evidence item without enumerating the session.</summary>
     Evidence? Find(SessionId sessionId, EvidenceId evidenceId)
     {
         return Snapshot(sessionId).FirstOrDefault(item => item.EvidenceId == evidenceId);
     }
 
+    /// <summary>Gets one detached item, reading archived content only when necessary. This grants no recovery permission.</summary>
+    Task<Evidence?> FindAsync(SessionId sessionId, EvidenceId evidenceId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(Find(sessionId, evidenceId));
+    }
+
+    /// <summary>Recovers a selected candidate only if its content and context eligibility remain unchanged. Grants no permission.</summary>
+    Task<Evidence?> FindCandidateAsync(EvidenceCandidate candidate, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(FindMatchingResident());
+
+        Evidence? FindMatchingResident()
+        {
+            var item = Find(candidate.Metadata.SessionId, candidate.Metadata.EvidenceId);
+            if (item is not null)
+            {
+                var current = EvidenceSelection.Candidate(item);
+                if (EvidenceSelection.Matches(candidate, current.Metadata, current.ContentHash))
+                {
+                    return item;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>Gets payload-free metadata before an authorized bounded read.</summary>
+    async Task<Evidence?> FindMetadataAsync(SessionId sessionId, EvidenceId evidenceId, CancellationToken cancellationToken = default)
+    {
+        var item = await FindAsync(sessionId, evidenceId, cancellationToken);
+        return item is null ? null : item with { Content = string.Empty };
+    }
+
+    /// <summary>
+    /// Checks payload-free metadata through the caller's predicate before reading a bounded page.
+    /// The caller must check request authority before calling. A null page means the predicate rejected
+    /// the item or its exact payload revision is unavailable; storage never grants recovery permission.
+    /// </summary>
+    async Task<EvidencePage?> ReadPageAsync(
+        SessionId sessionId,
+        EvidenceId evidenceId,
+        Func<Evidence, bool> shouldRead,
+        int startLine,
+        int? endLine,
+        int startColumn,
+        int maximumCharacters,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(shouldRead);
+        var item = await FindAsync(sessionId, evidenceId, cancellationToken);
+        if (item is null)
+        {
+            return null;
+        }
+
+        var metadata = item with { Content = string.Empty };
+        var page = shouldRead(metadata)
+            ? new CapturedTextDocument(item.Content).Read(startLine, endLine, startColumn, maximumCharacters)
+            : null;
+        return new EvidencePage(metadata, page);
+    }
+
     /// <summary>Copies one session's detached governed evidence into another session.</summary>
     void CopySession(SessionId sourceSessionId, SessionId destinationSessionId);
+
+    /// <summary>Copies owned evidence without loading the complete archived session.</summary>
+    Task CopySessionAsync(SessionId sourceSessionId, SessionId destinationSessionId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CopySession(sourceSessionId, destinationSessionId);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Releases resident run-owned resources after producers and dependent admission have stopped.</summary>
+    Task ReleaseRunAsync(SessionId sessionId, RunId runId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    /// <summary>Releases resident session evidence and local invalidation state after producers stop; archive associations remain intact.</summary>
+    Task ReleaseSessionAsync(SessionId sessionId, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     /// <summary>Queues a session-scoped invalidation without changing the current turn snapshot.</summary>
     void QueueInvalidation(SessionId sessionId, string key, string reason);

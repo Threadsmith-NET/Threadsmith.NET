@@ -175,11 +175,11 @@ internal sealed class RecordingEventStream : IDomainEventStream
     /// <inheritdoc />
     public async Task PublishCommittedBatchAsync(
         IReadOnlyList<IDomainEvent> domainEvents,
-        Func<bool> tryCommit,
+        Func<CancellationToken, Task<bool>> tryCommitAsync,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!tryCommit())
+        if (!await tryCommitAsync(cancellationToken))
         {
             return;
         }

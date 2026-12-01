@@ -226,7 +226,7 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
                 ModelSelection = model.Provenance,
             },
         };
-        var context = _contexts.Assemble(plan, frozen);
+        var context = await _contexts.AssembleAsync(plan, frozen, cancellationToken);
         var childToolContext = AgentToolPolicy.Scope(
             _parentContext.Invocation,
             plan,

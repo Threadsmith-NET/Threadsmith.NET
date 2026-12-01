@@ -1136,6 +1136,22 @@ public interface IDomainEventStream : IAsyncDisposable
     Task PublishCommittedBatchAsync(
         IReadOnlyList<IDomainEvent> domainEvents,
         Func<bool> tryCommit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tryCommit);
+        return PublishCommittedBatchAsync(domainEvents, _ => Task.FromResult(tryCommit()), cancellationToken);
+    }
+
+    /// <summary>Prepares subscriber deliveries, awaits producer activation, then exposes the complete batch.</summary>
+    /// <remarks>
+    /// The callback owns its commit boundary: it observes caller cancellation before claiming commit and
+    /// completes accepted state changes independently of caller cancellation. It must release reader gates
+    /// before returning true. No subscriber runs for this batch until activation succeeds. A callback that
+    /// returns false or throws must leave producer state uncommitted.
+    /// </remarks>
+    Task PublishCommittedBatchAsync(
+        IReadOnlyList<IDomainEvent> domainEvents,
+        Func<CancellationToken, Task<bool>> tryCommitAsync,
         CancellationToken cancellationToken = default);
 }
 

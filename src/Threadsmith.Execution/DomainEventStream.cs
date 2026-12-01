@@ -63,13 +63,23 @@ public sealed class DomainEventStream : IDomainEventStream
     }
 
     /// <inheritdoc />
-    public async Task PublishCommittedBatchAsync(
+    public Task PublishCommittedBatchAsync(
         IReadOnlyList<IDomainEvent> domainEvents,
         Func<bool> tryCommit,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(domainEvents);
         ArgumentNullException.ThrowIfNull(tryCommit);
+        return PublishCommittedBatchAsync(domainEvents, _ => Task.FromResult(tryCommit()), cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task PublishCommittedBatchAsync(
+        IReadOnlyList<IDomainEvent> domainEvents,
+        Func<CancellationToken, Task<bool>> tryCommitAsync,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(domainEvents);
+        ArgumentNullException.ThrowIfNull(tryCommitAsync);
         if (domainEvents.Any(item => item is null))
         {
             throw new ArgumentException("A domain event batch cannot contain null entries.", nameof(domainEvents));
@@ -99,7 +109,7 @@ public sealed class DomainEventStream : IDomainEventStream
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (!tryCommit())
+            if (!await tryCommitAsync(cancellationToken))
             {
                 decision.TrySetResult(false);
                 await Task.WhenAll(deliveries);

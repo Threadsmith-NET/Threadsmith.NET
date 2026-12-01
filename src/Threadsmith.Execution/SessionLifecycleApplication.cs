@@ -1,5 +1,7 @@
 namespace Threadsmith.Execution;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Context;
 using Threadsmith.Core;
 using Threadsmith.Models;
@@ -16,6 +18,7 @@ public sealed class SessionLifecycleApplication :
     private readonly ActiveModelSelectionService? _activeModels;
     private readonly IContextAssembler _contextAssembler;
     private readonly IEvidenceStore _evidenceStore;
+    private readonly ILogger<SessionLifecycleApplication> _logger;
     private readonly IDomainEventStream _events;
     private readonly ISessionLifecycleStore _lifecycleStore;
     private readonly JsonlModelExchangeLog? _modelExchangeLog;
@@ -48,7 +51,8 @@ public sealed class SessionLifecycleApplication :
         JsonlModelExchangeLog? modelExchangeLog = null,
         Func<CancellationToken, Task<IReadOnlyList<string>>>? prepareNewSession = null,
         IExecutionCheckpointStore? executionCheckpoints = null,
-        Action<SessionCatalogEntry>? sessionActivated = null)
+        Action<SessionCatalogEntry>? sessionActivated = null,
+        ILogger<SessionLifecycleApplication>? logger = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
         ArgumentNullException.ThrowIfNull(lifecycleStore);
@@ -71,6 +75,7 @@ public sealed class SessionLifecycleApplication :
         _projections = projections;
         _events = events;
         _evidenceStore = evidenceStore;
+        _logger = logger ?? NullLogger<SessionLifecycleApplication>.Instance;
         _contextAssembler = contextAssembler;
         _usage = usage;
         _activeModels = activeModels;
@@ -283,6 +288,8 @@ public sealed class SessionLifecycleApplication :
 
                 throw;
             }
+
+            await ReleaseSourceEvidenceAsync(source, CancellationToken.None);
         }
         finally
         {
@@ -319,6 +326,7 @@ public sealed class SessionLifecycleApplication :
                     _usage.GetDurableSnapshot(current.SessionId));
             }
 
+            SessionTransitionResult result;
             try
             {
                 if (kind == SessionTransitionKind.New && source is not null && _modelExchangeLog is not null)
@@ -334,7 +342,7 @@ public sealed class SessionLifecycleApplication :
                         cancellationToken);
                 }
 
-                var result = kind switch
+                result = kind switch
                 {
                     SessionTransitionKind.New => await CreateNewAsync(source, cancellationToken),
                     SessionTransitionKind.Resume => await ResumeAsync(
@@ -347,7 +355,6 @@ public sealed class SessionLifecycleApplication :
                     _ => throw new ArgumentOutOfRangeException(nameof(kind)),
                 };
                 _sessionActivated?.Invoke(result.ActiveSession);
-                return result;
             }
             catch
             {
@@ -368,10 +375,31 @@ public sealed class SessionLifecycleApplication :
 
                 throw;
             }
+
+            // Cleanup is outside the rollback region. A committed activation must not be undone.
+            await ReleaseSourceEvidenceAsync(source, CancellationToken.None);
+            return result;
         }
         finally
         {
             _transitionGate.Release();
+        }
+    }
+
+    private async Task ReleaseSourceEvidenceAsync(SessionCatalogEntry? source, CancellationToken cancellationToken)
+    {
+        if (source is null || source.SessionId == _active?.SessionId)
+        {
+            return;
+        }
+
+        try
+        {
+            await _evidenceStore.ReleaseSessionAsync(source.SessionId, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Evidence residency cleanup failed for inactive session {SessionId}", source.SessionId.Value);
         }
     }
 
@@ -562,7 +590,7 @@ public sealed class SessionLifecycleApplication :
             destination,
             cloneUsage,
             cancellationToken);
-        _evidenceStore.CopySession(source.SessionId, destinationId);
+        await _evidenceStore.CopySessionAsync(source.SessionId, destinationId, cancellationToken);
         _sessions.RegisterRestoredSession(destinationId);
         _usage.Restore(destinationId, cloneUsage);
         await SeedRepositoryProjectionAsync(_projections.GetSession(source.SessionId), destinationId, true, cancellationToken);

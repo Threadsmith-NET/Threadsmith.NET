@@ -161,6 +161,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         _prHttpClient?.Dispose();
         await SemanticEngines.DisposeAsync();
         await _contextLifecycleSubscription.DisposeAsync();
+        await EvidenceStore.ReleaseAllAsync(CancellationToken.None);
         await _telemetrySubscription.DisposeAsync();
         await _persistenceSubscription.DisposeAsync();
         await _projectionSubscription.DisposeAsync();
@@ -514,7 +515,11 @@ internal sealed class HostFoundation : IAsyncDisposable
                     ? Task.CompletedTask
                     : telemetry.ObserveAsync(domainEvent, cancellationToken),
                 subscriberCapacity);
-            var evidenceStore = new EvidenceStore(events, sanitizer);
+            var evidenceStore = new EvidenceStore(
+                events,
+                sanitizer,
+                archive: persistence.ArtifactStore,
+                logger: loggerFactory.CreateLogger<EvidenceStore>());
             var promptAppendLoader = new PromptAppendLoader(sanitizer, LoadPromptAppendLimits(configuration, trustedConfiguration));
             contextLifecycle = new ContextLifecycleObserver(
                 evidenceStore,

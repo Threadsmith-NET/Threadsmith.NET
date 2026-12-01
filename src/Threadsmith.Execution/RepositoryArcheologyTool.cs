@@ -237,11 +237,17 @@ public sealed class RepositoryArcheologyTool : Tool<RepositoryArcheologyInput, R
                 var checkpoint = await _coordinator.StartAsync(plan, runner, linked.Token);
                 var projection = _projector.Project(plan, checkpoint);
                 var outcome = checkpoint.ChildOutcomes.SingleOrDefault();
-                var references = (outcome?.DeliveredEvidenceIds ?? []).Take(24)
-                    .Select(id => _evidence.Find(context.SessionId, id))
-                    .Where(item => item is not null && item.RunId == assignment.ChildRunId && item.Kind == EvidenceKind.ToolResult)
-                    .OfType<Evidence>()
-                    .Select(item => new RepositoryArcheologyEvidence(
+                var metadata = new List<Evidence>();
+                foreach (var id in (outcome?.DeliveredEvidenceIds ?? []).Take(24))
+                {
+                    var item = await _evidence.FindMetadataAsync(context.SessionId, id, cancellationToken);
+                    if (item is not null && item.RunId == assignment.ChildRunId && item.Kind == EvidenceKind.ToolResult)
+                    {
+                        metadata.Add(item);
+                    }
+                }
+
+                var references = metadata.Select(item => new RepositoryArcheologyEvidence(
                         item.EvidenceId.Value.ToString("D"),
                         BoundedText.Truncate((item.FileDependencies.Count > 0 ? item.FileDependencies[0] : default)?.Path ?? string.Empty, 1024, out _),
                         BoundedText.Truncate(item.Provenance.RepositoryRevision ?? string.Empty, 256, out _),

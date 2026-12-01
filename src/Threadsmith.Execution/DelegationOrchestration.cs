@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Threadsmith.Context;
 using Threadsmith.Core;
 using Threadsmith.Telemetry;
 
@@ -982,6 +983,8 @@ public sealed class DelegationCoordinator :
     private readonly TimeSpan _progressCheckpointTimeout;
     private readonly IAgentRunScheduler _scheduler;
     private readonly IOutputSanitizer _sanitizer;
+    private readonly IEvidenceStore? _evidenceStore;
+    private readonly ILogger<DelegationCoordinator> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="DelegationCoordinator"/> class.</summary>
     public DelegationCoordinator(
@@ -990,7 +993,9 @@ public sealed class DelegationCoordinator :
         IDomainEventStream events,
         TimeSpan? progressCheckpointTimeout = null,
         TimeProvider? timeProvider = null,
-        IOutputSanitizer? sanitizer = null)
+        IOutputSanitizer? sanitizer = null,
+        IEvidenceStore? evidenceStore = null,
+        ILogger<DelegationCoordinator>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(scheduler);
         ArgumentNullException.ThrowIfNull(checkpoints);
@@ -1002,6 +1007,8 @@ public sealed class DelegationCoordinator :
         }
 
         _scheduler = scheduler;
+        _evidenceStore = evidenceStore;
+        _logger = logger ?? NullLogger<DelegationCoordinator>.Instance;
         _sanitizer = sanitizer ?? new SecretOutputSanitizer();
         _checkpoints = checkpoints;
         _events = events;
@@ -1219,7 +1226,29 @@ public sealed class DelegationCoordinator :
         }
         finally
         {
-            _active.TryRemove(plan.DelegationId, out _);
+            try
+            {
+                // The scheduler has joined its producers and dependent parent admission has settled.
+                // Delivered IDs can include inherited parent evidence; release only owned child runs.
+                if (_evidenceStore is not null)
+                {
+                    foreach (var assignment in plan.Assignments)
+                    {
+                        try
+                        {
+                            await _evidenceStore.ReleaseRunAsync(plan.Provenance.SessionId, assignment.ChildRunId, CancellationToken.None);
+                        }
+                        catch (Exception exception)
+                        {
+                            _logger.LogWarning(exception, "Evidence residency cleanup failed for child run {RunId}", assignment.ChildRunId.Value);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _active.TryRemove(plan.DelegationId, out _);
+            }
         }
     }
 

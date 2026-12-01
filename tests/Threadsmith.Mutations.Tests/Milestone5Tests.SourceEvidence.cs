@@ -48,9 +48,9 @@ public static partial class Milestone5Tests
         Assert.Equal(1, await store.ApplyInvalidationsAsync(old.SessionId, cancellationToken));
         await store.AddBatchAsync([late, current], cancellationToken);
 
-        Assert.True(store.Find(old.SessionId, old.EvidenceId)!.IsStale);
-        Assert.True(store.Find(old.SessionId, late.EvidenceId)!.IsStale);
-        Assert.False(store.Find(old.SessionId, current.EvidenceId)!.IsStale);
+        Assert.True((await store.FindAsync(old.SessionId, old.EvidenceId, cancellationToken))!.IsStale);
+        Assert.True((await store.FindAsync(old.SessionId, late.EvidenceId, cancellationToken))!.IsStale);
+        Assert.False((await store.FindAsync(old.SessionId, current.EvidenceId, cancellationToken))!.IsStale);
     }
 
     /// <summary>Late reads use only matching file and ancestor watermarks and retain their observation times.</summary>
@@ -82,10 +82,10 @@ public static partial class Milestone5Tests
 
         await store.AddBatchAsync([old, other, exact, newer], cancellationToken);
 
-        Assert.Equal("Ancestor changed", store.Find(old.SessionId, old.EvidenceId)!.StaleReason);
-        Assert.Equal("File changed", store.Find(old.SessionId, exact.EvidenceId)!.StaleReason);
-        Assert.False(store.Find(old.SessionId, other.EvidenceId)!.IsStale);
-        Assert.False(store.Find(old.SessionId, newer.EvidenceId)!.IsStale);
+        Assert.Equal("Ancestor changed", (await store.FindAsync(old.SessionId, old.EvidenceId, cancellationToken))!.StaleReason);
+        Assert.Equal("File changed", (await store.FindAsync(old.SessionId, exact.EvidenceId, cancellationToken))!.StaleReason);
+        Assert.False((await store.FindAsync(old.SessionId, other.EvidenceId, cancellationToken))!.IsStale);
+        Assert.False((await store.FindAsync(old.SessionId, newer.EvidenceId, cancellationToken))!.IsStale);
     }
 
     /// <summary>A result containing different versions of one file is historical even on first admission.</summary>
@@ -124,7 +124,7 @@ public static partial class Milestone5Tests
         Assert.True(stored.IsStale);
         Assert.NotNull(stored.StaleReason);
         Assert.Equal(new[] { first, second with { Path = first.Path } }, stored.FileDependencies);
-        Assert.False(store.Find(mixed.SessionId, coherent.EvidenceId)!.IsStale);
+        Assert.False((await store.FindAsync(mixed.SessionId, coherent.EvidenceId, cancellationToken))!.IsStale);
     }
 
     /// <summary>The live dependency index follows all evidence identity and staleness changes.</summary>
@@ -146,32 +146,32 @@ public static partial class Milestone5Tests
         };
         await store.AddAsync(original, token);
         var copiedSession = SessionId.New();
-        store.CopySession(repository.SessionId, copiedSession);
+        await store.CopySessionAsync(repository.SessionId, copiedSession, token);
         var replaced = original with { FileDependencies = [new("b.txt", "v1")] };
         await store.AddAsync(replaced, token);
         await store.AddAsync(original with { EvidenceId = EvidenceId.New(), FileDependencies = [] }, token);
         await store.AddAsync(original with { EvidenceId = EvidenceId.New(), FileDependencies = [new("b.txt", null)] }, token);
-        Assert.False(store.Find(repository.SessionId, original.EvidenceId)!.IsStale);
+        Assert.False((await store.FindAsync(repository.SessionId, original.EvidenceId, token))!.IsStale);
         var next = original with { EvidenceId = EvidenceId.New(), FileDependencies = [new("a.txt", "v2")], CollectedAt = original.CollectedAt.AddSeconds(1) };
         await store.AddAsync(next, token);
-        Assert.False(store.Find(repository.SessionId, original.EvidenceId)!.IsStale);
-        Assert.False(store.Find(copiedSession, original.EvidenceId)!.IsStale);
+        Assert.False((await store.FindAsync(repository.SessionId, original.EvidenceId, token))!.IsStale);
+        Assert.False((await store.FindAsync(copiedSession, original.EvidenceId, token))!.IsStale);
         await store.AddAsync(next with { SessionId = copiedSession }, token);
-        Assert.True(store.Find(copiedSession, original.EvidenceId)!.IsStale);
+        Assert.True((await store.FindAsync(copiedSession, original.EvidenceId, token))!.IsStale);
 
         var complement = next with { EvidenceId = EvidenceId.New(), FileDependencies = [new("a.txt", "v2", new SourceRange(2, 1, 2, 2))] };
         await store.AddAsync(complement, token);
         await store.AddAsync(original with { EvidenceId = EvidenceId.New(), FileDependencies = [new("a.txt", "v0")] }, token);
-        Assert.False(store.Find(repository.SessionId, next.EvidenceId)!.IsStale);
-        Assert.False(store.Find(repository.SessionId, complement.EvidenceId)!.IsStale);
+        Assert.False((await store.FindAsync(repository.SessionId, next.EvidenceId, token))!.IsStale);
+        Assert.False((await store.FindAsync(repository.SessionId, complement.EvidenceId, token))!.IsStale);
         store.QueueInvalidation(repository.SessionId, "a.txt", "changed", next.CollectedAt);
         await store.ApplyInvalidationsAsync(repository.SessionId, token);
         await store.AddAsync(next with { CollectedAt = next.CollectedAt.AddSeconds(1) }, token);
         await store.AddAsync(next with { EvidenceId = EvidenceId.New(), FileDependencies = [new("a.txt", "v3")], CollectedAt = next.CollectedAt.AddSeconds(2) }, token);
-        Assert.True(store.Find(repository.SessionId, next.EvidenceId)!.IsStale);
-        Assert.False(store.Find(repository.SessionId, original.EvidenceId)!.IsStale);
+        Assert.True((await store.FindAsync(repository.SessionId, next.EvidenceId, token))!.IsStale);
+        Assert.False((await store.FindAsync(repository.SessionId, original.EvidenceId, token))!.IsStale);
         await store.AddAsync(next with { EvidenceId = EvidenceId.New(), FileDependencies = [new("b.txt", "v2")] }, token);
-        Assert.True(store.Find(repository.SessionId, original.EvidenceId)!.IsStale);
+        Assert.True((await store.FindAsync(repository.SessionId, original.EvidenceId, token))!.IsStale);
     }
 
     /// <summary>All file dependencies invalidate while late events preserve current complementary ranges.</summary>
@@ -197,7 +197,7 @@ public static partial class Milestone5Tests
         var observer = new ContextLifecycleObserver(store, new PromptAppendLoader(new PassthroughSanitizer()));
         await observer.ObserveAsync(new MutationApplied(repository.SessionId, before, MutationId.New(), RelativePath: "b.txt") { Type = MutationType.MoveFile, DestinationRelativePath = "c.txt" }, token);
         await store.ApplyInvalidationsAsync(repository.SessionId, token);
-        Assert.True(store.Find(repository.SessionId, old.EvidenceId)!.IsStale);
+        Assert.True((await store.FindAsync(repository.SessionId, old.EvidenceId, token))!.IsStale);
 
         var hash = repository.Baseline.Files.Single(file => file.RelativePath == "a.txt").Sha256;
         var current = old with
@@ -212,10 +212,10 @@ public static partial class Milestone5Tests
         await store.AddAsync(complement, token);
         await observer.ObserveAsync(new MutationApplied(repository.SessionId, before, MutationId.New(), RelativePath: "a.txt"), token);
         await store.ApplyInvalidationsAsync(repository.SessionId, token);
-        Assert.False(store.Find(repository.SessionId, current.EvidenceId)!.IsStale);
-        Assert.False(store.Find(repository.SessionId, complement.EvidenceId)!.IsStale);
+        Assert.False((await store.FindAsync(repository.SessionId, current.EvidenceId, token))!.IsStale);
+        Assert.False((await store.FindAsync(repository.SessionId, complement.EvidenceId, token))!.IsStale);
         await observer.ObserveAsync(new MutationSetRolledBack(repository.SessionId, before.AddSeconds(2), MutationSetId.New(), ["a.txt"]), token);
         await store.ApplyInvalidationsAsync(repository.SessionId, token);
-        Assert.True(store.Find(repository.SessionId, current.EvidenceId)!.IsStale);
+        Assert.True((await store.FindAsync(repository.SessionId, current.EvidenceId, token))!.IsStale);
     }
 }

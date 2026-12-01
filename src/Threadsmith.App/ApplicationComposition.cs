@@ -588,7 +588,9 @@ internal static class ApplicationComposition
                 persistence.DelegationCheckpoints,
                 host.Events,
                 delegateAgentsOptions.EnforceOperationalLimits ? delegateAgentsOptions.ProgressCheckpointTimeout : TimeSpan.Zero,
-                sanitizer: host.Sanitizer);
+                sanitizer: host.Sanitizer,
+                evidenceStore: persistence.EvidenceStore,
+                logger: host.LoggerFactory.CreateLogger<DelegationCoordinator>());
             var childModelSelection = new AgentModelSelector(
                 integration.Models.Catalog,
                 new DefaultModelSelectionPolicy(integration.Models.Catalog),
@@ -864,7 +866,8 @@ internal static class ApplicationComposition
                 {
                     tools.ToolPipeline.CommandPolicies.Reset();
                     intelligenceOperations.ActivateSession(entry.SessionId, entry.RepositoryIdentity);
-                });
+                },
+                logger: host.LoggerFactory.CreateLogger<SessionLifecycleApplication>());
             repositoryBindings.AttachSessionLifecycle(sessionLifecycle);
             sessionCheckpointSubscription = host.Events.Subscribe(
                 async (domainEvent, _) =>

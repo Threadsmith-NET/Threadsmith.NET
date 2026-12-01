@@ -351,12 +351,8 @@ public sealed class ContextAssembler : IContextAssembler
             + tokensByCategory["retrievedMemory"]
             + tokensByCategory["repositoryMemory"] - repositoryMemory.RequiredTokens;
         var allowedKinds = ContextPolicy.GetAllowedKinds();
-        Evidence[] candidates = [.. _evidence.Snapshot(request.SessionId)
-            .Where(item => item.RunId is null || item.RunId == request.RunId)
-            .OrderByDescending(item => item.Kind == EvidenceKind.Decision)
-            .ThenByDescending(item => item.Relevance)
-            .ThenBy(item => item.CollectedAt)
-            .ThenBy(item => item.EvidenceId.Value)];
+        var candidates = _evidence.QueryCandidatesAsync(
+            request.SessionId, request.RunId, EvidenceArchiveOrder.ParentContext, cancellationToken: cancellationToken);
         const WorkloadClass workloadClass = WorkloadClass.General;
         var tokenBudget = _modelResolver?.MaximumInputTokenBudget ?? _options.MaximumTokens;
         var requiredFixedTokens = fixedTokens - optionalConversationTokens - optionalRecoveryTokens;
@@ -375,12 +371,14 @@ public sealed class ContextAssembler : IContextAssembler
         var instructionEvidence = new InstructionEvidenceMatcher(instructionBundle);
         var activeTurnEvidence = request.ActiveTurnEvidenceIds.ToHashSet();
         var instructionEvidenceIsSensitive = false;
-        foreach (var item in candidates)
+        var candidateCount = 0;
+        await foreach (var candidate in candidates.WithCancellation(cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var tokens = item.EstimatedTokens > 0
-                ? item.EstimatedTokens
-                : TokenEstimator.Estimate(item.Content);
+            candidateCount++;
+            var item = candidate.Metadata;
+            var tokens = item.EstimatedTokens;
+            Evidence? recovered = null;
             string? omissionReason = null;
             if (item.IsStale)
             {
@@ -394,22 +392,51 @@ public sealed class ContextAssembler : IContextAssembler
             {
                 omissionReason = "Evidence is already represented by active-turn continuation or its compacted summary.";
             }
-            else if (instructionEvidence.IsAlreadyIncluded(item))
-            {
-                omissionReason = "Exact file-read content is already present in the current repository instruction bundle.";
-                instructionEvidenceIsSensitive |= item.Sensitivity == EvidenceSensitivity.Sensitive;
-            }
             else
             {
-                var hash = Convert.ToHexStringLower(
-                    SHA256.HashData(Encoding.UTF8.GetBytes(item.Content)));
-                if (!contentHashes.Add(hash))
+                if (instructionEvidence.MayBeIncluded(item))
                 {
-                    omissionReason = "Duplicate content was reduced to its strongest evidence item.";
+                    recovered = await _evidence.FindCandidateAsync(candidate, cancellationToken);
+                    if (recovered is not null && instructionEvidence.IsAlreadyIncluded(recovered))
+                    {
+                        omissionReason = "Exact file-read content is already present in the current repository instruction bundle.";
+                        instructionEvidenceIsSensitive |= recovered.Sensitivity == EvidenceSensitivity.Sensitive;
+                    }
                 }
-                else if (fixedTokens + selectedTokens + tokens > tokenBudget)
+
+                if (omissionReason is null)
                 {
-                    omissionReason = "Omitted to fit the selected model input-token budget.";
+                    if (!contentHashes.Add(candidate.ContentHash))
+                    {
+                        omissionReason = "Duplicate content was reduced to its strongest evidence item.";
+                    }
+                    else if ((long)fixedTokens + selectedTokens + tokens > tokenBudget)
+                    {
+                        omissionReason = "Omitted to fit the selected model input-token budget.";
+                    }
+                }
+            }
+
+            if (omissionReason is null)
+            {
+                recovered ??= await _evidence.FindCandidateAsync(candidate, cancellationToken);
+                if (recovered is null)
+                {
+                    contentHashes.Remove(candidate.ContentHash);
+                    omissionReason = "Evidence payload is no longer retained.";
+                }
+                else if (recovered.IsStale
+                    || recovered.SessionId != request.SessionId
+                    || (recovered.RunId is { } runId && runId != request.RunId)
+                    || !allowedKinds.Contains(recovered.Kind)
+                    || EvidenceSelection.Candidate(recovered).ContentHash != candidate.ContentHash)
+                {
+                    contentHashes.Remove(candidate.ContentHash);
+                    omissionReason = "Evidence changed during context selection.";
+                }
+                else
+                {
+                    item = recovered;
                 }
             }
 
@@ -853,7 +880,7 @@ public sealed class ContextAssembler : IContextAssembler
 
         activity?.SetTag("threadsmith.context.estimated_tokens", totalTokens);
         activity?.SetTag("threadsmith.context.evidence.included", selected.Count);
-        activity?.SetTag("threadsmith.context.evidence.omitted", candidates.Length - selected.Count);
+        activity?.SetTag("threadsmith.context.evidence.omitted", candidateCount - selected.Count);
         activity?.SetStatus(ActivityStatusCode.Ok);
         await _events.PublishAsync(
             new ContextAssembled(request.SessionId, DateTimeOffset.UtcNow, ContextInspectionSnapshots.Copy(inspection)),

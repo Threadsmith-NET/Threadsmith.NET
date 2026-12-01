@@ -74,7 +74,7 @@ internal sealed class ChildAgentEvidenceTool : Tool<ChildAgentEvidenceInput, str
     public override ToolDefinition Definition => _definition;
 
     /// <inheritdoc />
-    public override Task<ToolExecution<string>> ExecuteAsync(
+    public override async Task<ToolExecution<string>> ExecuteAsync(
         ChildAgentEvidenceInput input,
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
@@ -107,31 +107,42 @@ internal sealed class ChildAgentEvidenceTool : Tool<ChildAgentEvidenceInput, str
         }
         else
         {
-            var evidence = _store.Snapshot(_sessionId).SingleOrDefault(item => item.EvidenceId.Value == input.EvidenceId);
-            if (evidence?.IsStale != false)
-            {
-                throw new InvalidOperationException("The requested evidence is missing or stale.");
-            }
+            var recovered = await _store.ReadPageAsync(
+                _sessionId,
+                evidenceId,
+                evidence =>
+                {
+                    if (evidence.IsStale)
+                    {
+                        return false;
+                    }
 
-            if (evidence.Images.Count > 0 && (input.StartLine is not (null or 1) || input.StartColumn is not (null or 1) || input.EndLine is not null))
-            {
-                throw new ToolArgumentValidationException("Image evidence must be recovered without text range options.");
-            }
+                    if (evidence.Images.Count > 0 && (input.StartLine is not (null or 1) || input.StartColumn is not (null or 1) || input.EndLine is not null))
+                    {
+                        throw new ToolArgumentValidationException("Image evidence must be recovered without text range options.");
+                    }
 
-            images = evidence.Images;
-            read = new TextEvidenceDocument(evidence.Content).Read(input.StartLine ?? 1, input.EndLine, input.StartColumn ?? 1);
+                    return true;
+                },
+                input.StartLine ?? 1,
+                input.EndLine,
+                input.StartColumn ?? 1,
+                CapturedTextDocument.MaximumReadCharacters,
+                cancellationToken);
+            read = recovered?.Page ?? throw new InvalidOperationException("The requested evidence is missing or stale.");
+            images = recovered.Metadata.Images;
         }
 
         var content = read.NextLine is { } nextLine
             ? read.Content + $"\n[More captured evidence: call read_agent_evidence with startLine={nextLine}, startColumn={read.NextColumn}; totalLines={read.TotalLines}.]"
             : read.Content;
 
-        return Task.FromResult(new ToolExecution<string>(
+        return new ToolExecution<string>(
             content,
             [new ToolProvenanceSource("evidence", input.EvidenceId.ToString("D"))],
             IsTruncated: read.NextLine is not null,
             ModelResultContent: content,
-            Images: images));
+            Images: images);
     }
 
     /// <inheritdoc />

@@ -823,46 +823,69 @@ public sealed partial class SessionApplication :
         }
         finally
         {
-            _sourceEdits?.CompleteRun(runId, cancelled || registration.Cancellation.IsCancellationRequested, command.SessionId);
-            _steering.CompleteRun(command.SessionId, runId);
-            if (_userQuestions is not null)
+            try
             {
+                _sourceEdits?.CompleteRun(runId, cancelled || registration.Cancellation.IsCancellationRequested, command.SessionId);
+                _steering.CompleteRun(command.SessionId, runId);
+                if (_userQuestions is not null)
+                {
+                    try
+                    {
+                        await _userQuestions.EndRunAsync(command.SessionId, runId, CancellationToken.None);
+                    }
+                    catch (Exception exception)
+                    {
+                        failure ??= exception;
+                        _logger.LogError(exception, "Question cleanup failed for {RunId}", runId.Value);
+                    }
+                }
+
                 try
                 {
-                    await _userQuestions.EndRunAsync(command.SessionId, runId, CancellationToken.None);
+                    if (registration.IntelligenceRun is { } intelligenceRun)
+                    {
+                        await intelligenceRun.DisposeAsync();
+                    }
                 }
                 catch (Exception exception)
                 {
                     failure ??= exception;
-                    _logger.LogError(exception, "Question cleanup failed for {RunId}", runId.Value);
-                }
-            }
-
-            try
-            {
-                if (registration.IntelligenceRun is { } intelligenceRun)
-                {
-                    await intelligenceRun.DisposeAsync();
+                    _logger.LogError(exception, "Intelligence run cleanup failed for {RunId}", runId.Value);
+                    await _events.PublishAsync(new DiagnosticObserved(command.SessionId, DateTimeOffset.UtcNow, "intelligence.cleanup.failed", "Repository intelligence cleanup failed; the run did not complete cleanly."), CancellationToken.None);
                 }
             }
             catch (Exception exception)
             {
                 failure ??= exception;
-                _logger.LogError(exception, "Intelligence run cleanup failed for {RunId}", runId.Value);
-                await _events.PublishAsync(new DiagnosticObserved(command.SessionId, DateTimeOffset.UtcNow, "intelligence.cleanup.failed", "Repository intelligence cleanup failed; the run did not complete cleanly."), CancellationToken.None);
+                _logger.LogError(exception, "Run finalization failed for {RunId}", runId.Value);
             }
+            finally
+            {
+                try
+                {
+                    // Receipt capture and producer cleanup precede residency release and completion waiters.
+                    if (_evidenceStore is not null)
+                    {
+                        await _evidenceStore.ReleaseRunAsync(command.SessionId, runId, CancellationToken.None);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogWarning(exception, "Evidence residency cleanup failed for run {RunId}", runId.Value);
+                }
 
-            if (failure is not null)
-            {
-                registration.Completion.TrySetException(failure);
-            }
-            else if (cancelled)
-            {
-                registration.Completion.TrySetCanceled(registration.Cancellation.Token);
-            }
-            else
-            {
-                registration.Completion.TrySetResult(succeeded);
+                if (failure is not null)
+                {
+                    registration.Completion.TrySetException(failure);
+                }
+                else if (cancelled)
+                {
+                    registration.Completion.TrySetCanceled(registration.Cancellation.Token);
+                }
+                else
+                {
+                    registration.Completion.TrySetResult(succeeded);
+                }
             }
         }
     }

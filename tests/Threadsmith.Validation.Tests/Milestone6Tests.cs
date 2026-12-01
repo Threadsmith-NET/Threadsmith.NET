@@ -982,11 +982,11 @@ public sealed class Milestone6Tests
 
         public async Task PublishCommittedBatchAsync(
             IReadOnlyList<IDomainEvent> domainEvents,
-            Func<bool> tryCommit,
+            Func<CancellationToken, Task<bool>> tryCommitAsync,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!tryCommit())
+            if (!await tryCommitAsync(cancellationToken))
             {
                 return;
             }

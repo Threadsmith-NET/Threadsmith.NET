@@ -1175,10 +1175,10 @@ public static class Plan113ActiveTurnSourceProjectionTests
 
         public Task PublishCommittedBatchAsync(
             IReadOnlyList<IDomainEvent> domainEvents,
-            Func<bool> tryCommit,
+            Func<CancellationToken, Task<bool>> tryCommitAsync,
             CancellationToken cancellationToken = default)
         {
-            return _inner.PublishCommittedBatchAsync(domainEvents, tryCommit, cancellationToken);
+            return _inner.PublishCommittedBatchAsync(domainEvents, tryCommitAsync, cancellationToken);
         }
 
         public ValueTask DisposeAsync()

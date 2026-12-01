@@ -186,7 +186,7 @@ public static class McpAdapterLifecycleTests
             throw new NotSupportedException();
         }
 
-        public Task PublishCommittedBatchAsync(IReadOnlyList<IDomainEvent> domainEvents, Func<bool> tryCommit, CancellationToken cancellationToken = default)
+        public Task PublishCommittedBatchAsync(IReadOnlyList<IDomainEvent> domainEvents, Func<CancellationToken, Task<bool>> tryCommitAsync, CancellationToken cancellationToken = default)
         {
             throw new NotSupportedException();
         }

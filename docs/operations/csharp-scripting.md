@@ -19,6 +19,8 @@ The host prepares one unused worker in the background at startup by default. Set
 
 Warm workers initialize the Roslyn compiler without executing a script or receiving file authority. Each worker serves exactly one invocation and exits; variables and script state never carry between calls. Taking a worker queues background replacements on the thread pool before script execution, without waiting for those replacements. If no worker is ready, the invocation asynchronously waits up to the creation timeout. Idle workers have no expiry and remain available until application shutdown. Script execution still uses the ordinary tracked-process path, invocation-specific file scope, output limits, and cancellation.
 
+Failed worker preparation is retried in the background with increasing backoff capped at one second. A failed preparation does not occupy the ready queue or immediately fail the next script. Each caller retains its acquisition deadline; if no worker becomes available, the timeout retains the latest preparation error as its cause. Shutdown cancels pending recovery.
+
 The host saves each submitted snippet as a `.csx` file in `.threadsmith/.scratchpad` and returns its path. Files survive individual calls, but variables do not. Scratchpad files are deleted at session boundaries and application startup/shutdown. All script outputs stay in the scratchpad. Absolute input paths require repository authority or trusted `tools:readFile:allowedFolders` grants.
 
 If a tracked process cannot be confirmed terminated within the shutdown backstop, cleanup stays blocked to preserve its working files. Restart Threadsmith before retrying cleanup.

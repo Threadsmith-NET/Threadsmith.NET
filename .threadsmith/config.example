@@ -794,7 +794,7 @@
       // Whether age-based retention cleanup is enabled (§19.6).
       "enabled": true,
       // Minimum session age before retention may remove it.
-      "sessionAgeDays": 30,
+      "sessionAgeDays": 14,
       // Metadata-only mode for sensitive repositories: no large artifacts retained.
       "metadataOnly": false,
       // Per-kind retention toggles. Setting any to false drops that artifact kind on cleanup.
@@ -808,7 +808,7 @@
       // Cold structured memory/provenance remains durable; full message bodies have
       // an independent age window and may be removed without orphaning metadata.
       "retainConversationBodies": false,
-      "conversationMessageBodyAge": "30.00:00:00"
+      "conversationMessageBodyAge": "14.00:00:00"
     }
   },
 

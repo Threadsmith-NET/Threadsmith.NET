@@ -86,6 +86,9 @@ public sealed record RepositoryOpenResult(
     MsBuildEnvironmentSnapshot? Environment,
     IReadOnlyList<string> SolutionCandidates)
 {
+    /// <summary>The destination session activated by repository binding, when lifecycle ownership is available.</summary>
+    public SessionId? SessionId { get; init; }
+
     /// <summary>Workload resolver setting at startup, including SDK defaults when known.</summary>
     public bool? SemanticWorkloadResolverEnabled { get; init; }
 

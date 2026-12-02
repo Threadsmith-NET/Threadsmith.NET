@@ -1,6 +1,8 @@
 namespace Threadsmith.CodexProvider.Tests;
 
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
@@ -1275,6 +1277,88 @@ public sealed class Plan50OpenAiCodexTests
         Assert.Equal(2, handler.RequestCount);
     }
 
+    /// <summary>Unknown HTTP wrappers retain recoverable inner HTTP and socket causes.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Provider_WrappedTransportBeforeHeaders_Recovers(bool socketFailure)
+    {
+        var failure = new HttpRequestException("private outer detail", socketFailure
+            ? new IOException("private stream detail", new SocketException((int)SocketError.ConnectionReset))
+            : new HttpIOException(HttpRequestError.ResponseEnded, "private HTTP detail"));
+        var attempts = 0;
+        var handler = new RecordingHandler(_ => ++attempts == 1 ? throw failure : StreamingResponse());
+        var provider = await CreateProviderAsync(handler, "token");
+        var token = TestContext.Current.CancellationToken;
+
+        var chunks = await provider.StreamAsync(CreateStreamRequest(), token).ToListAsync(token);
+
+        Assert.Equal(ModelFinishReason.Stop, Assert.Single(chunks).FinishReason);
+        Assert.Equal(2, handler.RequestCount);
+    }
+
+    /// <summary>Wrapped failures retain the attempt budget and never replay already delivered text.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Provider_WrappedBodyFailure_RespectsRetryAndOutputBoundaries(bool afterText)
+    {
+        var failure = new HttpRequestException(
+            "private outer detail",
+            new IOException("private stream detail", new SocketException((int)SocketError.ConnectionReset)));
+        var prefix = afterText ? "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n" : string.Empty;
+        var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new InterruptedResponseStream(Encoding.UTF8.GetBytes(prefix)) { Failure = failure }),
+        });
+        var provider = await CreateProviderAsync(handler, "token");
+        var token = TestContext.Current.CancellationToken;
+        var observed = new List<ModelChunk>();
+
+        var error = await Assert.ThrowsAsync<TransientModelException>(async () =>
+        {
+            await foreach (var chunk in provider.StreamAsync(CreateStreamRequest(), token))
+            {
+                observed.Add(chunk);
+            }
+        });
+
+        Assert.Same(failure, error.InnerException);
+        Assert.Contains("Socket ConnectionReset", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", error.Message, StringComparison.Ordinal);
+        Assert.Equal(afterText ? 1 : 2, handler.RequestCount);
+        Assert.Equal(afterText ? ["partial"] : Array.Empty<string>(), observed.Select(chunk => chunk.Text));
+    }
+
+    /// <summary>Permanent and unknown causes take precedence over nested transient transport codes.</summary>
+    [Theory]
+    [InlineData("tls")]
+    [InlineData("protocol-configuration")]
+    [InlineData("http-status")]
+    [InlineData("unknown")]
+    [InlineData("cancellation")]
+    public async Task Provider_WrappedNontransientFailure_DoesNotRetry(string kind)
+    {
+        var socket = new SocketException((int)SocketError.ConnectionReset);
+        var failure = kind switch
+        {
+            "tls" => new HttpRequestException("outer", new AuthenticationException("certificate", socket)),
+            "protocol-configuration" => new HttpRequestException(HttpRequestError.VersionNegotiationError, "configuration", socket),
+            "http-status" => new HttpRequestException("authorization", socket, HttpStatusCode.Unauthorized),
+            "cancellation" => new HttpRequestException("outer", new OperationCanceledException("cancelled", socket)),
+            _ => new HttpRequestException("unknown failure"),
+        };
+        var handler = new RecordingHandler(_ => throw failure);
+        var provider = await CreateProviderAsync(handler, "token");
+        var token = TestContext.Current.CancellationToken;
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            await provider.StreamAsync(CreateStreamRequest(), token).ToListAsync(token));
+
+        Assert.Same(failure, error);
+        Assert.Equal(1, handler.RequestCount);
+    }
+
     /// <summary>Headers and metadata do not disable safe recovery; all failure phases share one budget.</summary>
     [Theory]
     [InlineData(false, false)]
@@ -1456,12 +1540,14 @@ public sealed class Plan50OpenAiCodexTests
 
     private sealed class InterruptedResponseStream(byte[] content) : MemoryStream(content)
     {
+        public Exception? Failure { get; init; }
+
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (Position == Length)
             {
-                throw new HttpIOException(HttpRequestError.ResponseEnded, "The response ended prematurely.");
+                throw Failure ?? new HttpIOException(HttpRequestError.ResponseEnded, "The response ended prematurely.");
             }
 
             return base.ReadAsync(buffer, cancellationToken);

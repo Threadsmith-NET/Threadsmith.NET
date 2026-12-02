@@ -29,9 +29,12 @@ internal sealed class HostFoundation : IAsyncDisposable
     private readonly IDomainEventSubscription _persistenceSubscription;
     private readonly IDomainEventSubscription _projectionSubscription;
     private readonly IDomainEventSubscription _semanticSubscription;
-    private readonly SemanticLifecycleObserver _semanticObserver;
+
     private readonly IDomainEventSubscription _telemetrySubscription;
     private readonly IDomainEventSubscription _webFetchLifecycleSubscription;
+
+    /// <summary>Gets the existing semantic lifecycle owner for committed session cleanup.</summary>
+    internal SemanticLifecycleObserver SemanticLifecycleObserver { get; }
 
     /// <summary>Initializes a new instance of the <see cref="HostFoundation"/> class.</summary>
     private HostFoundation(
@@ -134,7 +137,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         _hookSubscription = hookSubscription;
         _webFetchLifecycleSubscription = webFetchLifecycleSubscription;
         _hookObserver = hookObserver;
-        _semanticObserver = semanticObserver;
+        SemanticLifecycleObserver = semanticObserver;
         _semanticSubscription = semanticSubscription;
     }
 
@@ -153,7 +156,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         await _webFetchLifecycleSubscription.DisposeAsync();
         DirectFetchApprovalPrompt.Dispose();
         await _semanticSubscription.DisposeAsync();
-        await _semanticObserver.DisposeAsync();
+        await SemanticLifecycleObserver.DisposeAsync();
         await SemanticRefreshCoordinator.DisposeAsync();
         RepositoryFileObserver.Dispose();
         _hookHttpClient.Dispose();
@@ -161,6 +164,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         _prHttpClient?.Dispose();
         await SemanticEngines.DisposeAsync();
         await _contextLifecycleSubscription.DisposeAsync();
+        await EvidenceStore.ReleaseAllAsync(CancellationToken.None);
         await _telemetrySubscription.DisposeAsync();
         await _persistenceSubscription.DisposeAsync();
         await _projectionSubscription.DisposeAsync();
@@ -514,7 +518,11 @@ internal sealed class HostFoundation : IAsyncDisposable
                     ? Task.CompletedTask
                     : telemetry.ObserveAsync(domainEvent, cancellationToken),
                 subscriberCapacity);
-            var evidenceStore = new EvidenceStore(events, sanitizer);
+            var evidenceStore = new EvidenceStore(
+                events,
+                sanitizer,
+                archive: persistence.ArtifactStore,
+                logger: loggerFactory.CreateLogger<EvidenceStore>());
             var promptAppendLoader = new PromptAppendLoader(sanitizer, LoadPromptAppendLimits(configuration, trustedConfiguration));
             contextLifecycle = new ContextLifecycleObserver(
                 evidenceStore,
@@ -893,9 +901,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var memoryOptions = new RepositoryMemoryConfiguration(configuration, configuration, paths.RepositoryRoot).CaptureCurrent();
-        var databasePath = Path.GetFullPath(
-            configuration.GetValue<string>("persistence:path") ?? ".threadsmith/threadsmith.db",
-            paths.RepositoryRoot);
+        var (databasePath, artifactDirectory) = ConfigurationBootstrap.ResolvePersistencePaths(configuration, paths);
         Directory.CreateDirectory(Path.GetDirectoryName(databasePath)
             ?? throw new InvalidOperationException("The persistence path has no parent directory."));
         var eventStore = new SqliteEventStore($"Data Source={databasePath}");
@@ -912,9 +918,6 @@ internal sealed class HostFoundation : IAsyncDisposable
             }
         }
 
-        var artifactDirectory = Path.GetFullPath(
-            configuration.GetValue<string>("persistence:artifactDirectory") ?? ".threadsmith/artifacts",
-            paths.RepositoryRoot);
         var artifactStore = new ArtifactStore(
             $"Data Source={databasePath}",
             artifactDirectory,
@@ -941,7 +944,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         var retentionOptions = new RetentionOptions
         {
             Enabled = configuration.GetValue("persistence:retention:enabled", true),
-            SessionAge = TimeSpan.FromDays(configuration.GetValue("persistence:retention:sessionAgeDays", 30)),
+            SessionAge = TimeSpan.FromDays(configuration.GetValue("persistence:retention:sessionAgeDays", 14)),
             MetadataOnly = configuration.GetValue("persistence:retention:metadataOnly", false),
             RetainFullPrompts = configuration.GetValue("persistence:retention:retainFullPrompts", true),
             RetainFullModelOutput = configuration.GetValue("persistence:retention:retainFullModelOutput", true),
@@ -953,7 +956,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             RetainConversationBodies = configuration.GetValue("persistence:retention:retainConversationBodies", false),
             ConversationMessageBodyAge = configuration.GetValue(
                 "persistence:retention:conversationMessageBodyAge",
-                TimeSpan.FromDays(30)),
+                TimeSpan.FromDays(14)),
         };
         var executionStore = new ExecutionCheckpointStore(connectionString);
         await progress.RunAsync(

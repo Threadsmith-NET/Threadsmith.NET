@@ -3,7 +3,11 @@ namespace Threadsmith.Execution;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Threadsmith.Context;
 using Threadsmith.Core;
+using Threadsmith.Models;
 using Threadsmith.Telemetry;
 
 /// <summary>Conservative configured limits for in-process child scheduling.</summary>
@@ -338,15 +342,23 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
     private readonly SemaphoreSlim? _implementers;
     private readonly ConcurrentDictionary<RunId, ParentLimiter> _parents = new();
     private readonly AgentSchedulerOptions _options;
+    private readonly ILogger<AgentRunScheduler> _logger;
+    private readonly IOutputSanitizer _sanitizer;
     private readonly TimeProvider _timeProvider;
     private readonly CancellationTokenSource _shutdown = new();
     private long _admittedOrQueued;
     private int _stopped;
 
     /// <summary>Initializes a new instance of the <see cref="AgentRunScheduler"/> class.</summary>
-    public AgentRunScheduler(AgentSchedulerOptions? options = null, TimeProvider? timeProvider = null)
+    public AgentRunScheduler(
+        AgentSchedulerOptions? options = null,
+        TimeProvider? timeProvider = null,
+        ILogger<AgentRunScheduler>? logger = null,
+        IOutputSanitizer? sanitizer = null)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _logger = logger ?? NullLogger<AgentRunScheduler>.Instance;
+        _sanitizer = sanitizer ?? new SecretOutputSanitizer();
         _options = options ?? new AgentSchedulerOptions();
         _options.Validate();
         _global = CreateLimiter(_options.MaximumActiveChildren);
@@ -573,6 +585,14 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
         }
         catch (Exception exception)
         {
+            _logger.LogError(
+                "Child run {ChildRunId} ({Role}) failed in delegation {DelegationId} for parent {ParentRunId} in session {SessionId}: {ExceptionDetails}",
+                assignment.ChildRunId.Value,
+                assignment.Role,
+                plan.DelegationId.Value,
+                plan.Provenance.ParentRunId.Value,
+                plan.Provenance.SessionId.Value,
+                _sanitizer.Sanitize(exception.ToString()));
             outcome = ChildAgentFailureDetails.TryGet(exception, out var failure)
                 ? CreateTerminal(
                     plan,
@@ -589,7 +609,7 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
                     plan,
                     assignment,
                     AgentRunStatus.Failed,
-                    $"{exception.GetType().Name}: child execution failed");
+                    ChildAgentFailureDetails.FormatReason(exception, _sanitizer));
             await ApplyFailurePolicyAsync(plan, assignment, parentCancellation);
         }
 
@@ -960,10 +980,13 @@ public sealed class DelegationCoordinator :
     private readonly ConcurrentDictionary<DelegationId, ActiveDelegation> _active = new();
     private readonly IDelegationCheckpointStore _checkpoints;
     private readonly IDomainEventStream _events;
+    private readonly SessionUsageProjection? _usage;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _progressCheckpointTimeout;
     private readonly IAgentRunScheduler _scheduler;
     private readonly IOutputSanitizer _sanitizer;
+    private readonly IEvidenceStore? _evidenceStore;
+    private readonly ILogger<DelegationCoordinator> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="DelegationCoordinator"/> class.</summary>
     public DelegationCoordinator(
@@ -972,7 +995,10 @@ public sealed class DelegationCoordinator :
         IDomainEventStream events,
         TimeSpan? progressCheckpointTimeout = null,
         TimeProvider? timeProvider = null,
-        IOutputSanitizer? sanitizer = null)
+        IOutputSanitizer? sanitizer = null,
+        IEvidenceStore? evidenceStore = null,
+        ILogger<DelegationCoordinator>? logger = null,
+        SessionUsageProjection? usage = null)
     {
         ArgumentNullException.ThrowIfNull(scheduler);
         ArgumentNullException.ThrowIfNull(checkpoints);
@@ -984,9 +1010,12 @@ public sealed class DelegationCoordinator :
         }
 
         _scheduler = scheduler;
+        _evidenceStore = evidenceStore;
+        _logger = logger ?? NullLogger<DelegationCoordinator>.Instance;
         _sanitizer = sanitizer ?? new SecretOutputSanitizer();
         _checkpoints = checkpoints;
         _events = events;
+        _usage = usage;
         _progressCheckpointTimeout = effectiveProgressTimeout;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
@@ -1201,7 +1230,29 @@ public sealed class DelegationCoordinator :
         }
         finally
         {
-            _active.TryRemove(plan.DelegationId, out _);
+            try
+            {
+                // The scheduler has joined its producers and dependent parent admission has settled.
+                // Delivered IDs can include inherited parent evidence; release only owned child runs.
+                if (_evidenceStore is not null)
+                {
+                    foreach (var assignment in plan.Assignments)
+                    {
+                        try
+                        {
+                            await _evidenceStore.ReleaseRunAsync(plan.Provenance.SessionId, assignment.ChildRunId, CancellationToken.None);
+                        }
+                        catch (Exception exception)
+                        {
+                            _logger.LogWarning(exception, "Evidence residency cleanup failed for child run {RunId}", assignment.ChildRunId.Value);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _active.TryRemove(plan.DelegationId, out _);
+            }
         }
     }
 
@@ -1289,19 +1340,34 @@ public sealed class DelegationCoordinator :
                 await active.Instructions.ObserveAssignmentAsync(outcome.AssignmentId, cancellationToken);
             }
 
-            await _events.PublishAsync(
-                new AgentRunLifecycleObserved(
-                    checkpoint.Provenance.SessionId,
-                    DateTimeOffset.UtcNow,
-                    checkpoint.DelegationId,
-                    outcome.AssignmentId,
-                    outcome.ChildRunId,
-                    outcome.Role,
-                    outcome.Status,
-                    outcome.Generation,
-                    outcome.Reason,
-                    checkpoint.Revision),
-                cancellationToken);
+            var terminal = outcome.Status is AgentRunStatus.Completed or AgentRunStatus.Failed or AgentRunStatus.Cancelled or AgentRunStatus.Discarded;
+            var request = terminal ? _usage?.GetRequestStatus(checkpoint.Provenance.SessionId, outcome.ChildRunId) : null;
+            AgentTerminalRequestMetadata? terminalRequest = null;
+            if (request is not null)
+            {
+                terminalRequest = new AgentTerminalRequestMetadata(
+                    request.ProfileId, request.Reasoning.Value, request.ContextTokens, request.ContextLimit);
+            }
+
+            var lifecycle = new AgentRunLifecycleObserved(
+                checkpoint.Provenance.SessionId,
+                DateTimeOffset.UtcNow,
+                checkpoint.DelegationId,
+                outcome.AssignmentId,
+                outcome.ChildRunId,
+                outcome.Role,
+                outcome.Status,
+                outcome.Generation,
+                outcome.Reason,
+                checkpoint.Revision)
+            {
+                TerminalRequest = terminalRequest,
+            };
+            await _events.PublishAsync(lifecycle, cancellationToken);
+            if (terminal)
+            {
+                _usage?.RetireRequestStatus(checkpoint.Provenance.SessionId, outcome.ChildRunId);
+            }
         }
 
         return true;
@@ -1597,7 +1663,7 @@ public sealed class DelegationCoordinator :
                         plan,
                         assignment,
                         AgentRunStatus.Failed,
-                        $"{exception.GetType().Name}: child execution failed");
+                        ChildAgentFailureDetails.FormatReason(exception, _owner._sanitizer));
                 await RecordAsync(outcome, cancellationToken);
                 throw;
             }

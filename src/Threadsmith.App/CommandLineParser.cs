@@ -11,6 +11,9 @@ internal static class CommandLineParser
         ArgumentNullException.ThrowIfNull(args);
         string? requestedRepository = null;
         string? requestedSolution = null;
+        SessionId? requestedSession = null;
+        string? resumeDatabasePath = null;
+        string? resumeArtifactDirectory = null;
         RepositoryTrustLevel? requestedTrust = null;
         var repositoryOptionsSpecified = false;
         var useInteractiveTerminal = false;
@@ -143,6 +146,42 @@ internal static class CommandLineParser
                 continue;
             }
 
+            if (string.Equals(args[index], "--resume-database", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(args[index], "--resume-artifacts", StringComparison.OrdinalIgnoreCase))
+            {
+                var database = string.Equals(args[index], "--resume-database", StringComparison.OrdinalIgnoreCase);
+                if ((database ? resumeDatabasePath : resumeArtifactDirectory) is not null
+                    || !TryReadValue(args, ref index, out var storagePath)
+                    || string.IsNullOrWhiteSpace(storagePath) || storagePath.Any(char.IsControl)
+                    || !Path.IsPathFullyQualified(storagePath))
+                {
+                    return CommandLineParseResult.Failure("Resume storage options require one absolute path each.");
+                }
+
+                if (database)
+                {
+                    resumeDatabasePath = storagePath;
+                }
+                else
+                {
+                    resumeArtifactDirectory = storagePath;
+                }
+
+                continue;
+            }
+
+            if (string.Equals(args[index], "--resume", StringComparison.OrdinalIgnoreCase))
+            {
+                if (requestedSession is not null || !TryReadValue(args, ref index, out var sessionText)
+                    || !Guid.TryParse(sessionText, out var sessionId) || sessionId == Guid.Empty)
+                {
+                    return CommandLineParseResult.Failure("Use --resume <session-id> once with a nonempty session GUID.");
+                }
+
+                requestedSession = new SessionId(sessionId);
+                continue;
+            }
+
             if (string.Equals(args[index], "--repository", StringComparison.OrdinalIgnoreCase))
             {
                 repositoryOptionsSpecified = true;
@@ -192,6 +231,17 @@ internal static class CommandLineParser
             }
         }
 
+        if (requestedSession is null && (resumeDatabasePath is not null || resumeArtifactDirectory is not null))
+        {
+            return CommandLineParseResult.Failure("Resume storage options require --tui --resume <session-id>.");
+        }
+
+        if (requestedSession is not null
+            && (!useInteractiveTerminal || mcpAction is not null || codexAuthenticationAction is not null || requestArguments.Count != 0))
+        {
+            return CommandLineParseResult.Failure("--resume requires --tui and cannot be combined with a request, MCP, or authentication action.");
+        }
+
         if (mcpAction is not null
             && ValidateMcpArguments(mcpAction, requestArguments) is { } mcpError)
         {
@@ -202,6 +252,9 @@ internal static class CommandLineParser
         {
             RequestedRepository = requestedRepository,
             RequestedSolution = requestedSolution,
+            RequestedSession = requestedSession,
+            ResumeDatabasePath = resumeDatabasePath,
+            ResumeArtifactDirectory = resumeArtifactDirectory,
             RequestedTrust = requestedTrust,
             RepositoryOptionsSpecified = repositoryOptionsSpecified,
             InteractiveFrontend = frontend,
@@ -324,6 +377,15 @@ internal sealed record CommandLineOptions
 
     /// <summary>Gets the explicitly requested solution path.</summary>
     internal string? RequestedSolution { get; init; }
+
+    /// <summary>Gets the exact durable session to resume at interactive startup.</summary>
+    internal SessionId? RequestedSession { get; init; }
+
+    /// <summary>Gets the absolute database location pinned by a resume command.</summary>
+    internal string? ResumeDatabasePath { get; init; }
+
+    /// <summary>Gets the absolute artifact location pinned by a resume command.</summary>
+    internal string? ResumeArtifactDirectory { get; init; }
 
     /// <summary>Gets the explicitly requested repository trust.</summary>
     internal RepositoryTrustLevel? RequestedTrust { get; init; }

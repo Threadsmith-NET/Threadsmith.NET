@@ -154,6 +154,8 @@ Common arguments include:
 | `--tui=tuikit` | Explicitly start the retained TUIKit terminal. |
 | `--repository <path>` | Open a repository other than the current directory. |
 | `--solution <path>` | Select a solution or supported project explicitly. |
+| `--resume <session-id>` | With `--tui`, restore an exact durable session before the first composer prompt. |
+| `--resume-database <absolute-path>`, `--resume-artifacts <absolute-path>` | With `--resume`, pin the original durable stores; included automatically in the exit command. |
 | `--trust <level>` | Request a trust level without an interactive selector. |
 | `--set:<key>=<value>` | Apply a one-process configuration override. Do not use this for real secrets. |
 
@@ -1938,7 +1940,7 @@ The repository configuration may override the locations and cleanup policy:
     "maximumRetainedImageBytes": 536870912,
     "retention": {
       "enabled": true,
-      "sessionAgeDays": 30,
+      "sessionAgeDays": 14,
       "metadataOnly": false,
       "retainFullPrompts": true,
       "retainFullModelOutput": true,
@@ -1948,13 +1950,13 @@ The repository configuration may override the locations and cleanup policy:
       "retainTelemetry": false,
       "retainSessionSummaries": true,
       "retainConversationBodies": false,
-      "conversationMessageBodyAge": "30.00:00:00"
+      "conversationMessageBodyAge": "14.00:00:00"
     }
   }
 }
 ```
 
-`sessionAgeDays` and `conversationMessageBodyAge` must be positive. `metadataOnly` removes eligible aged artifact bodies regardless of their kind. Otherwise each `retain...` switch decides whether an eligible aged kind is deleted. `retainConversationBodies: false` detaches old visible message bodies after their independent age window while keeping archive metadata and explicit repository memories under their separate retention/capacity rules. Retention runs at startup rather than continuously, so a long-running process does not clean newly expired records until its next launch.
+`sessionAgeDays` and `conversationMessageBodyAge` both default to 14 days and must be positive. `metadataOnly` removes eligible aged artifact bodies regardless of their kind. Otherwise each `retain...` switch decides whether an eligible aged kind is deleted. `retainConversationBodies: false` detaches old visible message bodies after their independent age window while keeping archive metadata and explicit repository memories under their separate retention/capacity rules. Retention runs at startup rather than continuously, so a long-running process does not clean newly expired records until its next launch.
 
 Output is sanitized before it is stored. Retention controls how long saved data remains available.
 

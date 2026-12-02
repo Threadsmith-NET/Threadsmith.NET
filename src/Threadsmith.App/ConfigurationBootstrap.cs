@@ -41,6 +41,14 @@ internal static class ConfigurationBootstrap
         };
     }
 
+    /// <summary>Resolves the process-owned durable store locations relative to the startup repository.</summary>
+    internal static (string DatabasePath, string ArtifactDirectory) ResolvePersistencePaths(IConfiguration configuration, ConfigurationPaths paths)
+    {
+        return (
+            Path.GetFullPath(configuration.GetValue<string>("persistence:path") ?? ".threadsmith/threadsmith.db", paths.RepositoryRoot),
+            Path.GetFullPath(configuration.GetValue<string>("persistence:artifactDirectory") ?? ".threadsmith/artifacts", paths.RepositoryRoot));
+    }
+
     /// <summary>Formats a concise actionable startup configuration error without exposing a stack trace.</summary>
     internal static string FormatLoadError(Exception exception)
     {
@@ -48,7 +56,7 @@ internal static class ConfigurationBootstrap
     }
 
     /// <summary>Builds effective configuration after bounding all repository-owned configuration inputs.</summary>
-    internal static IConfigurationRoot Build(string[] args, ConfigurationPaths paths)
+    internal static IConfigurationRoot Build(string[] args, ConfigurationPaths paths, CommandLineOptions? startupOptions = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(paths);
@@ -83,6 +91,22 @@ internal static class ConfigurationBootstrap
             throw new InvalidDataException("Permission settings cannot be supplied by --set. Use user-owned repository permissions or trusted user/machine configuration.");
         }
 
+        // A copied resume command pins only its original durable stores. Ordinary configuration
+        // precedence is unchanged for all other settings, including repository permissions.
+        var resumeStorage = new Dictionary<string, string?>();
+        if (startupOptions?.RequestedSession is not null)
+        {
+            if (startupOptions.ResumeDatabasePath is { } databasePath)
+            {
+                resumeStorage["persistence:path"] = databasePath;
+            }
+
+            if (startupOptions.ResumeArtifactDirectory is { } artifactDirectory)
+            {
+                resumeStorage["persistence:artifactDirectory"] = artifactDirectory;
+            }
+        }
+
         // Keep compiled defaults together so the remaining providers express precedence, not fallback logic.
         return new ConfigurationBuilder()
             .AddInMemoryCollection(CreateCompiledDefaults())
@@ -93,6 +117,7 @@ internal static class ConfigurationBootstrap
             .AddInMemoryCollection(new ConfigurationBuilder()
                 .Add(new NonSecretEnvironmentVariablesConfigurationSource("THREADSMITH_"))
                 .Build().AsEnumerable().Where(pair => !ConfigurationPermissionCatalog.IsPermission(pair.Key)))
+            .AddInMemoryCollection(resumeStorage)
             .Build();
     }
 

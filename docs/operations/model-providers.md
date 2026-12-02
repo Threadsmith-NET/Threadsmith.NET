@@ -10,6 +10,10 @@ For `raw.jsonl`, archives are `raw_0.jsonl`, `raw_1.jsonl`, and so on. The next 
 
 Startup and session transitions call the same `JsonlModelExchangeLog.RotateAsync` method, synchronized with appends. The existing raw-log path validation also applies to archive paths. For logs inside a Git repository, ignore the directory or the entire rotated filename family (for example, `raw*.jsonl`), rather than only the active filename.
 
+Failure entries include `Payload.ExceptionDetails`: up to sixteen outer-to-inner exception type names, numeric runtime codes, HTTP transport categories/statuses, and socket categories/native codes. `ChainTruncated` identifies omitted deeper causes. These details exclude inner messages, stack traces, exception data, and credentials; raw HTTP/I/O failure messages are replaced with host-generated categories. Existing malformed-invocation metadata remains alongside the cause details. `IsTransient` describes the inspected cause, not permission to replay output already delivered by that request.
+
+The Codex adapter inspects wrapped HTTP/I/O failures for known transient HTTP or socket causes using the existing attempt budget and output-commit boundary. TLS, cancellation, explicit nontransient errors, HTTP status exceptions, and truncated cause chains do not gain transport retries. An unknown HTTP error without a recognized transient cause remains nonretryable.
+
 ## Repository selection and runtime switching
 
 `/models` lists enabled bindings from the immutable effective catalog and changes the host-owned active selection used by the next request. It does not edit provider catalogs. The repository stores only `model.providerId`, `model.profileId`, and `model.reasoningLevel` in `.threadsmith/config.json` through an atomic same-directory replacement.

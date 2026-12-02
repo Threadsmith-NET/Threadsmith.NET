@@ -25,6 +25,7 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
 
     private readonly Task _worker;
     private int _disposed;
+    private long _nextBindingGeneration;
 
     /// <summary>Initializes a new instance of the <see cref="SemanticLifecycleObserver"/> class.</summary>
     public SemanticLifecycleObserver(
@@ -80,15 +81,7 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (domainEvent is RepositoryOpened repositoryOpened)
         {
-            await CancelActiveLoadAsync(repositoryOpened.SessionId, cancellationToken);
-            _bindingGenerations.AddOrUpdate(
-                repositoryOpened.SessionId,
-                addValue: 1,
-                (_, current) => current + 1);
-            if (_refreshCoordinator is not null)
-            {
-                await _refreshCoordinator.UnbindAsync(repositoryOpened.SessionId, cancellationToken);
-            }
+            await ReleaseSessionAsync(repositoryOpened.SessionId, cancellationToken);
 
             _repositories[repositoryOpened.SessionId] = new RepositoryState(
                 repositoryOpened.Path,
@@ -101,8 +94,6 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
         if (domainEvent is SolutionLoaded solutionLoaded
             && _repositories.TryGetValue(solutionLoaded.SessionId, out var repository))
         {
-            await CancelActiveLoadAsync(solutionLoaded.SessionId, cancellationToken);
-
             var request = new SemanticLoadRequest(
                 solutionLoaded.SessionId,
                 repository.WorkspaceId,
@@ -110,24 +101,43 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
                 solutionLoaded.Path,
                 repository.TrustLevel,
                 repository.ProhibitedPaths);
-            await CancelConflictingWorkspaceLoadsAsync(request, cancellationToken);
-            var bindingGeneration = _bindingGenerations.AddOrUpdate(
-                solutionLoaded.SessionId,
-                addValue: 1,
-                (_, current) => current + 1);
-            var bindingBegin = _refreshCoordinator is null
-                ? new SemanticBindingBeginResult(0, ReusedWorkspaceBinding: false)
-                : await _refreshCoordinator.BeginBindingForLifecycleAsync(request, cancellationToken);
-            if (!_requests.Writer.TryWrite(new SemanticLoadWorkItem(
-                request,
-                bindingGeneration,
-                bindingBegin.Generation,
-                bindingBegin.ReusedWorkspaceBinding)))
-            {
-                throw new InvalidOperationException("The semantic lifecycle queue is closed.");
-            }
+            await QueueLoadAsync(request, cancellationToken);
 
             return;
+        }
+    }
+
+    /// <summary>Fences queued loads and detaches an inactive session without retiring another session's shared binding.</summary>
+    public async Task ReleaseSessionAsync(SessionId sessionId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var successors = _refreshCoordinator?.GetPendingLoadSuccessors(sessionId) ?? [];
+        foreach (var successor in successors)
+        {
+            _bindingGenerations.TryRemove(successor.SessionId, out _);
+            await CancelActiveLoadAsync(successor.SessionId, CancellationToken.None);
+        }
+
+        _bindingGenerations.TryRemove(sessionId, out _);
+        _repositories.TryRemove(sessionId, out var repository);
+        await CancelActiveLoadAsync(sessionId, CancellationToken.None);
+        if (_refreshCoordinator is not null)
+        {
+            await _refreshCoordinator.UnbindAsync(sessionId, CancellationToken.None);
+            if (successors.Length > 0)
+            {
+                // All old alias jobs are fenced before the initializer is queued. Reused
+                // publications must follow it, or the single reader can wait on itself.
+                var binding = await QueueLoadAsync(successors[0], CancellationToken.None);
+                foreach (var successor in successors.Skip(1))
+                {
+                    QueueLoad(successor, binding with { ReusedWorkspaceBinding = true });
+                }
+            }
+        }
+        else if (repository is not null && !_repositories.Values.Any(item => item.WorkspaceId == repository.WorkspaceId))
+        {
+            await _semanticLoader.ReleaseWorkspaceAsync(repository.WorkspaceId);
         }
     }
 
@@ -152,6 +162,28 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
         }
 
         _lifetimeCancellation.Dispose();
+    }
+
+    private async Task<SemanticBindingBeginResult> QueueLoadAsync(SemanticLoadRequest request, CancellationToken cancellationToken)
+    {
+        _bindingGenerations.TryRemove(request.SessionId, out _);
+        await CancelActiveLoadAsync(request.SessionId, cancellationToken);
+        await CancelConflictingWorkspaceLoadsAsync(request, cancellationToken);
+        var binding = _refreshCoordinator is null
+            ? new SemanticBindingBeginResult(0, ReusedWorkspaceBinding: false)
+            : await _refreshCoordinator.BeginBindingForLifecycleAsync(request, cancellationToken);
+        QueueLoad(request, binding);
+        return binding;
+    }
+
+    private void QueueLoad(SemanticLoadRequest request, SemanticBindingBeginResult binding)
+    {
+        var generation = Interlocked.Increment(ref _nextBindingGeneration);
+        _bindingGenerations[request.SessionId] = generation;
+        if (!_requests.Writer.TryWrite(new SemanticLoadWorkItem(request, generation, binding.Generation, binding.ReusedWorkspaceBinding)))
+        {
+            throw new InvalidOperationException("The semantic lifecycle queue is closed.");
+        }
     }
 
     private async Task ProcessAsync()
@@ -222,7 +254,12 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
                 publicationToken.ThrowIfCancellationRequested();
                 await PublishLifecyclePairAsync(workItem, result.Confidence, result.Timings, publicationToken);
                 publicationToken.ThrowIfCancellationRequested();
-                await _semanticLoader.CompletePublicationAsync(result, IsCurrent(workItem), publicationToken);
+                var publicationSucceeded = IsCurrent(workItem);
+                await _semanticLoader.CompletePublicationAsync(result, publicationSucceeded, publicationToken);
+                if (publicationSucceeded)
+                {
+                    _refreshCoordinator?.CompleteInitialPublication(request.SessionId, workItem.RefreshBindingGeneration);
+                }
             }
             catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested)
             {
@@ -261,7 +298,8 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
                             request.SessionId,
                             DateTimeOffset.UtcNow,
                             request.WorkspaceId,
-                            nameof(SemanticConfidenceLevel.None)) { Timings = initialResult?.Timings },
+                            nameof(SemanticConfidenceLevel.None))
+                        { Timings = initialResult?.Timings },
                         _lifetimeCancellation.Token);
                 }
             }
@@ -426,6 +464,9 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
 /// <summary>Loads a lifecycle-selected semantic candidate without publishing terminal events.</summary>
 internal interface ISemanticLifecycleLoader
 {
+    /// <summary>Releases state when no refresh coordinator owns binding retirement.</summary>
+    Task ReleaseWorkspaceAsync(WorkspaceId workspaceId) => Task.CompletedTask;
+
     /// <summary>Loads the selected candidate under the observer-owned cancellation fence.</summary>
     Task<SemanticLoadResult> LoadForBindingAsync(
         SemanticLoadRequest request,
@@ -449,6 +490,9 @@ internal sealed class RegistrySemanticLifecycleLoader : ISemanticLifecycleLoader
         ArgumentNullException.ThrowIfNull(semanticEngines);
         _semanticEngines = semanticEngines;
     }
+
+    /// <inheritdoc />
+    public Task ReleaseWorkspaceAsync(WorkspaceId workspaceId) => _semanticEngines.ReleaseWorkspaceAsync(workspaceId);
 
     /// <inheritdoc />
     public Task<SemanticLoadResult> LoadForBindingAsync(

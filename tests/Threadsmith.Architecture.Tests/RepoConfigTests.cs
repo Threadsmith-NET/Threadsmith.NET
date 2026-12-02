@@ -194,7 +194,8 @@ public static class RepoConfigTests
         Assert.Equal(".threadsmith/artifacts", config["persistence:artifactDirectory"]);
         // Retention (plan-18, §19.6).
         Assert.True(config.GetValue("persistence:retention:enabled", false));
-        Assert.Equal(30, config.GetValue("persistence:retention:sessionAgeDays", 0));
+        Assert.Equal(14, config.GetValue("persistence:retention:sessionAgeDays", 0));
+        Assert.Equal(TimeSpan.FromDays(14), config.GetValue("persistence:retention:conversationMessageBodyAge", TimeSpan.Zero));
         Assert.False(config.GetValue("persistence:retention:metadataOnly", true));
         // MCP (plan-19, §20).
         Assert.Equal(10, config.GetValue("mcp:defaultDrainKillTimeoutSeconds", 0));

@@ -18,6 +18,10 @@ Explain behavior from inspected source, cite files or declarations, and report u
 - Review the supplied changed-file list and diff against the requirements and applicable repository instructions. Read each relevant hunk with enough surrounding target code to understand the behavior. Compare with the base when needed; report pre-existing concerns as observations, not change defects, unless a broader audit was requested.
 - Cover the assigned scope even after finding an issue. Stop when the remaining questions are answered or blocked. Report material gaps and use partial status when supported; no findings is a valid result.
 
+## Code Generation
+
+When writing longer functions or methods, group related steps into logical sections. Separate sections with a blank line and add a concise comment explaining what each section does. Avoid unnecessary section comments in short methods.
+
 {{ImplementationValidation}}
 
 Write durable artifacts (plans, analysis, reports, etc.) to repository-root `.inbox/` unless another output location is specified. Use the session scratchpad for temporary, disposable files.

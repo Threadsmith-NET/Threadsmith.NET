@@ -81,13 +81,13 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             {
                 throw new ModelProviderTimeoutException("The Codex Responses stream timed out.", exception);
             }
-            catch (Exception exception) when (exception is IOException
-                || (exception is HttpRequestException transport && IsTransientTransportFailure(transport)))
+            catch (Exception exception) when (exception is IOException or HttpRequestException
+                && ModelTransportFailure.Inspect(exception) is { IsTransient: true } transport)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // Never replay consumed output: callers may already have observed a tool or text chunk.
-                throw new TransientModelException($"The Codex Responses connection ended before completion ({TransportFailureKind(exception)}).", exception);
+                throw new TransientModelException($"The Codex Responses connection ended before completion ({transport.Category}).", exception);
             }
 
             if (!hasNext)
@@ -97,24 +97,6 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
 
             yield return enumerator.Current;
         }
-    }
-
-    private static string TransportFailureKind(Exception exception)
-    {
-        return exception switch
-        {
-            HttpIOException io => $"HTTP {io.HttpRequestError}",
-            HttpRequestException http => $"HTTP {http.HttpRequestError}",
-            _ => "I/O failure",
-        };
-    }
-
-    private static bool IsTransientTransportFailure(HttpRequestException exception)
-    {
-        return exception.HttpRequestError is HttpRequestError.NameResolutionError
-            or HttpRequestError.ConnectionError
-            or HttpRequestError.HttpProtocolError
-            or HttpRequestError.ResponseEnded;
     }
 
     private async IAsyncEnumerable<ModelChunk> StreamCoreAsync(

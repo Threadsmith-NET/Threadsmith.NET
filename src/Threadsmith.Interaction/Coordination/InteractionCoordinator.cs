@@ -50,6 +50,7 @@ public sealed partial class InteractionCoordinator
     private readonly IDomainEventStream _events;
     private readonly bool _activeModelSelectionAvailable;
     private readonly bool _sessionLifecycleAvailable;
+    private readonly SessionId? _startupSessionId;
     private readonly IClaudeSkillCompatibilityCatalog? _claudeSkills;
     private readonly ConfiguredModelCatalog? _modelCatalog;
     private readonly ModelProfileId? _startupProfileId;
@@ -104,6 +105,7 @@ public sealed partial class InteractionCoordinator
     /// <param name="agentNames">Validated immutable child name catalog.</param>
     /// <param name="semanticStartupProgress">Transient startup timings owned by semantic operations.</param>
     /// <param name="commandPolicies">Host-owned scoped command approval adapter.</param>
+    /// <param name="startupSessionId">Exact durable session to resume instead of creating a new session.</param>
     public InteractionCoordinator(
         InteractionPresenter presenter,
         IDomainEventStream events,
@@ -132,7 +134,8 @@ public sealed partial class InteractionCoordinator
         AgentDisplayStream? agentDisplay = null,
         AgentNameCatalog? agentNames = null,
         SemanticStartupProgress? semanticStartupProgress = null,
-        CommandPolicyCoordinator? commandPolicies = null)
+        CommandPolicyCoordinator? commandPolicies = null,
+        SessionId? startupSessionId = null)
     {
         ArgumentNullException.ThrowIfNull(presenter);
         ArgumentNullException.ThrowIfNull(events);
@@ -154,6 +157,7 @@ public sealed partial class InteractionCoordinator
         _activeModelSelectionAvailable = activeModelSelectionAvailable;
         _claudeSkills = claudeSkills;
         _sessionLifecycleAvailable = sessionLifecycleAvailable;
+        _startupSessionId = startupSessionId;
         _displayOptions = displayOptions ?? new InteractionDisplayOptions();
         _displayWarnings = displayWarnings ?? [];
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -192,9 +196,13 @@ public sealed partial class InteractionCoordinator
                 starting && _surface.Surface is IStartupProgressSurface startup
                     ? startup.ShowStartupAsync(StartupBanner.Text, label, operation, token)
                     : _surface.ShowStatusUntilAsync(label, operation(token), token));
-        var sessionId = _sessionLifecycleAvailable
-            ? (await controller.CreateNewSessionAsync(cancellationToken)).ActiveSession.SessionId
-            : await controller.OpenAsync("Interactive", cancellationToken);
+        var startupResume = _startupSessionId is { } requestedSessionId
+            ? await controller.ResumeSessionAsync(requestedSessionId, cancellationToken)
+            : null;
+        var sessionId = startupResume?.ActiveSession.SessionId
+            ?? (_sessionLifecycleAvailable
+                ? (await controller.CreateNewSessionAsync(cancellationToken)).ActiveSession.SessionId
+                : await controller.OpenAsync("Interactive", cancellationToken));
         var dispatcher = new InteractionEventDispatcher();
         var decisions = Channel.CreateUnbounded<InteractiveDecision>(new UnboundedChannelOptions
         {
@@ -404,6 +412,12 @@ public sealed partial class InteractionCoordinator
         if (activeRepository?.Repository is { } startupRepository)
         {
             await SetRepositoryPromptAsync(startupRepository.RepositoryPath, lifetime.Token);
+        }
+
+        if (startupResume is not null)
+        {
+            var history = await GetResumedConversationHistoryAsync(sessionId, lifetime.Token);
+            await PresentResumedConversationAsync(history, startupResume, lifetime.Token);
         }
 
         starting = false;
@@ -625,18 +639,6 @@ public sealed partial class InteractionCoordinator
                         ]));
                     }
 
-                    if (domainEvent is RunSteeringSubmitted submitted)
-                    {
-                        output.Add(new PresentationTextItem(
-                        [
-                            new PresentationTextSegment(
-                                submitted.HasText
-                                    ? "Steering submitted; resuming the run.\n"
-                                    : "Steering dismissed; resuming the run.\n",
-                                PresentationTextRole.Status),
-                        ]));
-                    }
-
                     var emittedModelOutput = false;
                     if (streamingThinkingActive && domainEvent is not ModelReasoningObserved)
                     {
@@ -668,6 +670,18 @@ public sealed partial class InteractionCoordinator
                         {
                             output.Add(pendingAnswer);
                             emittedModelOutput = true;
+                        }
+
+                        if (domainEvent is RunSteeringSubmitted submitted)
+                        {
+                            output.Add(new PresentationTextItem(
+                            [
+                                new PresentationTextSegment(
+                                    submitted.HasText
+                                        ? "\n\nSteering submitted; resuming the run.\n"
+                                        : "Steering dismissed; resuming the run.\n",
+                                    PresentationTextRole.Status),
+                            ]));
                         }
 
                         var eventSegments = new List<PresentationTextSegment>();
@@ -1197,12 +1211,7 @@ public sealed partial class InteractionCoordinator
                     var result = await controller.ResumeSessionAsync(target, lifetime.Token);
                     _webFetchAuthorization?.RevokeAll();
                     sessionId = result.ActiveSession.SessionId;
-                    var history = await _presenter.GetConversationHistoryAsync(
-                        sessionId,
-                        new ConversationHistoryWindow(
-                            _displayOptions.Limits.MaximumTranscriptLines,
-                            Math.Max(1, _displayOptions.Limits.MaximumTranscriptBytes / 4)),
-                        lifetime.Token);
+                    var history = await GetResumedConversationHistoryAsync(sessionId, lifetime.Token);
                     if (agents is not null)
                     {
                         await agents.AttachAsync(sessionId, lifetime.Token);
@@ -1507,6 +1516,10 @@ public sealed partial class InteractionCoordinator
                             : result;
                         if (result.Repository is { } openedRepository)
                         {
+                            sessionId = controller.SessionId ?? sessionId;
+                            _webFetchAuthorization?.RevokeAll();
+                            latestContextInspection = null;
+                            snapshot = await controller.RenderAsync(lifetime.Token);
                             if (agents is not null)
                             {
                                 await agents.AttachAsync(sessionId, lifetime.Token);

@@ -17,10 +17,10 @@
     "Zlib"
   ],
   "windowsSelfContainedDecision": {
-    "status": "pending",
+    "status": "approved",
     "owner": "Threadsmith.NET designated release owner",
-    "decisionDate": null,
-    "expiresOn": null,
+    "decisionDate": "2026-12-02",
+    "expiresOn": "2027-03-02T23:59:59Z",
     "sdkVersion": "11.0.100",
     "runtimeVersion": "11.0.0",
     "runtimeIdentifiers": [
@@ -734,7 +734,7 @@
       "provenance": "https://dotnet.microsoft.com/download/dotnet/11.0",
       "licenseExpression": "MIT",
       "noticeTreatment": "Stage the exact restored runtime pack's LICENSE.txt and THIRD-PARTY-NOTICES.txt per RID",
-      "reviewState": "pending"
+      "reviewState": "approved"
     },
     {
       "id": "ripgrep",
@@ -837,11 +837,14 @@
     },
     {
       "id": "TUIKit",
-      "version": "1.11.2",
+      "version": "1.13.1-threadsmith.1",
       "scope": "bundled-package",
-      "provenance": "https://www.nuget.org/packages/TUIKit/1.11.2",
-      "sourceRevision": "62d090aa10f29f48165570934c0cc8fc80c462dc",
-      "packageSha512": "ILgrDUKsuSWyXwfFu3KFIUsnsBDhR8k/RvujifV4e9X9+n9LvwK9F1OrYZt6Sso7rigCk5kj1Do4TIhE6vWu7A==",
+      "provenance": "https://github.com/mmike87/TUIKit/tree/36c0eb74882f4295c5c8020febb38d69e4a076ce",
+      "sourceRevision": "5917ecbd21f16422c7deb1cb82a80b877f348c7a",
+      "equivalentPublishedSourceRevision": "36c0eb74882f4295c5c8020febb38d69e4a076ce",
+      "sourceTree": "dd294d3ce068ab0347ee8e29e9ff5fe822f848be",
+      "packageArchive": "../packages/TUIKit.1.13.1-threadsmith.1.nupkg",
+      "packageSha512": "mEytZpoQds3XoYnOIePVEgntyRG+uQtKYgoW5Oj5uYXMvOL8hAb3GsTwySXxX78GQb8hmt830xcGpLzLYVG7Bg==",
       "licenseExpression": "MIT",
       "licenseConcluded": "NOASSERTION",
       "licenseText": "legal/TUIKit-1.11.2/TUIKit-LICENSE.txt",
@@ -851,7 +854,7 @@
         "legal/TUIKit-1.11.2/TUIKit-font-removed.txt",
         "legal/TUIKit-1.11.2/TUIKit-font-headers.txt"
       ],
-      "noticeTreatment": "Preserve the MIT code license and all embedded FIGlet font headers, attribution and permissive WTFPL v2 text. MIT is the declared package license; the mixed embedded font inventory is not relabeled MIT.",
+      "noticeTreatment": "Patched fork built at the recorded source revision. The MIT license, attribution, removal notice, and all 133 embedded FIGlet resources match the recorded 1.11.2 inventory byte-for-byte. Preserve that inventory and WTFPL v2 text. MIT is the declared code license; the mixed embedded font inventory is not relabeled MIT.",
       "reviewState": "approved",
       "copyrightText": "Copyright (c) 2026 Joel Christner; embedded font authors are identified in the accompanying headers and attribution.",
       "supplementalLicenseExpressions": [

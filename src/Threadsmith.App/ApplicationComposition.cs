@@ -550,7 +550,8 @@ internal static class ApplicationComposition
                 maximumConfigurationBytes: host.TrustedConfiguration.GetValue("repository:configurationBytes", 1024 * 1024),
                 repositoryOpenWarnings: () => repositoryBindings.LastWarnings,
                 repositoryReady: intelligenceOperations.BindAsync,
-                policyBinding: host.PolicyBinding);
+                policyBinding: host.PolicyBinding,
+                activeSession: () => repositoryBindings.ActiveSessionId);
 
             var delegateAgentsOptions = host.TrustedConfiguration
                 .GetSection("agents:delegation")
@@ -578,13 +579,19 @@ internal static class ApplicationComposition
                 };
             }
 
-            var agentScheduler = new AgentRunScheduler(agentSchedulerOptions);
+            var agentScheduler = new AgentRunScheduler(
+                agentSchedulerOptions,
+                logger: host.LoggerFactory.CreateLogger<AgentRunScheduler>(),
+                sanitizer: host.Sanitizer);
             var delegationCoordinator = new DelegationCoordinator(
                 agentScheduler,
                 persistence.DelegationCheckpoints,
                 host.Events,
                 delegateAgentsOptions.EnforceOperationalLimits ? delegateAgentsOptions.ProgressCheckpointTimeout : TimeSpan.Zero,
-                sanitizer: host.Sanitizer);
+                sanitizer: host.Sanitizer,
+                evidenceStore: persistence.EvidenceStore,
+                logger: host.LoggerFactory.CreateLogger<DelegationCoordinator>(),
+                usage: usage);
             var childModelSelection = new AgentModelSelector(
                 integration.Models.Catalog,
                 new DefaultModelSelectionPolicy(integration.Models.Catalog),
@@ -860,11 +867,25 @@ internal static class ApplicationComposition
                 {
                     tools.ToolPipeline.CommandPolicies.Reset();
                     intelligenceOperations.ActivateSession(entry.SessionId, entry.RepositoryIdentity);
+                },
+                logger: host.LoggerFactory.CreateLogger<SessionLifecycleApplication>(),
+                releaseSessionWorkspaces: async (sessionId, cancellationToken) =>
+                {
+                    await repositoryLifecycle.ReleaseSessionAsync(sessionId, cancellationToken);
+                    if (semantic.SemanticLifecycleObserver is { } observer)
+                    {
+                        await observer.ReleaseSessionAsync(sessionId, cancellationToken);
+                    }
                 });
             repositoryBindings.AttachSessionLifecycle(sessionLifecycle);
             sessionCheckpointSubscription = host.Events.Subscribe(
-                async (domainEvent, _) =>
+                async (domainEvent, token) =>
                 {
+                    if (domainEvent is RepositoryOpened opened)
+                    {
+                        await repositoryLifecycle.ObserveRepositoryBindingAsync(opened, token);
+                    }
+
                     if (domainEvent is RunCompleted or SkillInvocationCompleted
                         or SkillWorkflowCheckpointWritten { Status: SkillInvocationStatus.AwaitingHost })
                     {
@@ -1186,6 +1207,9 @@ internal sealed record ToolPolicyCompositionInputs
 /// <summary>Repository semantic-engine registry and semantic mutation operations.</summary>
 internal sealed record SemanticCompositionInputs
 {
+    /// <summary>Gets the foundation-owned loader whose queued work must be fenced on session retirement.</summary>
+    internal SemanticLifecycleObserver? SemanticLifecycleObserver { get; init; }
+
     /// <summary>Shared raw file observation owned by the host foundation.</summary>
     internal required IRepositoryFileObserver RepositoryFileObserver { get; init; }
 
@@ -1242,6 +1266,9 @@ internal sealed partial class RepositoryScopedBindingCoordinator
 
     /// <summary>Gets warnings from the latest successful repository binding.</summary>
     internal IReadOnlyList<string> LastWarnings { get; private set; } = [];
+
+    /// <summary>Gets the session selected by the attached lifecycle after repository binding.</summary>
+    internal SessionId? ActiveSessionId => _sessionLifecycle?.ActiveSession?.SessionId;
 
     /// <summary>Initializes a new instance of the <see cref="RepositoryScopedBindingCoordinator"/> class.</summary>
     internal RepositoryScopedBindingCoordinator(
@@ -1349,7 +1376,9 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                     throw new InvalidDataException("PolicyGenerationStale: specialized integration definitions changed; restart Threadsmith to validate and rebuild MCP, hook, skill, provider and secret adapters before continuing.");
                 }
 
-                if (_activeModels is not null)
+                // Model composition already bound the initial repository. Rebinding it here would
+                // overwrite a session selection restored before startup repository discovery.
+                if (_activeModels is not null && (!_initialSkillBindingPending || !sameRepository))
                 {
                     await _activeModels.BindRepositoryAsync(nextRepositoryRoot, cancellationToken);
                 }

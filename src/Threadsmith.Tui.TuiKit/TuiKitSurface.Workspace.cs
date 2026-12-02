@@ -124,8 +124,33 @@ internal sealed partial class TuiKitSurface
         return _styles.ResolveInPane(role, pane);
     }
 
+    private void ApplyWorkspaceLayout()
+    {
+        _layoutSize = _backend.Size;
+        _composerExpanded &= WorkspaceLayout.CanExpandComposer(_layoutSize);
+
+        // A resize must not retarget a held gesture into another pane.
+        _app.Layout = WorkspaceLayout.Create(_layoutSize, _composerExpanded);
+    }
+
     private void RouteMouse(MouseEvent mouse)
     {
+        if (_layoutSize != _backend.Size)
+        {
+            ApplyWorkspaceLayout();
+        }
+
+        // The border moves on press; do not send its drag/release to the editor or output.
+        if (_mouseOwner == "composer-toggle" && mouse.Kind is MouseEventKind.Move or MouseEventKind.Release)
+        {
+            if (mouse.Kind == MouseEventKind.Release)
+            {
+                _mouseOwner = null;
+            }
+
+            return;
+        }
+
         if (_app.Modals.IsActive || _startupBlocked || !_app.MouseCaptureEnabled || !ModalFrame.Fits(_backend.Size))
         {
             _mouseOwner = null;

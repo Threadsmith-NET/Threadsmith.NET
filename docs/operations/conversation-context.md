@@ -357,7 +357,7 @@ Invalid enum values, non-positive budgets, pressure outside 1–100%, malformed/
 
 Persistence migration 2 owns archive, mode, memory, provenance-edge, and summary tables. Large sanitized bodies use the content-addressed artifact store and are hash-verified during restoration. Unknown future schemas and missing/corrupt artifacts produce bounded warnings rather than fabricated content.
 
-`RetentionOptions.ConversationMessageBodyAge` defaults to 30 days independently of session-event retention. `RetainConversationBodies` can preserve full bodies. Explicit repository memories follow their own capacity/eviction rules; retired automatic snapshots are never restored to prompts.
+`RetentionOptions.ConversationMessageBodyAge` defaults to 14 days independently of session-event retention, whose `SessionAge` default is also 14 days. `RetainConversationBodies` can preserve full bodies. Explicit repository memories follow their own capacity/eviction rules; retired automatic snapshots are never restored to prompts.
 
 ## Migration and backup recovery
 

@@ -37,7 +37,7 @@ public enum SourceEditStatus
     /// <summary>The repository no longer satisfies the source preconditions.</summary>
     Conflict,
 
-    /// <summary>The effect requires explicit reconciliation; it must never be replayed automatically.</summary>
+    /// <summary>The effect remains unresolved; only explicitly supported reconciliation may complete it.</summary>
     RecoveryRequired,
 }
 
@@ -80,7 +80,20 @@ public sealed record MutationEndpointSnapshot(
 public sealed record MutationEffectSnapshot(
     MutationSetId MutationSetId,
     IReadOnlyList<MutationId> AppliedMutations,
-    IReadOnlyList<MutationEndpointSnapshot> Endpoints);
+    IReadOnlyList<MutationEndpointSnapshot> Endpoints)
+{
+    /// <summary>Exact approved creations, transferred only to the durable intent, never snapshot projections.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<MutationCreationContent>? CreationContent { get; init; }
+}
+
+/// <summary>Exact encoded bytes of an approved creation, retained with its original write intent.</summary>
+public sealed record MutationCreationContent(
+    MutationId MutationId,
+    string RelativePath,
+    long Length,
+    string Sha256,
+    byte[] Bytes);
 
 /// <summary>Conservative comparison of durable intent with current disk bytes.</summary>
 public enum MutationEffectReconciliation
@@ -98,6 +111,12 @@ public enum MutationEffectReconciliation
 /// <summary>Plan-independent durable write intent and terminal receipt.</summary>
 public sealed record MutationEffectRecord
 {
+    /// <summary>Approved forward creations only; absent on legacy intents and rollback effects.</summary>
+    public IReadOnlyList<MutationCreationContent>? CreationContent { get; init; }
+
+    /// <summary>Whether separately retained creation evidence must be available for recovery.</summary>
+    public bool HasCreationContent { get; init; }
+
     /// <summary>Original text evidence for the authorized endpoints, retained before the write for cumulative diff reporting.</summary>
     public IReadOnlyDictionary<string, ExecutionArtifactReference?> OriginalFiles { get; init; } = new Dictionary<string, ExecutionArtifactReference?>();
 
@@ -142,6 +161,18 @@ public interface IMutationEffectStore
     IAsyncEnumerable<MutationEffectRecord> ReadRunEffectsAsync(SessionId sessionId, RunId runId, CancellationToken cancellationToken = default)
     {
         throw new NotSupportedException("Run effect history is unavailable.");
+    }
+
+    /// <summary>Loads exact creation bytes only for an effect needing mixed-state recovery.</summary>
+    Task<IReadOnlyList<MutationCreationContent>?> GetCreationContentAsync(Guid effectId, CancellationToken cancellationToken = default)
+    {
+        throw new NotSupportedException("Recovery creation evidence is unavailable.");
+    }
+
+    /// <summary>Streams unresolved metadata in bounded pages, releasing persistence readers before yielding.</summary>
+    IAsyncEnumerable<MutationEffectRecord> ReadUnresolvedEffectsAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
+    {
+        throw new NotSupportedException("Unresolved effect streaming is unavailable.");
     }
 
     /// <summary>Atomically inserts immutable intent; false means the identity already exists.</summary>

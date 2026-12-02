@@ -114,7 +114,7 @@ System policy, stable conversation instructions, request envelopes, and required
 |---|---|---|
 | `System-SystemPrompt.md` | Main-agent host authority, ordinary inspection/edit workflow, artifact guidance, and native-tool concept hints. | `None` |
 | `System-SkillGuidance.md` | Main-agent docs skill routing, appended only when `invoke_skill` is in the enabled model tool inventory and the maintained `threadsmith-docs-help` skill is enabled and verified. Enablement is checked through the shared skill-listing service on each assembly; missing availability omits the guidance. | `None` |
-| `System-RepositoryInspection.md` | Shared parent/child inspection, semantic-tool selection, evidence reuse, change review, and artifact routing; inserts host-selected validation guidance before artifact routing. | [`ImplementationValidation`](#placeholder-implementationvalidation) |
+| `System-RepositoryInspection.md` | Shared parent/child inspection, semantic-tool selection, evidence reuse, change review, code-generation organization, and artifact routing; inserts host-selected validation guidance before artifact routing. | [`ImplementationValidation`](#placeholder-implementationvalidation) |
 | `System-ImplementationValidation-Writeable.md` | Main-agent guidance for source-edit feedback, validation coverage, build/test selection, and completion reporting. | `None` |
 | `System-ImplementationValidation-ReadOnly.md` | Delegated-child guidance for assigned checks, available evidence, and reporting what remains unverified. | `None` |
 | `System-Scratchpad.md` | Conditional main/child guidance for the active session-scoped transient scratchpad through built-in listing, search, read, and write tools. | [`ScratchpadPath`](#placeholder-scratchpadpath) |

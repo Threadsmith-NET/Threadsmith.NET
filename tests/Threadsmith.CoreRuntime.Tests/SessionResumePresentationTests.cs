@@ -121,6 +121,53 @@ public static class SessionResumePresentationTests
         Assert.Null(dispatcher.HistoryQuery);
     }
 
+    /// <summary>Startup restores the same bounded transcript before reading input and creates no extra session.</summary>
+    [Fact]
+    public static async Task Startup_resume_restores_before_composer()
+    {
+        await using var events = new DomainEventStream();
+        var dispatcher = new HistoryDispatcher(false);
+        var surface = new HistorySurface("/quit", startup: true);
+        var coordinator = new InteractionCoordinator(
+            new InteractionPresenter(dispatcher, new EmptyProjectionStore()),
+            events,
+            surface,
+            sessionLifecycleAvailable: true,
+            displayOptions: new InteractionDisplayOptions(RenderMarkdown: false),
+            startupSessionId: dispatcher.Target);
+
+        await coordinator.RunAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, dispatcher.NewSessions);
+        Assert.Equal(1, surface.Replacements);
+        Assert.Contains("first question", surface.FirstComposerOutput, StringComparison.Ordinal);
+        Assert.Contains("last answer", surface.FirstComposerOutput, StringComparison.Ordinal);
+        Assert.Contains("Resumed session", surface.FirstComposerOutput, StringComparison.Ordinal);
+        Assert.NotNull(dispatcher.HistoryQuery?.HistoryWindow);
+        Assert.True(dispatcher.HistoryQuery?.IncludeBodies);
+    }
+
+    /// <summary>A missing startup session fails without creating a replacement or prompting for input.</summary>
+    [Fact]
+    public static async Task Startup_resume_failure_does_not_open_composer()
+    {
+        await using var events = new DomainEventStream();
+        var dispatcher = new HistoryDispatcher(false) { Fail = true };
+        var surface = new HistorySurface("/quit", startup: true);
+        var coordinator = new InteractionCoordinator(
+            new InteractionPresenter(dispatcher, new EmptyProjectionStore()),
+            events,
+            surface,
+            sessionLifecycleAvailable: true,
+            startupSessionId: dispatcher.Target);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.RunAsync(cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, dispatcher.NewSessions);
+        Assert.Null(surface.FirstComposerOutput);
+        Assert.Null(dispatcher.HistoryQuery);
+    }
+
     private sealed class HistoryDispatcher : ICommandDispatcher
     {
         private readonly SessionId _source = SessionId.New();
@@ -131,6 +178,8 @@ public static class SessionResumePresentationTests
         }
 
         internal SessionId Target { get; }
+
+        internal int NewSessions { get; private set; }
 
         internal bool Empty { get; init; }
 
@@ -151,6 +200,7 @@ public static class SessionResumePresentationTests
             switch (command)
             {
                 case CreateNewSessionCommand:
+                    NewSessions++;
                     result = new SessionTransitionResult { Kind = SessionTransitionKind.New, ActiveSession = Entry(_source) };
                     break;
                 case ListResumableSessionsCommand:
@@ -231,10 +281,17 @@ public static class SessionResumePresentationTests
     private sealed class HistorySurface : IInteractionSurface
     {
         private readonly Queue<string> _inputs;
+        private readonly bool _startup;
 
-        internal HistorySurface(string command) => _inputs = new([command, "/quit"]);
+        internal HistorySurface(string command, bool startup = false)
+        {
+            _startup = startup;
+            _inputs = new(startup ? [command] : [command, "/quit"]);
+        }
 
         public InteractionSurfaceCapabilities Capabilities { get; } = new();
+
+        internal string? FirstComposerOutput { get; private set; }
 
         internal TranscriptView View { get; } = new();
 
@@ -246,7 +303,8 @@ public static class SessionResumePresentationTests
 
         public Task<InteractionInput> ReadComposerAsync(ComposerRequest request, CancellationToken cancellationToken = default)
         {
-            if (_inputs.Count == 2)
+            FirstComposerOutput ??= Output;
+            if (!_startup && _inputs.Count == 2)
             {
                 View.EchoInput("old > ", "previous output");
                 View.Render(new BufferSurface(new CellBuffer(60, 8)));

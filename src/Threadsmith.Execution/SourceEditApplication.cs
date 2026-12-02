@@ -73,7 +73,7 @@ public sealed class SourceEditApplication :
         _previews = previews;
         _rollbacks = rollbacks;
         _materializer = new(prompts, sanitizer, events, semanticMutations, limits);
-        _effects = new(commits, workspaces, checkpoints, events, effects, artifacts);
+        _effects = new(commits, workspaces, checkpoints, events, effects, artifacts, RefreshRecoveredSemanticsAsync);
         _workspaceLimits = limits ?? new WorkspaceResourceLimits();
         _diffs = new(artifacts, _workspaceLimits);
         _effectStore = effects;
@@ -120,7 +120,7 @@ public sealed class SourceEditApplication :
             throw new UnauthorizedAccessException("Source editing requires mutation trust.");
         }
 
-        await _effects.ReconcileRepositoryAsync(workspace, cancellationToken);
+        await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, cancellationToken);
         var paths = command.Instructions.Mutations
             .SelectMany(change => change is MoveFileMutationProposal move
                 ? new[] { change.RelativePath, move.DestinationRelativePath } : [change.RelativePath])
@@ -552,7 +552,7 @@ public sealed class SourceEditApplication :
             }
 
             var workspace = _workspaces.GetWorkspace(owned.Key);
-            await _effects.ReconcileRepositoryAsync(workspace, cancellationToken);
+            await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, cancellationToken);
             var original = await _effectStore.GetEffectAsync(current.EffectId, cancellationToken)
                 ?? throw new InvalidDataException("The applied edit has no durable effect record.");
             var reference = original.SnapshotArtifact ?? throw new InvalidDataException("The applied edit has no exact snapshot.");
@@ -588,6 +588,8 @@ public sealed class SourceEditApplication :
             {
                 EffectId = Guid.NewGuid(),
                 RequestIdentity = "rollback:" + original.EffectId.ToString("D"),
+                CreationContent = null,
+                HasCreationContent = false,
                 SnapshotArtifact = null,
                 OriginalFiles = originals,
                 Receipt = null,
@@ -1027,6 +1029,24 @@ public sealed class SourceEditApplication :
         {
             return new SourceEditAnalysis { EffectId = command.EffectId, Omissions = ["Candidate analysis is unavailable; compiler findings do not gate this edit."] };
         }
+    }
+
+    private async Task<bool> RefreshRecoveredSemanticsAsync(SessionId sessionId, IReadOnlyList<SemanticFileChange> changes, CancellationToken cancellationToken)
+    {
+        if (_semanticRefresh is null)
+        {
+            return true;
+        }
+
+        // Recovery is an admission prerequisite, not an optional immediate-feedback observation.
+        // The semantic owner supplies its lifecycle bounds; only caller cancellation limits this wait.
+        foreach (var change in changes)
+        {
+            await _semanticRefresh.ObserveChangeAsync(change, cancellationToken);
+        }
+
+        await _semanticRefresh.EnsureCurrentAsync(sessionId, SemanticRefreshReason.HostMutation, cancellationToken);
+        return true;
     }
 
     private async Task<bool> RefreshSemanticsAsync(SessionId sessionId, CancellationToken cancellationToken)

@@ -613,9 +613,20 @@ public sealed class ConfiguredModelProvider : IModelProvider, IModelRequestPrepa
                 }
 
                 message = _sanitizer?.Sanitize(message) ?? message;
+                var failureDetails = ModelTransportFailure.Inspect(exception);
                 throw exception is TransientModelException transient
-                    ? new TransientModelException(message) { IsRateLimit = transient.IsRateLimit, IsOverloaded = transient.IsOverloaded, RetryAfter = transient.RetryAfter }
-                    : new ModelProviderException(message) { IsTextOutputLimit = exception is ModelProviderException { IsTextOutputLimit: true } };
+                    ? new TransientModelException(message)
+                    {
+                        IsRateLimit = transient.IsRateLimit,
+                        IsOverloaded = transient.IsOverloaded,
+                        RetryAfter = transient.RetryAfter,
+                        FailureDetails = failureDetails,
+                    }
+                    : new ModelProviderException(message)
+                    {
+                        IsTextOutputLimit = exception is ModelProviderException { IsTextOutputLimit: true },
+                        FailureDetails = failureDetails,
+                    };
             }
 
             if (!more)

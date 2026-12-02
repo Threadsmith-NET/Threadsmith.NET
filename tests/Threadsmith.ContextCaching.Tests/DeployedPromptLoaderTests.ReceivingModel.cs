@@ -120,15 +120,13 @@ public sealed partial class DeployedPromptLoaderTests
 
         public IDomainEventSubscription Subscribe(Func<IDomainEvent, CancellationToken, Task> handler, int capacity = 256) => this;
 
-        public Task PublishCommittedBatchAsync(IReadOnlyList<IDomainEvent> domainEvents, Func<bool> tryCommit, CancellationToken cancellationToken = default)
+        public async Task PublishCommittedBatchAsync(IReadOnlyList<IDomainEvent> domainEvents, Func<CancellationToken, Task<bool>> tryCommitAsync, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (tryCommit())
+            if (await tryCommitAsync(cancellationToken))
             {
                 Published.AddRange(domainEvents);
             }
-
-            return Task.CompletedTask;
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

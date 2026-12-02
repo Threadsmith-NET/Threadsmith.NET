@@ -166,6 +166,31 @@ public sealed partial class ArtifactStore
             }
         }
 
+        return await ReadIndexedEvidenceAsync(connection, reference, startLine, endLine, startColumn, CapturedTextDocument.MaximumReadCharacters, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> PruneReceiptEvidenceAsync(DateTimeOffset cutoff, CancellationToken cancellationToken = default)
+    {
+        await InitializeAsync(cancellationToken);
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM receipt_evidence WHERE recorded_at < $cutoff;";
+        command.Parameters.AddWithValue("$cutoff", cutoff.ToString("O"));
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private async Task<TextEvidenceReadResult?> ReadIndexedEvidenceAsync(
+        SqliteConnection connection,
+        ReceiptEvidenceReference reference,
+        int startLine,
+        int? endLine,
+        int startColumn,
+        int maximumCharacters,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumCharacters, 1);
         if (startLine < 1 || startLine > reference.TotalLines || startColumn < 1 || endLine < startLine)
         {
             throw new ArgumentException("Evidence lines and columns must be positive, ordered, and within the captured evidence.");
@@ -233,7 +258,7 @@ public sealed partial class ArtifactStore
             }
 
             var first = selected[0];
-            var result = new CapturedTextDocument(text.ToString()).Read(startLine - first.Line + 1, endLine - first.Line + 1, startLine == first.Line ? startColumn - first.Column + 1 : startColumn);
+            var result = new CapturedTextDocument(text.ToString()).Read(startLine - first.Line + 1, endLine - first.Line + 1, startLine == first.Line ? startColumn - first.Column + 1 : startColumn, maximumCharacters);
             return result with
             {
                 StartLine = startLine,
@@ -247,20 +272,6 @@ public sealed partial class ArtifactStore
         {
             return null;
         }
-    }
-
-    /// <inheritdoc />
-    public async Task<int> PruneReceiptEvidenceAsync(DateTimeOffset cutoff, CancellationToken cancellationToken = default)
-    {
-        await InitializeAsync(cancellationToken);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            DELETE FROM receipt_evidence WHERE recorded_at < $cutoff;
-            """;
-        command.Parameters.AddWithValue("$cutoff", cutoff.ToString("O"));
-        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task IndexEvidenceAsync(SqliteConnection connection, SqliteTransaction transaction, string hash, string content, CancellationToken cancellationToken)

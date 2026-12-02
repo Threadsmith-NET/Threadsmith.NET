@@ -36,7 +36,9 @@ public sealed partial class ExecutionCheckpointStore
 
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO mutation_effects(effect_id, repository_identity, session_id, run_id, intent_json, receipt_json, resolved)
             VALUES($effect, $repository, $session, $run, $intent, $receipt, $resolved)
@@ -46,10 +48,27 @@ public sealed partial class ExecutionCheckpointStore
         command.Parameters.AddWithValue("$repository", record.RepositoryIdentity);
         command.Parameters.AddWithValue("$session", record.SessionId.Value.ToString("D"));
         command.Parameters.AddWithValue("$run", record.RunId.Value.ToString("D"));
-        command.Parameters.AddWithValue("$intent", JsonSerializer.Serialize(record, JsonOptions));
+        var metadata = record with { CreationContent = null, HasCreationContent = record.CreationContent is not null };
+        command.Parameters.AddWithValue("$intent", JsonSerializer.Serialize(metadata, JsonOptions));
         command.Parameters.AddWithValue("$receipt", record.Receipt is null ? DBNull.Value : JsonSerializer.Serialize(record.Receipt, JsonOptions));
         command.Parameters.AddWithValue("$resolved", record.HasWriteIntent ? 0 : 1);
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            return false;
+        }
+
+        if (record.CreationContent is not null)
+        {
+            await using var payload = connection.CreateCommand();
+            payload.Transaction = transaction;
+            payload.CommandText = "INSERT INTO mutation_creation_content(effect_id, content_json) VALUES($effect, $content);";
+            payload.Parameters.AddWithValue("$effect", record.EffectId.ToString("D"));
+            payload.Parameters.AddWithValue("$content", JsonSerializer.Serialize(record.CreationContent, JsonOptions));
+            await payload.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     /// <inheritdoc />
@@ -62,6 +81,69 @@ public sealed partial class ExecutionCheckpointStore
         command.Parameters.AddWithValue("$effect", effectId.ToString("D"));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadEffect(reader) : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<MutationCreationContent>?> GetCreationContentAsync(Guid effectId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT content_json FROM mutation_creation_content WHERE effect_id = $effect;";
+        command.Parameters.AddWithValue("$effect", effectId.ToString("D"));
+        var json = await command.ExecuteScalarAsync(cancellationToken) as string
+            ?? throw new InvalidDataException("Required recovery creation evidence is missing.");
+
+        try
+        {
+            return JsonSerializer.Deserialize<MutationCreationContent[]>(json, JsonOptions)
+                ?? throw new InvalidDataException("Recovery creation evidence is unreadable.");
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Recovery creation evidence is corrupt.", exception);
+        }
+    }
+
+    /// <inheritdoc />
+    public async IAsyncEnumerable<MutationEffectRecord> ReadUnresolvedEffectsAsync(
+        string repositoryIdentity, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
+        long after = 0;
+        while (true)
+        {
+            var page = new List<MutationEffectRecord>();
+            await using (var connection = new SqliteConnection(_connectionString))
+            {
+                await connection.OpenAsync(cancellationToken);
+                await using var command = connection.CreateCommand();
+                command.CommandText = """
+                    SELECT intent_json, receipt_json, rowid FROM mutation_effects
+                    WHERE repository_identity = $repository AND resolved = 0 AND rowid > $after
+                    ORDER BY rowid LIMIT 32;
+                    """;
+                command.Parameters.AddWithValue("$repository", repositoryIdentity);
+                command.Parameters.AddWithValue("$after", after);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    page.Add(ReadEffect(reader));
+                    after = reader.GetInt64(2);
+                }
+            }
+
+            if (page.Count == 0)
+            {
+                yield break;
+            }
+
+            foreach (var record in page)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return record;
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -94,20 +176,10 @@ public sealed partial class ExecutionCheckpointStore
         string repositoryIdentity,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT intent_json, receipt_json FROM mutation_effects
-            WHERE repository_identity = $repository AND resolved = 0;
-            """;
-        command.Parameters.AddWithValue("$repository", repositoryIdentity);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var effects = new List<MutationEffectRecord>();
-        while (await reader.ReadAsync(cancellationToken))
+        await foreach (var record in ReadUnresolvedEffectsAsync(repositoryIdentity, cancellationToken))
         {
-            effects.Add(ReadEffect(reader));
+            effects.Add(record);
         }
 
         return effects;

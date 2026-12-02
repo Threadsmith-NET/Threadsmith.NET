@@ -456,6 +456,11 @@ public sealed partial class Milestone19Tests
             return [];
         }
 
+        public IReadOnlyList<Evidence> SnapshotForRun(SessionId sessionId, RunId runId, bool includeRunNeutral = true)
+        {
+            return [];
+        }
+
         public void CopySession(SessionId sourceSessionId, SessionId destinationSessionId)
         {
         }
@@ -473,14 +478,13 @@ public sealed partial class Milestone19Tests
             return Task.CompletedTask;
         }
 
-        public Task PublishCommittedBatchAsync(
+        public async Task PublishCommittedBatchAsync(
             IReadOnlyList<IDomainEvent> domainEvents,
-            Func<bool> tryCommit,
+            Func<CancellationToken, Task<bool>> tryCommitAsync,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            _ = tryCommit();
-            return Task.CompletedTask;
+            _ = await tryCommitAsync(cancellationToken);
         }
 
         public IDomainEventSubscription Subscribe(

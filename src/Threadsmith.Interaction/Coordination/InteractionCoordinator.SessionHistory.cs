@@ -7,6 +7,18 @@ using Threadsmith.Interaction.Presentation;
 /// <summary>Restores archived visible messages through the ordinary semantic presentation path.</summary>
 public sealed partial class InteractionCoordinator
 {
+    private Task<ConversationStateSnapshot> GetResumedConversationHistoryAsync(
+        SessionId sessionId,
+        CancellationToken cancellationToken)
+    {
+        return _presenter.GetConversationHistoryAsync(
+            sessionId,
+            new ConversationHistoryWindow(
+                _displayOptions.Limits.MaximumTranscriptLines,
+                Math.Max(1, _displayOptions.Limits.MaximumTranscriptBytes / 4)),
+            cancellationToken);
+    }
+
     private async Task PresentResumedConversationAsync(
         ConversationStateSnapshot history,
         SessionTransitionResult transition,

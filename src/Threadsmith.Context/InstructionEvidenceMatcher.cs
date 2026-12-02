@@ -33,19 +33,18 @@ internal sealed class InstructionEvidenceMatcher
         }
     }
 
+    /// <summary>Checks whether metadata identifies an instruction file that needs content comparison.</summary>
+    public bool MayBeIncluded(Evidence evidence) => GetExpectedLines(evidence) is not null;
+
     /// <summary>Checks exact host-attributed read content without consulting disk or provider history.</summary>
     public bool IsAlreadyIncluded(Evidence evidence)
     {
-        if (evidence.Kind != EvidenceKind.ToolResult
-            || evidence.Provenance.Source != "tool:read_file"
-            || evidence.Provenance.ToolInvocationId is null
-            || evidence.Provenance.SourcePath is not { } sourcePath
-            || GetCanonicalPath(sourcePath) is not { } canonicalPath
-            || !_linesByPath.TryGetValue(canonicalPath, out var expectedLines))
+        if (GetExpectedLines(evidence) is not { } expected)
         {
             return false;
         }
 
+        var (canonicalPath, expectedLines) = expected;
         try
         {
             using var document = JsonDocument.Parse(evidence.Content);
@@ -124,6 +123,21 @@ internal sealed class InstructionEvidenceMatcher
         number = 0;
         var property = value.GetProperty(name);
         return property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out number);
+    }
+
+    private (string Path, string[] Lines)? GetExpectedLines(Evidence evidence)
+    {
+        if (evidence.Kind != EvidenceKind.ToolResult
+            || evidence.Provenance.Source != "tool:read_file"
+            || evidence.Provenance.ToolInvocationId is null
+            || evidence.Provenance.SourcePath is not { } sourcePath
+            || GetCanonicalPath(sourcePath) is not { } canonicalPath
+            || !_linesByPath.TryGetValue(canonicalPath, out var expectedLines))
+        {
+            return null;
+        }
+
+        return (canonicalPath, expectedLines);
     }
 
     private string? GetCanonicalPath(string? path)

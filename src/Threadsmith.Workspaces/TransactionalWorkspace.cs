@@ -306,7 +306,28 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             }
 
             var files = approved.Length == state.MutationSet.Mutations.Count ? state.Files : BuildStagedFiles(approved);
-            return new MutationEffectSnapshot(
+            var movedPaths = approved.Where(mutation => mutation.Type == MutationType.MoveFile)
+                .SelectMany(mutation => new[] { mutation.RelativePath, mutation.DestinationRelativePath ?? mutation.RelativePath })
+                .Select(NormalizeRelativePath).ToHashSet(_pathComparer);
+            var lastCreations = new Dictionary<string, Mutation>(_pathComparer);
+            foreach (var mutation in approved.Where(mutation => mutation.Type == MutationType.CreateFile))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lastCreations[NormalizeRelativePath(mutation.RelativePath)] = mutation;
+            }
+
+            var creations = new List<MutationCreationContent>();
+            foreach (var file in files.Values.Where(file => file.Original is null && file.FinalText is not null))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!movedPaths.Contains(file.RelativePath) && lastCreations.TryGetValue(file.RelativePath, out var mutation))
+                {
+                    var bytes = file.EncodeFinal();
+                    creations.Add(new(mutation.MutationId, file.RelativePath, bytes.LongLength, Hash(bytes), bytes));
+                }
+            }
+
+            var snapshot = new MutationEffectSnapshot(
                 mutationSetId,
                 approved.Select(item => item.MutationId).ToArray(),
                 files.Values.Select(file => new MutationEndpointSnapshot(
@@ -315,7 +336,12 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     file.FinalSha256)
                 {
                     FinalBytes = file.FinalText is null ? null : file.EncodeFinal(),
-                }).ToArray());
+                }).ToArray())
+            {
+                CreationContent = creations,
+            };
+            ValidateCreationContent(snapshot, creations, cancellationToken);
+            return snapshot;
         }
         finally
         {
@@ -355,6 +381,125 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             return applied && !original ? MutationEffectReconciliation.Applied
                 : original ? MutationEffectReconciliation.Original : MutationEffectReconciliation.Indeterminate;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task ValidateRecoveryAuthorityAsync(MutationEffectSnapshot snapshot, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            CheckRecoveryAuthority(snapshot, requireDistinctDestinations: false, cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<MutationEffectReconciliation> RecoverMissingCreationsAsync(
+        MutationEffectSnapshot snapshot,
+        IReadOnlyList<MutationCreationContent> creations,
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(creations);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (sessionId == default || snapshot.Endpoints.Count == 0
+                || snapshot.Endpoints.Count > _resourceLimits.MaximumMutations * 2
+                || creations.Count == 0 || creations.Count > _resourceLimits.MaximumMutations)
+            {
+                throw new InvalidDataException("Recovery lacks bounded approved creation evidence.");
+            }
+
+            CheckRecoveryAuthority(snapshot, requireDistinctDestinations: true, cancellationToken);
+            var content = ValidateCreationContent(snapshot, creations, cancellationToken);
+
+            var missing = new List<MutationCreationContent>();
+            var changedFinal = false;
+            foreach (var endpoint in snapshot.Endpoints)
+            {
+                var current = await ReadCurrentHashAsync(endpoint.RelativePath, cancellationToken);
+                if (HashesEqual(current, endpoint.AfterSha256))
+                {
+                    changedFinal |= !HashesEqual(endpoint.BeforeSha256, endpoint.AfterSha256);
+                }
+                else if (current is null && endpoint.BeforeSha256 is null
+                    && content.TryGetValue(NormalizeRelativePath(endpoint.RelativePath), out var creation))
+                {
+                    missing.Add(creation);
+                }
+                else
+                {
+                    throw new InvalidDataException("Recovery is blocked by unexpected bytes or a remaining operation other than an approved missing creation.");
+                }
+            }
+
+            if (!changedFinal || missing.Count == 0)
+            {
+                throw new InvalidDataException("Recovery requires a partially applied effect with at least one changed endpoint already final and a missing approved creation.");
+            }
+
+            SemanticHostMutationRegistration? attribution = null;
+            var published = new List<string>();
+            try
+            {
+                if (_semanticMutationAttribution is not null)
+                {
+                    var expectations = missing.Select(creation =>
+                    {
+                        using var stream = new MemoryStream(creation.Bytes, writable: false);
+                        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                        return new SemanticHostWriteExpectation(creation.RelativePath, GetSemanticContentIdentity(reader.ReadToEnd()), false, null, false);
+                    }).ToArray();
+                    attribution = await _semanticMutationAttribution.RegisterExpectedWritesAsync(
+                        sessionId, Baseline.WorkspaceId, snapshot.MutationSetId, expectations, cancellationToken);
+                }
+
+                foreach (var creation in missing)
+                {
+                    await _transactionObserver.ObserveAsync(MutationTransactionPoint.BeforeFinalPublication, creation.RelativePath, cancellationToken);
+                    var destination = ResolveConfinedPath(NormalizeRelativePath(creation.RelativePath), mustExist: false);
+                    await AtomicFileWriter.WriteAsync(
+                        destination,
+                        creation.Bytes,
+                        overwrite: false,
+                        () =>
+                        {
+                            ValidateLiveRecoveryAuthority(cancellationToken);
+                            ValidateRecoveryDestination(creation.RelativePath, cancellationToken);
+                        },
+                        cancellationToken);
+                    published.Add(creation.RelativePath);
+                    await _transactionObserver.ObserveAsync(MutationTransactionPoint.AfterFinalPublication, creation.RelativePath, cancellationToken);
+                }
+
+                foreach (var endpoint in snapshot.Endpoints)
+                {
+                    if (!HashesEqual(await ReadCurrentHashAsync(endpoint.RelativePath, cancellationToken), endpoint.AfterSha256))
+                    {
+                        throw new IOException("Recovery final verification failed; current files were preserved and the original intent remains unresolved.");
+                    }
+                }
+
+                return MutationEffectReconciliation.Applied;
+            }
+            finally
+            {
+                await CompleteSemanticWriteAttributionAsync(attribution, published, snapshot.MutationSetId);
+            }
         }
         finally
         {
@@ -2083,10 +2228,28 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         string relativePath,
         CancellationToken cancellationToken)
     {
-        var fullPath = ResolveConfinedPath(relativePath, mustExist: false);
-        return FileExistsAsSpecified(fullPath)
-            ? await HashFileAsync(fullPath, cancellationToken)
-            : null;
+        var fullPath = ResolveConfinedPath(NormalizeRelativePath(relativePath), mustExist: false);
+        ScopedFilePaths.RejectLinks(fullPath, Isolation.RepositoryPath);
+        FileAttributes attributes;
+        try
+        {
+            attributes = File.GetAttributes(fullPath);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        if ((attributes & FileAttributes.Directory) != 0)
+        {
+            throw new IOException("A recovery endpoint is a directory, not an absent file.");
+        }
+
+        return FileExistsAsSpecified(fullPath) ? await HashFileAsync(fullPath, cancellationToken) : null;
     }
 
     private async Task VerifyCurrentIdentityAsync(string relativePath, string? expectedHash, CancellationToken cancellationToken)
@@ -2107,6 +2270,88 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     private static bool IsExpectedHash(string? actual, string? baseline, string? final)
     {
         return HashesEqual(actual, baseline) || HashesEqual(actual, final);
+    }
+
+    private void ValidateLiveRecoveryAuthority(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var policy = _mutationApprovalPolicy.SecurityPolicy;
+        if (Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation
+            || policy is { MaximumTrust: < RepositoryTrustLevel.TrustedMutation }
+            || policy?.AllowsTool("edit_source") == false)
+        {
+            throw new UnauthorizedAccessException("Interrupted effect recovery requires current source-edit mutation authority.");
+        }
+
+        _mutationApprovalPolicy.ValidatePolicyGeneration(_baselineSecurityPolicy);
+        _mutationApprovalPolicy.ValidatePolicyGeneration(policy);
+    }
+
+    private void ValidateRecoveryDestination(string relativePath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateEditPaths([relativePath]);
+        var path = NormalizeRelativePath(relativePath);
+        ScopedFilePaths.RejectLinks(ResolveConfinedPath(path, mustExist: false), Isolation.RepositoryPath);
+    }
+
+    private void CheckRecoveryAuthority(MutationEffectSnapshot snapshot, bool requireDistinctDestinations, CancellationToken cancellationToken)
+    {
+        if (snapshot.Endpoints.Count == 0 || snapshot.Endpoints.Count > _resourceLimits.MaximumMutations * 2)
+        {
+            throw new InvalidDataException("The effect contains no bounded endpoint identities.");
+        }
+
+        ValidateLiveRecoveryAuthority(cancellationToken);
+
+        // Inspection distinguishes exact spellings for case-only moves. Forward creation replay
+        // remains conservative and requires distinct destinations under filesystem semantics.
+        var paths = new HashSet<string>(requireDistinctDestinations ? _pathComparer : StringComparer.Ordinal);
+        foreach (var endpoint in snapshot.Endpoints)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!paths.Add(NormalizeRelativePath(endpoint.RelativePath)))
+            {
+                throw new InvalidDataException("Recovery contains ambiguous endpoint paths.");
+            }
+
+            ValidateRecoveryDestination(endpoint.RelativePath, cancellationToken);
+        }
+    }
+
+    private Dictionary<string, MutationCreationContent> ValidateCreationContent(
+        MutationEffectSnapshot snapshot, IReadOnlyList<MutationCreationContent> creations, CancellationToken cancellationToken)
+    {
+        var endpoints = snapshot.Endpoints.Where(endpoint => endpoint.BeforeSha256 is null && endpoint.AfterSha256 is not null)
+            .ToDictionary(endpoint => NormalizeRelativePath(endpoint.RelativePath), _pathComparer);
+        var content = new Dictionary<string, MutationCreationContent>(_pathComparer);
+        var mutationIds = new HashSet<MutationId>();
+        var approvedIds = snapshot.AppliedMutations.ToHashSet();
+        long totalBytes = 0;
+        foreach (var creation in creations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = NormalizeRelativePath(creation.RelativePath);
+            if (!content.TryAdd(path, creation) || !mutationIds.Add(creation.MutationId)
+                || !approvedIds.Contains(creation.MutationId)
+                || !endpoints.TryGetValue(path, out var endpoint)
+                || endpoint.BeforeSha256 is not null || endpoint.AfterSha256 is null
+                || creation.Bytes is null || creation.Length != creation.Bytes.LongLength
+                || !HashesEqual(creation.Sha256, endpoint.AfterSha256)
+                || !HashesEqual(Hash(creation.Bytes), creation.Sha256))
+            {
+                throw new InvalidDataException("Recovery creation content does not match the exact approved subset, length, or hash.");
+            }
+
+            // Supported UTF-8 candidates use at most four bytes per character plus an encoding mark per file.
+            totalBytes = checked(totalBytes + creation.Length);
+            if (totalBytes > checked((_resourceLimits.MaximumMutationCharacters * 4) + (creations.Count * 3L)))
+            {
+                throw new InvalidDataException("Recovery creation content exceeds the edit-size limit.");
+            }
+        }
+
+        return content;
     }
 
     private static string Hash(byte[] bytes)
@@ -2406,10 +2651,54 @@ public sealed class TransactionalWorkspaceCoordinator :
     /// <inheritdoc />
     public async Task<IAsyncDisposable> AcquireEditLeaseAsync(WorkspaceId workspaceId, CancellationToken cancellationToken = default)
     {
-        var identity = RepositoryIdentity.Create(GetWorkspace(workspaceId).Isolation.RepositoryPath);
+        var workspace = GetWorkspace(workspaceId);
+        var identity = RepositoryIdentity.Create(workspace.Isolation.RepositoryPath);
         var gate = _editGates.GetOrAdd(identity, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
-        return new EditLease(gate);
+        lock (_registrationGate)
+        {
+            if (_workspaces.TryGetValue(workspaceId, out var current) && ReferenceEquals(current, workspace))
+            {
+                return new EditLease(gate);
+            }
+        }
+
+        gate.Release();
+        throw new InvalidOperationException("The workspace changed while waiting for edit admission.");
+    }
+
+    /// <summary>Releases an unowned workspace after any complete edit using its repository lease finishes.</summary>
+    /// <remarks>The caller must not hold an edit lease for this repository. Shared session ownership is resolved by the lifecycle owner.</remarks>
+    public async Task ReleaseWorkspaceAsync(WorkspaceId workspaceId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_workspaces.TryGetValue(workspaceId, out var workspace))
+        {
+            return;
+        }
+
+        var identity = RepositoryIdentity.Create(workspace.Isolation.RepositoryPath);
+        var gate = _editGates.GetOrAdd(identity, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            lock (_registrationGate)
+            {
+                if (!_workspaces.TryGetValue(workspaceId, out var current) || !ReferenceEquals(current, workspace))
+                {
+                    return;
+                }
+
+                _workspaces.TryRemove(workspaceId, out _);
+                RemoveMutationOwnersLocked(workspaceId);
+            }
+
+            await workspace.DisposeAsync();
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <inheritdoc />
@@ -2488,9 +2777,18 @@ public sealed class TransactionalWorkspaceCoordinator :
             }
         }
 
-        _mutationWorkspaces[command.MutationSet.MutationSetId] = new MutationOwner(
-            command.MutationSet.WorkspaceId,
-            command.MutationSet.SessionId);
+        lock (_registrationGate)
+        {
+            if (!_workspaces.TryGetValue(command.MutationSet.WorkspaceId, out var current) || !ReferenceEquals(current, workspace))
+            {
+                throw new InvalidOperationException("The workspace changed while its mutation was being staged.");
+            }
+
+            _mutationWorkspaces[command.MutationSet.MutationSetId] = new MutationOwner(
+                command.MutationSet.WorkspaceId,
+                command.MutationSet.SessionId);
+        }
+
         if (!staged.Conflicts.HasConflicts)
         {
             await TransactionalWorkspace.PublishReviewEventsAsync(
@@ -2617,17 +2915,22 @@ public sealed class TransactionalWorkspaceCoordinator :
         {
             _workspaces.TryGetValue(baseline.WorkspaceId, out previous);
             _workspaces[baseline.WorkspaceId] = workspace;
-            foreach (var mutationSetId in _mutationWorkspaces
-                .Where(item => item.Value.WorkspaceId == baseline.WorkspaceId)
-                .Select(item => item.Key))
-            {
-                _mutationWorkspaces.TryRemove(mutationSetId, out _);
-            }
+            RemoveMutationOwnersLocked(baseline.WorkspaceId);
         }
 
         if (previous is not null)
         {
             await previous.DisposeAsync();
+        }
+    }
+
+    private void RemoveMutationOwnersLocked(WorkspaceId workspaceId)
+    {
+        foreach (var mutationSetId in _mutationWorkspaces
+            .Where(item => item.Value.WorkspaceId == workspaceId)
+            .Select(item => item.Key))
+        {
+            _mutationWorkspaces.TryRemove(mutationSetId, out _);
         }
     }
 

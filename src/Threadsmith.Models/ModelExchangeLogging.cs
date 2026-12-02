@@ -218,6 +218,7 @@ public sealed class JsonlModelExchangeLog
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        var details = ModelTransportFailure.Inspect(exception);
         return AppendAsync(
             new ModelExchangeLogEntry
             {
@@ -226,23 +227,25 @@ public sealed class JsonlModelExchangeLog
                 RunId = runId,
                 ToolContinuationRound = toolContinuationRound,
                 ErrorType = exception.GetType().Name,
-                ErrorMessage = exception.Message,
-                Payload = CreateFailurePayload(exception),
+                ErrorMessage = exception is HttpRequestException or IOException
+                    ? $"Model transport failed ({details.Category})."
+                    : exception.Message,
+                Payload = CreateFailurePayload(exception, details),
             },
             cancellationToken);
     }
 
-    private static JsonElement? CreateFailurePayload(Exception exception)
+    private static JsonElement CreateFailurePayload(Exception exception, ModelTransportFailureDetails details)
     {
-        return exception is MalformedInvocationException malformed
-            ? JsonSerializer.SerializeToElement(
-                new ModelExchangeFailurePayload
-                {
-                    MalformedInvocation = ModelExchangeMalformedInvocationSummary.FromDiagnostic(
-                        malformed.Diagnostic),
-                },
-                SerializerOptions)
-            : null;
+        return JsonSerializer.SerializeToElement(
+            new ModelExchangeFailurePayload
+            {
+                MalformedInvocation = exception is MalformedInvocationException malformed
+                    ? ModelExchangeMalformedInvocationSummary.FromDiagnostic(malformed.Diagnostic)
+                    : null,
+                ExceptionDetails = details,
+            },
+            SerializerOptions);
     }
 
     private async Task AppendAsync(ModelExchangeLogEntry entry, CancellationToken cancellationToken)
@@ -487,6 +490,9 @@ public sealed record ModelExchangeLogEntry
 /// <summary>Compact failure summary for model exchange diagnostics.</summary>
 public sealed record ModelExchangeFailurePayload
 {
+    /// <summary>Gets bounded cause types and transport codes without inner messages or stack traces.</summary>
+    public ModelTransportFailureDetails? ExceptionDetails { get; init; }
+
     /// <summary>Gets safe malformed-invocation metadata, when the provider failure has it.</summary>
     public ModelExchangeMalformedInvocationSummary? MalformedInvocation { get; init; }
 }

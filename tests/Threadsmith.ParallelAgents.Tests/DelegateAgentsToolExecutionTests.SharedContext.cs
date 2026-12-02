@@ -105,7 +105,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         var assembler = new AgentContextAssembler(new EvidenceStore(events, sanitizer));
         foreach (var assignment in plan.Assignments)
         {
-            var context = assembler.Assemble(plan, assignment);
+            var context = await assembler.AssembleAsync(plan, assignment, ct);
             var messages = new ChildAgentPrompt(TestPromptLoader.Instance, assignment.Role)
                 .CreateMessages(context, new RepositoryInstructionBundle
                 {

@@ -52,6 +52,8 @@ public sealed class SessionUsageProjection
     private readonly Dictionary<(SessionId Session, RunId Run), AgentRequestStatus> _requests = [];
     private readonly Dictionary<SessionId, AgentRequestStatus> _rootRequests = [];
     private readonly Dictionary<(SessionId Session, RunId? Child), ModelRequestUsageSnapshot> _latestUsage = [];
+    private readonly Dictionary<SessionId, UsageAggregate> _sessionTotals = [];
+    private readonly Dictionary<(SessionId Session, RunId? Owner), UsageAggregate> _ownerTotals = [];
 
     /// <summary>Initializes a new instance of the <see cref="SessionUsageProjection"/> class with bounded transient request detail.</summary>
     public SessionUsageProjection(int maximumContextSnapshots = 256)
@@ -117,7 +119,12 @@ public sealed class SessionUsageProjection
                 _children.Add(sessionId, children);
             }
 
-            children.Add(runId);
+            if (children.Add(runId)
+                && _ownerTotals.ContainsKey((sessionId, runId))
+                && _usage.TryGetValue(sessionId, out var requests))
+            {
+                _ownerTotals[(sessionId, null)] = Rebuild(requests, id => !IsChild(sessionId, id.RunId));
+            }
         }
     }
 
@@ -169,40 +176,9 @@ public sealed class SessionUsageProjection
     {
         lock (_gate)
         {
-            var result = new SessionUsageSnapshot(0, 0, false, HasObservation: false);
-            if (!_usage.TryGetValue(sessionId, out var requests))
-            {
-                return result;
-            }
-
-            decimal? reportedCost = 0;
-            long? reasoningTokens = 0;
-            foreach (var pair in requests.Where(pair => childRunId is { } child
-                ? pair.Key.RunId == child : !IsChild(sessionId, pair.Key.RunId)))
-            {
-                var usage = pair.Value;
-                reportedCost = reportedCost is { } totalCost && usage?.ReportedCost is { } charge && totalCost <= decimal.MaxValue - charge ? totalCost + charge : null;
-                reasoningTokens = reasoningTokens is { } accumulated && usage?.ReasoningTokens is { } reasoning
-                    ? SaturatingAdd(accumulated, reasoning) : null;
-                result = result with
-                {
-                    HasObservation = true,
-                    HasUnknownUsage = result.HasUnknownUsage || usage is null,
-                    IsEstimate = result.IsEstimate || usage?.IsEstimate == true,
-                    InputTokens = SaturatingAdd(result.InputTokens, usage?.InputTokens ?? 0),
-                    OutputTokens = SaturatingAdd(result.OutputTokens, usage?.OutputTokens ?? 0),
-                    CachedInputTokens = SaturatingAdd(result.CachedInputTokens, usage?.Cache?.Availability == CacheUsageAvailability.Reported ? usage.Cache.CacheReadTokens ?? 0 : 0),
-                    CacheWriteTokens = SaturatingAdd(result.CacheWriteTokens, usage?.Cache?.Availability == CacheUsageAvailability.Reported ? usage.Cache.CacheWriteTokens ?? 0 : 0),
-                    HasCacheObservation = result.HasCacheObservation || usage?.Cache?.Availability == CacheUsageAvailability.Reported,
-                };
-            }
-
-            return result with
-            {
-                ReportedCost = result.HasObservation ? reportedCost : null,
-                ReasoningTokens = result.HasObservation ? reasoningTokens : null,
-                LatestRequest = _latestUsage.GetValueOrDefault((sessionId, childRunId)),
-            };
+            var result = _ownerTotals.GetValueOrDefault((sessionId, childRunId))?.Snapshot()
+                ?? new SessionUsageSnapshot(0, 0, false, HasObservation: false);
+            return result with { LatestRequest = _latestUsage.GetValueOrDefault((sessionId, childRunId)) };
         }
     }
 
@@ -269,8 +245,7 @@ public sealed class SessionUsageProjection
                 _usage.Add(sessionId, requests);
             }
 
-            requests[requestId] = usage;
-            _latestUsage[(sessionId, IsChild(sessionId, requestId.RunId) ? requestId.RunId : null)] = new(requestId, usage);
+            RecordUsage(sessionId, requests, requestId, usage);
         }
     }
 
@@ -299,8 +274,7 @@ public sealed class SessionUsageProjection
                 _usage.Add(sessionId, requests);
             }
 
-            requests[requestId] = null;
-            _latestUsage[(sessionId, IsChild(sessionId, requestId.RunId) ? requestId.RunId : null)] = new(requestId, null);
+            RecordUsage(sessionId, requests, requestId, null);
         }
     }
 
@@ -317,6 +291,12 @@ public sealed class SessionUsageProjection
         {
             _restored[sessionId] = usage;
             _usage.Remove(sessionId);
+            _sessionTotals.Remove(sessionId);
+            foreach (var key in _ownerTotals.Keys.Where(key => key.Session == sessionId).ToArray())
+            {
+                _ownerTotals.Remove(key);
+            }
+
             _children.Remove(sessionId);
             _rootRequests.Remove(sessionId);
             foreach (var key in _latestUsage.Keys.Where(key => key.Session == sessionId).ToArray())
@@ -361,67 +341,136 @@ public sealed class SessionUsageProjection
 
         lock (_gate)
         {
-            _restored.TryGetValue(sessionId, out var restored);
-            if (!_usage.TryGetValue(sessionId, out var requests)
-                && restored is null)
-            {
-                return new SessionUsageSnapshot(0, 0, false, HasObservation: false);
-            }
-
-            requests ??= [];
-            var inputTokens = restored?.InputTokens ?? 0;
-            var outputTokens = restored?.OutputTokens ?? 0;
-            var isEstimate = restored?.IsEstimate ?? false;
-            var hasUnknownUsage = restored?.HasUnknownUsage ?? false;
-            long cachedInputTokens = 0;
-            long cacheWriteTokens = 0;
-            var hasCacheObservation = false;
-            decimal? reportedCost = restored is null ? 0 : null;
-            long? reasoningTokens = restored is null ? 0 : null;
-            foreach (var usage in requests.Values)
-            {
-                reportedCost = reportedCost is { } totalCost && usage?.ReportedCost is { } charge && totalCost <= decimal.MaxValue - charge ? totalCost + charge : null;
-                reasoningTokens = reasoningTokens is { } accumulated && usage?.ReasoningTokens is { } reasoning
-                    ? SaturatingAdd(accumulated, reasoning) : null;
-                if (usage is null)
-                {
-                    hasUnknownUsage = true;
-                    continue;
-                }
-
-                inputTokens = inputTokens > long.MaxValue - usage.InputTokens
-                    ? long.MaxValue
-                    : inputTokens + usage.InputTokens;
-                outputTokens = outputTokens > long.MaxValue - usage.OutputTokens
-                    ? long.MaxValue
-                    : outputTokens + usage.OutputTokens;
-                isEstimate |= usage.IsEstimate;
-                if (usage.Cache?.Availability == CacheUsageAvailability.Reported)
-                {
-                    hasCacheObservation = true;
-                    cachedInputTokens = SaturatingAdd(
-                        cachedInputTokens,
-                        usage.Cache.CacheReadTokens ?? 0);
-                    cacheWriteTokens = SaturatingAdd(
-                        cacheWriteTokens,
-                        usage.Cache.CacheWriteTokens ?? 0);
-                }
-            }
-
-            return new SessionUsageSnapshot(
-                inputTokens,
-                outputTokens,
-                isEstimate,
-                hasUnknownUsage,
-                HasObservation: requests.Count > 0 || restored?.HasObservation == true,
-                cachedInputTokens,
-                cacheWriteTokens,
-                hasCacheObservation)
-            {
-                ReportedCost = requests.Count > 0 ? reportedCost : null,
-                ReasoningTokens = requests.Count > 0 ? reasoningTokens : null,
-            };
+            return _sessionTotals.GetValueOrDefault(sessionId)?.Snapshot()
+                ?? (_restored.TryGetValue(sessionId, out var restored)
+                    ? new SessionUsageSnapshot(restored.InputTokens, restored.OutputTokens, restored.IsEstimate, restored.HasUnknownUsage, restored.HasObservation)
+                    : new SessionUsageSnapshot(0, 0, false, HasObservation: false));
         }
+    }
+
+    private void RecordUsage(SessionId sessionId, Dictionary<ModelRequestUsageId, ModelUsage?> requests, ModelRequestUsageId requestId, ModelUsage? usage)
+    {
+        var replacing = requests.TryGetValue(requestId, out var previous);
+        requests[requestId] = usage;
+        var owner = IsChild(sessionId, requestId.RunId) ? requestId.RunId : (RunId?)null;
+        _latestUsage[(sessionId, owner)] = new(requestId, usage);
+        if (replacing && Equals(previous, usage))
+        {
+            return;
+        }
+
+        if (replacing)
+        {
+            _restored.TryGetValue(sessionId, out var restored);
+            _sessionTotals[sessionId] = Rebuild(requests, _ => true, restored);
+            _ownerTotals[(sessionId, requestId.RunId)] = Rebuild(requests, id => id.RunId == requestId.RunId);
+            if (owner is null)
+            {
+                _ownerTotals[(sessionId, null)] = Rebuild(requests, id => !IsChild(sessionId, id.RunId));
+            }
+
+            return;
+        }
+
+        if (!_sessionTotals.TryGetValue(sessionId, out var session))
+        {
+            _restored.TryGetValue(sessionId, out var restored);
+            session = new UsageAggregate(restored);
+            _sessionTotals.Add(sessionId, session);
+        }
+
+        session.Add(usage);
+        var exactKey = (sessionId, (RunId?)requestId.RunId);
+        if (!_ownerTotals.TryGetValue(exactKey, out var exact))
+        {
+            exact = new UsageAggregate();
+            _ownerTotals.Add(exactKey, exact);
+        }
+
+        exact.Add(usage);
+        if (owner is null)
+        {
+            var rootKey = (sessionId, (RunId?)null);
+            if (!_ownerTotals.TryGetValue(rootKey, out var root))
+            {
+                root = new UsageAggregate();
+                _ownerTotals.Add(rootKey, root);
+            }
+
+            root.Add(usage);
+        }
+    }
+
+    private static UsageAggregate Rebuild(Dictionary<ModelRequestUsageId, ModelUsage?> requests, Func<ModelRequestUsageId, bool> matches, SessionDurableUsage? restored = null)
+    {
+        var total = new UsageAggregate(restored);
+        foreach (var pair in requests)
+        {
+            if (matches(pair.Key))
+            {
+                total.Add(pair.Value);
+            }
+        }
+
+        return total;
+    }
+
+    private sealed class UsageAggregate
+    {
+        private readonly bool _restored;
+        private long _input;
+        private long _output;
+        private long _cacheRead;
+        private long _cacheWrite;
+        private bool _estimate;
+        private bool _unknown;
+        private bool _observed;
+        private bool _cacheObserved;
+        private int _requestCount;
+        private long? _reasoning;
+        private decimal? _cost;
+
+        public UsageAggregate(SessionDurableUsage? restored = null)
+        {
+            _restored = restored is not null;
+            _input = restored?.InputTokens ?? 0;
+            _output = restored?.OutputTokens ?? 0;
+            _estimate = restored?.IsEstimate ?? false;
+            _unknown = restored?.HasUnknownUsage ?? false;
+            _observed = restored?.HasObservation ?? false;
+            _reasoning = _restored ? null : 0;
+            _cost = _restored ? null : 0;
+        }
+
+        public void Add(ModelUsage? usage)
+        {
+            _requestCount++;
+            _observed = true;
+            _cost = _cost is { } total && usage?.ReportedCost is { } charge && total <= decimal.MaxValue - charge ? total + charge : null;
+            _reasoning = _reasoning is { } accumulated && usage?.ReasoningTokens is { } reasoning
+                ? SaturatingAdd(accumulated, reasoning) : null;
+            if (usage is null)
+            {
+                _unknown = true;
+                return;
+            }
+
+            _input = SaturatingAdd(_input, usage.InputTokens);
+            _output = SaturatingAdd(_output, usage.OutputTokens);
+            _estimate |= usage.IsEstimate;
+            if (usage.Cache?.Availability == CacheUsageAvailability.Reported)
+            {
+                _cacheObserved = true;
+                _cacheRead = SaturatingAdd(_cacheRead, usage.Cache.CacheReadTokens ?? 0);
+                _cacheWrite = SaturatingAdd(_cacheWrite, usage.Cache.CacheWriteTokens ?? 0);
+            }
+        }
+
+        public SessionUsageSnapshot Snapshot() => new(_input, _output, _estimate, _unknown, _observed, _cacheRead, _cacheWrite, _cacheObserved)
+        {
+            ReportedCost = _requestCount > 0 && !_restored ? _cost : null,
+            ReasoningTokens = _requestCount > 0 && !_restored ? _reasoning : null,
+        };
     }
 
     private bool IsChild(SessionId sessionId, RunId runId)

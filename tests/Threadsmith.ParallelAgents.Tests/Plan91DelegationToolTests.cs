@@ -774,7 +774,7 @@ public sealed partial class Plan91DelegationToolTests
 
         public Task PublishCommittedBatchAsync(
             IReadOnlyList<IDomainEvent> domainEvents,
-            Func<bool> tryCommit,
+            Func<CancellationToken, Task<bool>> tryCommitAsync,
             CancellationToken cancellationToken = default)
         {
             Entered.TrySetResult();
@@ -816,14 +816,14 @@ public sealed partial class Plan91DelegationToolTests
 
         public async Task PublishCommittedBatchAsync(
             IReadOnlyList<IDomainEvent> domainEvents,
-            Func<bool> tryCommit,
+            Func<CancellationToken, Task<bool>> tryCommitAsync,
             CancellationToken cancellationToken = default)
         {
             _entered.TrySetResult();
 #pragma warning disable VSTHRD003 // The fake intentionally completes after caller cancellation.
             await _release.Task;
 #pragma warning restore VSTHRD003
-            if (tryCommit())
+            if (await tryCommitAsync(cancellationToken))
             {
                 Published.AddRange(domainEvents);
             }

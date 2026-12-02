@@ -1,5 +1,7 @@
 namespace Threadsmith.Execution;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Context;
 using Threadsmith.Core;
 using Threadsmith.Models;
@@ -16,11 +18,13 @@ public sealed class SessionLifecycleApplication :
     private readonly ActiveModelSelectionService? _activeModels;
     private readonly IContextAssembler _contextAssembler;
     private readonly IEvidenceStore _evidenceStore;
+    private readonly ILogger<SessionLifecycleApplication> _logger;
     private readonly IDomainEventStream _events;
     private readonly ISessionLifecycleStore _lifecycleStore;
     private readonly JsonlModelExchangeLog? _modelExchangeLog;
     private readonly Func<CancellationToken, Task<IReadOnlyList<string>>>? _prepareNewSession;
     private readonly Action<SessionCatalogEntry>? _sessionActivated;
+    private readonly Func<SessionId, CancellationToken, Task>? _releaseSessionWorkspaces;
     private readonly InMemoryProjectionStore _projections;
     private readonly ISessionRestorer _restorer;
     private readonly IExecutionCheckpointStore? _executionCheckpoints;
@@ -29,6 +33,7 @@ public sealed class SessionLifecycleApplication :
     private readonly SessionUsageProjection _usage;
     private readonly TimeProvider _timeProvider;
     private SessionCatalogEntry? _active;
+    private SessionId? _preparedWorkspaceSession;
     private string _repositoryDisplayName;
     private string _repositoryIdentity;
 
@@ -48,7 +53,9 @@ public sealed class SessionLifecycleApplication :
         JsonlModelExchangeLog? modelExchangeLog = null,
         Func<CancellationToken, Task<IReadOnlyList<string>>>? prepareNewSession = null,
         IExecutionCheckpointStore? executionCheckpoints = null,
-        Action<SessionCatalogEntry>? sessionActivated = null)
+        Action<SessionCatalogEntry>? sessionActivated = null,
+        ILogger<SessionLifecycleApplication>? logger = null,
+        Func<SessionId, CancellationToken, Task>? releaseSessionWorkspaces = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
         ArgumentNullException.ThrowIfNull(lifecycleStore);
@@ -65,17 +72,22 @@ public sealed class SessionLifecycleApplication :
         _modelExchangeLog = modelExchangeLog;
         _prepareNewSession = prepareNewSession;
         _sessionActivated = sessionActivated;
+        _releaseSessionWorkspaces = releaseSessionWorkspaces;
         _restorer = restorer;
         _executionCheckpoints = executionCheckpoints;
         _sessions = sessions;
         _projections = projections;
         _events = events;
         _evidenceStore = evidenceStore;
+        _logger = logger ?? NullLogger<SessionLifecycleApplication>.Instance;
         _contextAssembler = contextAssembler;
         _usage = usage;
         _activeModels = activeModels;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
+
+    /// <summary>Gets the last activated durable session, or null before a successful transition.</summary>
+    public SessionCatalogEntry? ActiveSession => Volatile.Read(ref _active);
 
     /// <inheritdoc />
     public Task<SessionTransitionResult> HandleAsync(
@@ -125,7 +137,7 @@ public sealed class SessionLifecycleApplication :
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(_active
+        return Task.FromResult(ActiveSession
             ?? throw new InvalidOperationException("No active session has been initialized."));
     }
 
@@ -254,10 +266,12 @@ public sealed class SessionLifecycleApplication :
 
                 _repositoryIdentity = nextIdentity;
                 _repositoryDisplayName = nextDisplayName;
-                _ = await CreateNewAsync(source, commitRepositoryBinding, cancellationToken);
+                var result = await CreateNewAsync(source, commitRepositoryBinding, cancellationToken);
+                _sessionActivated?.Invoke(result.ActiveSession);
             }
             catch (Exception bindingFailure)
             {
+                await ReleasePreparedWorkspacesAsync(source?.SessionId);
                 _active = source;
                 _repositoryIdentity = previousIdentity;
                 _repositoryDisplayName = previousDisplayName;
@@ -279,6 +293,8 @@ public sealed class SessionLifecycleApplication :
 
                 throw;
             }
+
+            await ReleaseSourceEvidenceAsync(source, CancellationToken.None);
         }
         finally
         {
@@ -315,6 +331,7 @@ public sealed class SessionLifecycleApplication :
                     _usage.GetDurableSnapshot(current.SessionId));
             }
 
+            SessionTransitionResult result;
             try
             {
                 if (kind == SessionTransitionKind.New && source is not null && _modelExchangeLog is not null)
@@ -330,7 +347,7 @@ public sealed class SessionLifecycleApplication :
                         cancellationToken);
                 }
 
-                var result = kind switch
+                result = kind switch
                 {
                     SessionTransitionKind.New => await CreateNewAsync(source, cancellationToken),
                     SessionTransitionKind.Resume => await ResumeAsync(
@@ -343,10 +360,10 @@ public sealed class SessionLifecycleApplication :
                     _ => throw new ArgumentOutOfRangeException(nameof(kind)),
                 };
                 _sessionActivated?.Invoke(result.ActiveSession);
-                return result;
             }
             catch
             {
+                await ReleasePreparedWorkspacesAsync(source?.SessionId);
                 if (source is not null)
                 {
                     if (sourceSelection is not null && _activeModels is not null)
@@ -364,11 +381,62 @@ public sealed class SessionLifecycleApplication :
 
                 throw;
             }
+
+            // Cleanup is outside the rollback region. A committed activation must not be undone.
+            await ReleaseSourceEvidenceAsync(source, CancellationToken.None);
+            return result;
         }
         finally
         {
             _transitionGate.Release();
         }
+    }
+
+    private async Task ReleasePreparedWorkspacesAsync(SessionId? sourceSessionId)
+    {
+        if (_preparedWorkspaceSession is { } prepared)
+        {
+            _preparedWorkspaceSession = null;
+            if (prepared != sourceSessionId)
+            {
+                await ReleaseWorkspaceBindingsAsync(prepared, CancellationToken.None);
+            }
+        }
+    }
+
+    private async Task ReleaseWorkspaceBindingsAsync(SessionId sessionId, CancellationToken cancellationToken)
+    {
+        if (_releaseSessionWorkspaces is not null)
+        {
+            try
+            {
+                await _releaseSessionWorkspaces(sessionId, cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Workspace cleanup failed for inactive session {SessionId}", sessionId.Value);
+            }
+        }
+    }
+
+    private async Task ReleaseSourceEvidenceAsync(SessionCatalogEntry? source, CancellationToken cancellationToken)
+    {
+        _preparedWorkspaceSession = null;
+        if (source is null || source.SessionId == _active?.SessionId)
+        {
+            return;
+        }
+
+        try
+        {
+            await _evidenceStore.ReleaseSessionAsync(source.SessionId, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Evidence residency cleanup failed for inactive session {SessionId}", source.SessionId.Value);
+        }
+
+        await ReleaseWorkspaceBindingsAsync(source.SessionId, cancellationToken);
     }
 
     private Task<SessionTransitionResult> CreateNewAsync(SessionCatalogEntry? source, CancellationToken cancellationToken)
@@ -387,6 +455,7 @@ public sealed class SessionLifecycleApplication :
 
         var now = _timeProvider.GetUtcNow();
         var sessionId = await _sessions.CreateRegisteredSessionAsync("Interactive", cancellationToken);
+        _preparedWorkspaceSession = sessionId;
         var entry = new SessionCatalogEntry
         {
             SessionId = sessionId,
@@ -402,7 +471,13 @@ public sealed class SessionLifecycleApplication :
             entry,
             new SessionDurableUsage(0, 0, false, false, false),
             cancellationToken);
-        await SeedRepositoryProjectionAsync(source is null ? null : _projections.GetSession(source.SessionId), entry.SessionId, false, cancellationToken);
+
+        // Only /new within the same repository inherits workspace/solution state.
+        // A repository switch receives its authoritative state from RepositoryOpened.
+        var sourceProjection = source?.RepositoryIdentity == entry.RepositoryIdentity
+            ? _projections.GetSession(source.SessionId)
+            : null;
+        await SeedRepositoryProjectionAsync(sourceProjection, entry.SessionId, false, cancellationToken);
         _contextAssembler.InvalidateInspections();
         _projections.InvalidateContextInspections();
         if (commitRepositoryBinding is not null)
@@ -552,7 +627,7 @@ public sealed class SessionLifecycleApplication :
             destination,
             cloneUsage,
             cancellationToken);
-        _evidenceStore.CopySession(source.SessionId, destinationId);
+        await _evidenceStore.CopySessionAsync(source.SessionId, destinationId, cancellationToken);
         _sessions.RegisterRestoredSession(destinationId);
         _usage.Restore(destinationId, cloneUsage);
         await SeedRepositoryProjectionAsync(_projections.GetSession(source.SessionId), destinationId, true, cancellationToken);
@@ -603,6 +678,7 @@ public sealed class SessionLifecycleApplication :
         bool createBaseProjection,
         CancellationToken cancellationToken)
     {
+        _preparedWorkspaceSession = destinationSessionId;
         var now = _timeProvider.GetUtcNow();
         if (createBaseProjection)
         {

@@ -106,6 +106,61 @@ public static class AgentUsageTests
         Assert.Equal(7, projection.GetOwnerSnapshot(session).ReasoningTokens);
     }
 
+    /// <summary>Replacement recovers from saturation and incomplete usage without losing deduplication.</summary>
+    [Fact]
+    public static void ReplacementRecoversCompleteTotals()
+    {
+        var projection = new SessionUsageProjection();
+        var session = SessionId.New();
+        var run = RunId.New();
+        var first = new ModelRequestUsageId(run, "conversation", 0, Guid.NewGuid());
+        var second = first with { Round = 1, InvocationId = Guid.NewGuid() };
+        var complete = new ModelUsage(10, 4) { ReportedCost = 3, ReasoningTokens = 2 };
+        projection.Observe(session, first, complete);
+        projection.Observe(session, second, complete with { InputTokens = long.MaxValue, ReportedCost = decimal.MaxValue });
+        Assert.Equal(long.MaxValue, projection.GetSnapshot(session).InputTokens);
+        Assert.Null(projection.GetSnapshot(session).ReportedCost);
+        projection.ObserveMissing(session, second);
+        Assert.True(projection.GetSnapshot(session).HasUnknownUsage);
+        projection.Observe(session, second, complete);
+        projection.Observe(session, second, complete);
+
+        var sessionTotal = projection.GetSnapshot(session);
+        var ownerTotal = projection.GetOwnerSnapshot(session);
+        Assert.Equal(20, sessionTotal.InputTokens);
+        Assert.Equal(8, ownerTotal.OutputTokens);
+        Assert.Equal(6, sessionTotal.ReportedCost);
+        Assert.Equal(4, ownerTotal.ReasoningTokens);
+        Assert.False(sessionTotal.HasUnknownUsage);
+    }
+
+    /// <summary>Late ownership registration and restore keep owner and session totals distinct.</summary>
+    [Fact]
+    public static void LateChildRegistrationAndRestorePreserveOwnership()
+    {
+        var projection = new SessionUsageProjection();
+        var session = SessionId.New();
+        var root = RunId.New();
+        var child = RunId.New();
+        projection.Observe(session, new(root, "root", 0, Guid.NewGuid()), new ModelUsage(5, 1));
+        projection.Observe(session, new(child, "child", 0, Guid.NewGuid()), new ModelUsage(7, 2));
+        Assert.Equal(12, projection.GetOwnerSnapshot(session).InputTokens);
+        Assert.Equal(7, projection.GetOwnerSnapshot(session, child).InputTokens);
+        projection.RegisterChild(session, child);
+        projection.RegisterChild(session, child);
+        Assert.Equal(5, projection.GetOwnerSnapshot(session).InputTokens);
+        Assert.Equal(12, projection.GetSnapshot(session).InputTokens);
+
+        projection.Restore(session, new SessionDurableUsage(30, 4, false, false, true, 1, 2));
+        Assert.False(projection.GetOwnerSnapshot(session).HasObservation);
+        projection.Observe(session, new(root, "after", 0, Guid.NewGuid()), new ModelUsage(2, 1) { ReasoningTokens = 1 });
+        Assert.Equal(32, projection.GetSnapshot(session).InputTokens);
+        Assert.Null(projection.GetSnapshot(session).ReasoningTokens);
+        Assert.Equal(2, projection.GetOwnerSnapshot(session).InputTokens);
+        Assert.Equal(1, projection.GetOwnerSnapshot(session).ReasoningTokens);
+        Assert.Equal(1, projection.GetDurableSnapshot(session).InheritedInputTokens);
+    }
+
     /// <summary>Verifies context reflects latest request and explicit owner.</summary>
     [Fact]
     public static void ContextReflectsLatestRequestAndExplicitOwner()

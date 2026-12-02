@@ -69,7 +69,7 @@ public static class Program
         if (commandLine.ShowHelp)
         {
             await Console.Out.WriteLineAsync(
-                "Threadsmith.NET\nUsage: threadsmith [--tui[=tuikit|original]] [--repository PATH] [--solution PATH] [--trust LEVEL] [--thinking on|off] [--raw-model-log PATH] [REQUEST]\n"
+                "Threadsmith.NET\nUsage: threadsmith [--tui[=tuikit|original]] [--repository PATH] [--solution PATH] [--trust LEVEL] [--resume SESSION-ID] [--resume-database PATH] [--resume-artifacts PATH] [--thinking on|off] [--raw-model-log PATH] [REQUEST]\n"
                 + "       threadsmith --mcp ACTION [PROFILE] [CAPABILITY] [key=value ...] [--confirm] [--revoke-current] [--allow-local-cleanup]\n"
                 + "       threadsmith [--tui[=tuikit|original]] --codex-login | --codex-status | --codex-logout\n"
                 + "       threadsmith --version");
@@ -114,13 +114,23 @@ public static class Program
         {
             if (commandLine.UseInteractiveTerminal && commandLine.McpAction is null)
             {
+                var (launchShell, launchLabel) = ResumeShellDetection.Capture();
+                var resumeShell = launchShell == ResumeShell.Unknown
+                    ? OperatingSystem.IsWindows() ? ResumeShell.PowerShell : ResumeShell.Posix
+                    : launchShell;
+                var resumeLabel = launchShell == ResumeShell.Unknown
+                    ? $"{(OperatingSystem.IsWindows() ? "PowerShell" : "POSIX shell")} fallback; {(launchLabel.Length == 0 ? "launch shell not identified" : launchLabel)}"
+                    : launchLabel;
+                string? resumeCommand = null;
                 return await InteractiveFrontendRunner.RunStartupAsync(
-                    (surface, progress, token) => ComposeAsync(args, commandLine, processCancellation, progress, surface, token),
+                    (surface, progress, token) => ComposeAsync(args, commandLine, processCancellation, progress, surface, command => resumeCommand = command, token, resumeShell),
                     processCancellation,
-                    progress: startupProgress);
+                    progress: startupProgress,
+                    resumeCommand: () => resumeCommand,
+                    resumeShellLabel: resumeLabel);
             }
 
-            return await ComposeAsync(args, commandLine, processCancellation, startupProgress, null, processCancellation.Token);
+            return await ComposeAsync(args, commandLine, processCancellation, startupProgress, null, null, processCancellation.Token);
         }
         finally
         {
@@ -242,7 +252,9 @@ public static class Program
         CancellationTokenSource processCancellation,
         SemanticStartupProgress progress,
         Threadsmith.Tui.TuiKit.TuiKitSurface? surface,
-        CancellationToken cancellationToken)
+        Action<string?>? captureResumeCommand,
+        CancellationToken cancellationToken,
+        ResumeShell resumeShell = ResumeShell.Unknown)
     {
         // Resolve every configuration path once so all later phases share one normalized repository identity.
         var paths = progress.Run("configuration.paths", "Configuration paths", () => ConfigurationBootstrap.ResolvePaths(commandLine.RequestedRepository), cancellationToken);
@@ -254,7 +266,7 @@ public static class Program
         var policyBinding = new SessionPolicyBinding();
         try
         {
-            configuration = progress.Run("configuration.load", "Load configuration", () => ConfigurationBootstrap.Build(args, paths), cancellationToken);
+            configuration = progress.Run("configuration.load", "Load configuration", () => ConfigurationBootstrap.Build(args, paths, commandLine), cancellationToken);
             trustedConfiguration = progress.Run("configuration.trusted", "Trusted configuration", () => ConfigurationBootstrap.BuildTrusted(paths), cancellationToken);
             policyBinding.Publish(progress.Run("configuration.policy", "Security policy", () => SecurityPolicyConfigurationLoader.Load(paths, Guid.NewGuid(), 1), cancellationToken));
             foreach (var diagnostic in policyBinding.Current.Diagnostics)
@@ -447,6 +459,7 @@ public static class Program
                 Semantic = new SemanticCompositionInputs
                 {
                     SemanticEngines = foundation.SemanticEngines,
+                    SemanticLifecycleObserver = foundation.SemanticLifecycleObserver,
                     SemanticMutations = foundation.SemanticMutations,
                     SemanticRefreshCoordinator = foundation.SemanticRefreshCoordinator,
                     RepositoryFileObserver = foundation.RepositoryFileObserver,
@@ -497,30 +510,51 @@ public static class Program
         }
 
         // Run the chosen terminal mode only after its required host services are ready.
-        return await ShellRunner.RunAsync(
-            new ShellRunContext
+        try
+        {
+            return await ShellRunner.RunAsync(
+                new ShellRunContext
+                {
+                    EarlySurface = surface,
+                    ImageArtifacts = foundation.ArtifactStore,
+                    ToolStatisticsHealth = foundation.ToolStatistics,
+                    SemanticStartupProgress = foundation.SemanticEngines.StartupProgress,
+                    CommandLine = commandLine,
+                    Paths = paths,
+                    Configuration = configuration,
+                    MaximumUserConfigurationBytes = trustedConfiguration.GetValue("repository:configurationBytes", 1024 * 1024),
+                    Dispatcher = dispatcher,
+                    Projections = foundation.Projections,
+                    Events = foundation.Events,
+                    Models = models,
+                    Applications = applications,
+                    ExtensionHost = extensionHost,
+                    ToolStateManager = foundation.ToolStateManager,
+                    CodeExploreOutputOptions = foundation.CodeExploreOutputOptions,
+                    WebFetchAuthorization = foundation.WebFetchAuthorization,
+                    DirectFetchApprovalPrompt = foundation.DirectFetchApprovalPrompt,
+                    CommandPolicies = foundation.ToolPipeline.CommandPolicies,
+                },
+                processCancellation);
+        }
+        finally
+        {
+            if (captureResumeCommand is not null)
             {
-                EarlySurface = surface,
-                ImageArtifacts = foundation.ArtifactStore,
-                ToolStatisticsHealth = foundation.ToolStatistics,
-                SemanticStartupProgress = foundation.SemanticEngines.StartupProgress,
-                CommandLine = commandLine,
-                Paths = paths,
-                Configuration = configuration,
-                MaximumUserConfigurationBytes = trustedConfiguration.GetValue("repository:configurationBytes", 1024 * 1024),
-                Dispatcher = dispatcher,
-                Projections = foundation.Projections,
-                Events = foundation.Events,
-                Models = models,
-                Applications = applications,
-                ExtensionHost = extensionHost,
-                ToolStateManager = foundation.ToolStateManager,
-                CodeExploreOutputOptions = foundation.CodeExploreOutputOptions,
-                WebFetchAuthorization = foundation.WebFetchAuthorization,
-                DirectFetchApprovalPrompt = foundation.DirectFetchApprovalPrompt,
-                CommandPolicies = foundation.ToolPipeline.CommandPolicies,
-            },
-            processCancellation);
+                var active = applications.SessionLifecycle.ActiveSession;
+                var projection = active is null ? null : foundation.Projections.GetSession(active.SessionId);
+                var storage = ConfigurationBootstrap.ResolvePersistencePaths(configuration, paths);
+                captureResumeCommand(SessionResumeCommand.Create(
+                    active,
+                    projection?.RepositoryPath ?? paths.RepositoryRoot,
+                    projection?.SolutionPath,
+                    Environment.ProcessPath,
+                    typeof(Program).Assembly.Location,
+                    resumeShell,
+                    storage.DatabasePath,
+                    storage.ArtifactDirectory));
+            }
+        }
 
         async Task ReportAsync(string message)
         {

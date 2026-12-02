@@ -163,6 +163,12 @@ Test-Contract 'release-license evidence is closed, current, and fail-closed' {
         $changed.windowsSelfContainedDecision.expiresOn = '2000-01-01'
         $changed | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $temp -Encoding utf8NoBOM
         try { & (Join-Path $PSScriptRoot 'Test-ReleaseLicenseEvidence.ps1') -EvidencePath $temp; throw 'Expired evidence was accepted.' } catch { if ($_.Exception.Message -eq 'Expired evidence was accepted.') { throw } }
+        $changed = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'release-license-evidence.json') -Raw | ConvertFrom-Json
+        ($changed.components | Where-Object id -EQ 'TUIKit').packageSha512 = [Convert]::ToBase64String([byte[]]::new(64))
+        $changed | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $temp -Encoding utf8NoBOM
+        try { & (Join-Path $PSScriptRoot 'Test-ReleaseLicenseEvidence.ps1') -EvidencePath $temp; throw 'Changed package digest was accepted.' } catch {
+            if ($_.Exception.Message -ne 'Bundled package TUIKit archive does not match reviewed evidence.') { throw }
+        }
     } finally { Remove-Item $temp -Force -ErrorAction SilentlyContinue }
 }
 Test-Contract 'legal artifacts are deterministic and cover the exact restore closure' {
@@ -185,7 +191,7 @@ Test-Contract 'legal artifacts are deterministic and cover the exact restore clo
             if ((Get-FileHash (Join-Path $temp "a/$name")).Hash -ne (Get-FileHash (Join-Path $temp "b/$name")).Hash) { throw "$name is not deterministic." }
         }
         $notices = Get-Content (Join-Path $temp 'a/THIRD-PARTY-NOTICES.txt') -Raw
-        if (-not $notices.Contains('TUIKit 1.11.2') -or -not $notices.Contains('DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE')) { throw 'TUIKit code/font notices are missing.' }
+        if (-not $notices.Contains('TUIKit 1.13.1-threadsmith.1') -or -not $notices.Contains('DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE')) { throw 'TUIKit code/font notices are missing.' }
         if (-not $notices.Contains('SQLite is in the public domain.', [StringComparison]::Ordinal)) { throw 'Critical SQLite notice treatment is missing.' }
         if ($notices.Contains('PrettyPrompt 6.0.4', [StringComparison]::Ordinal)) { throw 'Retired frontend remains in the release notices.' }
     } finally { Remove-Item $temp -Recurse -Force }

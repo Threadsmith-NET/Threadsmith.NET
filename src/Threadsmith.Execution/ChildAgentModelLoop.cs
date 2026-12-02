@@ -361,30 +361,13 @@ internal sealed class ChildAgentModelLoop
             stopwatch.Stop();
             ChildAgentFailureDetails.Attach(
                 exception,
-                ResolveSafeFailureReason(exception),
+                ChildAgentFailureDetails.FormatReason(exception, _sanitizer, _options.MaximumCorrectionReasonCharacters),
                 ledger.Snapshot with { WallTime = stopwatch.Elapsed },
                 model.ProfileId,
                 model.Provenance,
                 deliveredEvidenceIds.ToArray());
             throw;
         }
-    }
-
-    private string ResolveSafeFailureReason(Exception exception)
-    {
-        return exception switch
-        {
-            TransientModelException or ModelProviderException or ModelProviderTimeoutException =>
-                BoundedText.Truncate(_sanitizer.Sanitize(exception.Message), _options.MaximumCorrectionReasonCharacters, out _),
-            InvalidDataException => exception.Message,
-            ToolArgumentValidationException => exception.Message,
-            UnauthorizedAccessException => exception.Message,
-            MalformedInvocationException malformed => malformed.Diagnostic.SafeMessage,
-            InvalidOperationException when exception.Message.StartsWith(
-                "The child ",
-                StringComparison.Ordinal) => exception.Message,
-            _ => $"{exception.GetType().Name}: child execution failed",
-        };
     }
 
     private (AgentModelSelection Model, ModelStreamRequest Request) FitRequest(
@@ -1092,6 +1075,18 @@ internal sealed record ChildAgentFailureDetails(
     IReadOnlyList<EvidenceId> DeliveredEvidenceIds)
 {
     private const string ExceptionDataKey = "Threadsmith.Execution.ChildAgentFailureDetails";
+
+    /// <summary>Preserves actionable exception messages within the child-result disclosure boundary.</summary>
+    public static string FormatReason(Exception exception, IOutputSanitizer sanitizer, int maximumCharacters = 512)
+    {
+        var message = exception is MalformedInvocationException malformed
+            ? malformed.Diagnostic.SafeMessage
+            : exception.Message;
+        return BoundedText.Truncate(
+            sanitizer.Sanitize($"{exception.GetType().Name}: {message}"),
+            maximumCharacters,
+            out _);
+    }
 
     /// <summary>Attaches child failure details to the original exception.</summary>
     public static void Attach(

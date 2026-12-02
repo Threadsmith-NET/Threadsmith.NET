@@ -17,7 +17,10 @@ internal static class InteractiveFrontendRunner
         Func<TuiKitSurface, SemanticStartupProgress, CancellationToken, Task<int>> initialize,
         CancellationTokenSource processCancellation,
         ITerminalBackend? backend = null,
-        SemanticStartupProgress? progress = null)
+        SemanticStartupProgress? progress = null,
+        Func<string?>? resumeCommand = null,
+        TextWriter? exitOutput = null,
+        string? resumeShellLabel = null)
     {
         try
         {
@@ -63,6 +66,16 @@ internal static class InteractiveFrontendRunner
         {
             await Console.Error.WriteLineAsync(exception.Message);
             return 2;
+        }
+        finally
+        {
+            if (resumeCommand?.Invoke() is { } command)
+            {
+                // Disposal above restores the normal console even when Ctrl+C cancels composition.
+                // Shutdown output deliberately does not use the cancelled process token.
+                var label = resumeShellLabel is null ? string.Empty : $" ({resumeShellLabel})";
+                await (exitOutput ?? Console.Out).WriteLineAsync($"\nTo resume this session{label}:\n{command}");
+            }
         }
     }
 
@@ -141,7 +154,8 @@ internal static class InteractiveFrontendRunner
             agentDisplay: context.Applications.AgentDisplay,
             agentNames: names.Catalog,
             semanticStartupProgress: context.SemanticStartupProgress,
-            commandPolicies: context.CommandPolicies);
+            commandPolicies: context.CommandPolicies,
+            startupSessionId: context.CommandLine.RequestedSession);
     }
 
     private static Task RunCoordinatorAsync(InteractionCoordinator coordinator, ShellRunContext context, CancellationToken cancellationToken)

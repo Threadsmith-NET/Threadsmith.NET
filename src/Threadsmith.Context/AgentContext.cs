@@ -43,9 +43,10 @@ public sealed class AgentContextAssembler
     }
 
     /// <summary>Builds a governed snapshot containing no raw conversation transcript.</summary>
-    public AgentContextSnapshot Assemble(
+    public async Task<AgentContextSnapshot> AssembleAsync(
         DelegationPlan plan,
-        AgentAssignment assignment)
+        AgentAssignment assignment,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(assignment);
@@ -68,27 +69,43 @@ public sealed class AgentContextAssembler
             + TokenEstimator.Estimate(assignment.InitialContext)
             + assignment.Tasks.Sum(TokenEstimator.Estimate);
         var selected = new List<Evidence>();
-        foreach (var evidence in (assignment.Policy.IncludeParentEvidence
-            ? _evidence.Snapshot(plan.Provenance.SessionId) : [])
-            .Where(item => !item.IsStale)
-            .Where(item => item.RunId is null || item.RunId == plan.Provenance.ParentRunId)
-            .Where(item => assignment.Policy.Sensitivity == ConversationSensitivity.Sensitive
-                || item.Sensitivity != EvidenceSensitivity.Sensitive)
-            .OrderByDescending(item => item.Relevance)
-            .ThenBy(item => item.EvidenceId.Value))
+        if (assignment.Policy.IncludeParentEvidence
+            && (!assignment.Budget.EnforceLimits || assignment.Budget.EvidenceItems > 0))
         {
-            var tokens = evidence.EstimatedTokens > 0
-                ? evidence.EstimatedTokens
-                : TokenEstimator.Estimate(evidence.Content);
-            if (assignment.Budget.EnforceLimits
-                && ((long)used + tokens > maximumTokens
-                    || selected.Count >= assignment.Budget.EvidenceItems))
+            await foreach (var candidate in _evidence.QueryCandidatesAsync(
+                plan.Provenance.SessionId,
+                plan.Provenance.ParentRunId,
+                EvidenceArchiveOrder.ChildContext,
+                cancellationToken: cancellationToken))
             {
-                continue;
-            }
+                var metadata = candidate.Metadata;
+                var tokens = metadata.EstimatedTokens;
+                if (metadata.IsStale
+                    || (assignment.Policy.Sensitivity != ConversationSensitivity.Sensitive
+                        && metadata.Sensitivity == EvidenceSensitivity.Sensitive)
+                    || (assignment.Budget.EnforceLimits && (long)used + tokens > maximumTokens))
+                {
+                    continue;
+                }
 
-            selected.Add(evidence);
-            used = (int)Math.Min((long)used + tokens, int.MaxValue);
+                var evidence = await _evidence.FindCandidateAsync(candidate, cancellationToken);
+                if (evidence?.IsStale != false
+                    || evidence.SessionId != plan.Provenance.SessionId
+                    || (evidence.RunId is { } runId && runId != plan.Provenance.ParentRunId)
+                    || (assignment.Policy.Sensitivity != ConversationSensitivity.Sensitive
+                        && evidence.Sensitivity == EvidenceSensitivity.Sensitive)
+                    || EvidenceSelection.Candidate(evidence).ContentHash != candidate.ContentHash)
+                {
+                    continue;
+                }
+
+                selected.Add(evidence);
+                used = (int)Math.Min((long)used + tokens, int.MaxValue);
+                if (assignment.Budget.EnforceLimits && selected.Count >= assignment.Budget.EvidenceItems)
+                {
+                    break;
+                }
+            }
         }
 
         return new AgentContextSnapshot

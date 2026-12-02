@@ -5,7 +5,8 @@
   <ItemGroup>
     <ProjectReference Include="../Threadsmith.Interaction/Threadsmith.Interaction.csproj" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
-    <PackageReference Include="TUIKit" />
+    <PackageReference Include="TUIKit" Condition="'$(TUIKitProjectPath)' == ''" />
+    <ProjectReference Include="$(TUIKitProjectPath)" Condition="'$(TUIKitProjectPath)' != ''" />
     <InternalsVisibleTo Include="Threadsmith.App" />
     <InternalsVisibleTo Include="Threadsmith.Architecture.Tests" />
     <InternalsVisibleTo Include="Threadsmith.CoreRuntime.Tests" />

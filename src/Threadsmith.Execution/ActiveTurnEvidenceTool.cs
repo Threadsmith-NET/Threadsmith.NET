@@ -110,7 +110,7 @@ public sealed class ActiveTurnEvidenceTool : Tool<ActiveTurnEvidenceInput, Activ
     public override ToolDefinition Definition => _definition;
 
     /// <inheritdoc />
-    public override Task<ToolExecution<ActiveTurnEvidenceOutput>> ExecuteAsync(
+    public override async Task<ToolExecution<ActiveTurnEvidenceOutput>> ExecuteAsync(
         ActiveTurnEvidenceInput input,
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
@@ -126,7 +126,7 @@ public sealed class ActiveTurnEvidenceTool : Tool<ActiveTurnEvidenceInput, Activ
                 throw new UnauthorizedAccessException("This evidence is not referenced by the current model request.");
             }
 
-            return ReadArchivedAsync(input, context, grant, cancellationToken);
+            return await ReadArchivedAsync(input, context, grant, cancellationToken);
         }
 
         var reference = context.Invocation.ActiveTurnEvidenceReferences
@@ -134,41 +134,61 @@ public sealed class ActiveTurnEvidenceTool : Tool<ActiveTurnEvidenceInput, Activ
             ?? throw new UnauthorizedAccessException(
                 "This evidence is not referenced by the current model request.");
 
-        var evidence = _store.Find(context.SessionId, evidenceId);
-        if (evidence?.RunId != context.RunId
-            || evidence.Provenance.ToolInvocationId != reference.ToolInvocationId
-            || !string.Equals(
+        bool MatchesReference(Evidence item) => item.RunId == context.RunId
+            && item.Provenance.ToolInvocationId == reference.ToolInvocationId
+            && string.Equals(
                 RepositoryIdentity.Create(context.Invocation.RepositoryPath),
                 reference.RepositoryIdentity,
-                StringComparison.Ordinal))
+                StringComparison.Ordinal);
+
+        var maximumCharacters = TextEvidenceDocument.GetMaximumReadCharacters(MaximumOutputBytes, envelopeBytes: 512);
+        var recovered = await _store.ReadPageAsync(
+            context.SessionId,
+            evidenceId,
+            item =>
+            {
+                if (!MatchesReference(item) || item.IsStale)
+                {
+                    return false;
+                }
+
+                if (item.Images.Count > 0 && (input.StartLine != 1 || input.StartColumn != 1 || input.EndLine is not null))
+                {
+                    throw new ToolArgumentValidationException("Image evidence must be recovered without text range options.");
+                }
+
+                return true;
+            },
+            input.StartLine,
+            input.EndLine,
+            input.StartColumn,
+            maximumCharacters,
+            cancellationToken);
+        var evidence = recovered?.Metadata;
+        if (evidence is null || !MatchesReference(evidence))
         {
-            return Task.FromResult(CreateResult(
+            return CreateResult(
                 ActiveTurnEvidenceStatus.Missing,
                 input.EvidenceId,
-                detail: "The referenced historical evidence body is no longer retained."));
+                detail: "The referenced historical evidence body is no longer retained.");
         }
 
         if (evidence.IsStale)
         {
-            return Task.FromResult(CreateResult(
+            return CreateResult(
                 ActiveTurnEvidenceStatus.Stale,
                 input.EvidenceId,
-                detail: evidence.StaleReason ?? "The historical evidence was invalidated."));
+                detail: evidence.StaleReason ?? "The historical evidence was invalidated.");
         }
 
-        if (evidence.Images.Count > 0 && (input.StartLine != 1 || input.StartColumn != 1 || input.EndLine is not null))
+        if (recovered?.Page is not { } read)
         {
-            throw new ToolArgumentValidationException("Image evidence must be recovered without text range options.");
+            return CreateResult(
+                ActiveTurnEvidenceStatus.Missing,
+                input.EvidenceId,
+                detail: "The referenced historical evidence body is no longer retained.");
         }
 
-        var maximumCharacters = TextEvidenceDocument.GetMaximumReadCharacters(
-            MaximumOutputBytes,
-            envelopeBytes: 512);
-        var read = new TextEvidenceDocument(evidence.Content).Read(
-            input.StartLine,
-            input.EndLine,
-            input.StartColumn,
-            maximumCharacters);
         var output = new ActiveTurnEvidenceOutput
         {
             Status = ActiveTurnEvidenceStatus.Available,
@@ -178,11 +198,11 @@ public sealed class ActiveTurnEvidenceTool : Tool<ActiveTurnEvidenceInput, Activ
             NextColumn = read.NextColumn,
             TotalLines = read.TotalLines,
         };
-        return Task.FromResult(new ToolExecution<ActiveTurnEvidenceOutput>(
+        return new ToolExecution<ActiveTurnEvidenceOutput>(
             output,
             [new ToolProvenanceSource("evidence", input.EvidenceId.ToString("D"))],
             IsTruncated: read.NextLine is not null,
-            Images: evidence.Images));
+            Images: evidence.Images);
     }
 
     /// <inheritdoc />

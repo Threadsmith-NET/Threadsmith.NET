@@ -224,6 +224,13 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
             : throw new InvalidOperationException("The semantic workspace is not active.");
     }
 
+    /// <summary>Finds admitted semantic state without recreating an unloaded or retired workspace.</summary>
+    internal SemanticEngine? FindEngine(WorkspaceId workspaceId)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return _engines.GetValueOrDefault(workspaceId);
+    }
+
     /// <summary>Removes the retired binding's engine before asynchronously draining its compiler resources.</summary>
     internal Task ReleaseWorkspaceAsync(WorkspaceId workspaceId)
     {

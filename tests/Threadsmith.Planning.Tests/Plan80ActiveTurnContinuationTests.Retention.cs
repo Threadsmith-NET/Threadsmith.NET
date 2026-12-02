@@ -25,6 +25,7 @@ public static partial class Plan80ActiveTurnContinuationTests
             await using var events = new DomainEventStream();
             var sanitizer = new SecretOutputSanitizer();
             var evidence = new EvidenceStore(events, sanitizer);
+            await using var recordedEvidence = new EvidenceRecorder(events, evidence);
             var memories = new ChangingMemoryRevision();
             await using var memoryChanges = events.Subscribe((item, _) =>
             {
@@ -107,7 +108,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 });
                 var inspection = Assert.IsType<ContextInspectionProjection>(assembler.GetInspection(run));
                 Assert.True(Assert.Single(inspection.Evidence, item => item.EvidenceId == externalEvidence).Included);
-                var toolEvidence = evidence.Snapshot(session).Where(item => item.Kind == EvidenceKind.ToolResult).ToArray();
+                var toolEvidence = recordedEvidence.Items.Where(item => item.Kind == EvidenceKind.ToolResult).ToArray();
                 Assert.Equal(12, toolEvidence.Length);
                 Assert.All(toolEvidence, item =>
                 {

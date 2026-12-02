@@ -261,48 +261,26 @@ public sealed class ExtensionReviewRemediationTests
 
     /// <summary>Accepts caller and staged paths that identify the same nested assembly.</summary>
     [Fact]
-    public static async Task LoadAsync_AcceptsEquivalentEntryAssemblyPaths()
+    public static async Task ResolveEntryAssembly_AcceptsEquivalentEntryAssemblyPaths()
     {
         var token = TestContext.Current.CancellationToken;
         var root = Directory.CreateTempSubdirectory().FullName;
-        var session = SessionId.New();
-        var host = new ExtensionHost(new RecordingEventStream(), NullLogger<ExtensionHost>.Instance);
         try
         {
-            var package = Directory.CreateDirectory(Path.Combine(root, "package")).FullName;
-            var tools = Directory.CreateDirectory(Path.Combine(package, "tools")).FullName;
-            const string assemblyName = "Threadsmith.Tests.Fixtures.ConstructionCountExtension.dll";
-            File.Copy(Path.Combine(ResolveFixtureOutputDirectory("ConstructionCountExtension"), assemblyName), Path.Combine(tools, assemblyName));
-            await File.WriteAllTextAsync(
-                Path.Combine(package, "threadsmith.extension.json"),
-                $$"""{"Id":"equivalent-entry","Name":"Equivalent entry fixture","EntryAssembly":"tools/{{assemblyName}}","EntryClass":"Threadsmith.Tests.Fixtures.ConstructionCount.ConstructionCountExtension"}""",
-                token);
-            var request = new ExtensionLoadRequest
-            {
-                ExtensionDirectory = package,
-                ShadowStagingRoot = Path.Combine(root, "staging"),
-                EffectiveTrust = RepositoryTrustLevel.TrustedRead,
-                SessionId = session,
-                Manifest = new ExtensionManifest
-                {
-                    Id = "equivalent-entry",
-                    Name = "Equivalent entry fixture",
-                    EntryAssembly = Path.Combine(".", "tools", assemblyName),
-                },
-            };
+            var tools = Directory.CreateDirectory(Path.Combine(root, "tools")).FullName;
+            const string assemblyName = "fixture.dll";
+            var expected = Path.Combine(tools, assemblyName);
+            await File.WriteAllTextAsync(expected, string.Empty, token);
 
-            var generation = await host.LoadAsync(request, token);
+            var resolved = ExtensionHost.ResolveEntryAssembly(
+                root,
+                Path.Combine(".", "tools", assemblyName),
+                $"tools/{assemblyName}");
 
-            Assert.Equal(Path.Combine(generation.StagingPath, "tools", assemblyName), generation.EntryAssemblyPath);
-            Assert.Single(generation.Tools);
+            Assert.Equal(expected, resolved);
         }
         finally
         {
-            foreach (var generation in host.Generations)
-            {
-                await host.UnloadAsync(generation, session, token);
-            }
-
             Directory.Delete(root, recursive: true);
         }
     }

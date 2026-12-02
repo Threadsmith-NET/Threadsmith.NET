@@ -320,6 +320,71 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
         return await LoadAsync(request, current.GenerationId, selectedPackage: null, cancellationToken);
     }
 
+    /// <summary>Resolves the caller and staged entry paths to the same package assembly.</summary>
+    internal static string ResolveEntryAssembly(string stagingPath, string? requested, string? staged)
+    {
+        var requestedPath = NormalizeEntryAssembly(stagingPath, requested);
+        var stagedPath = NormalizeEntryAssembly(stagingPath, staged);
+
+        // Case sensitivity can vary by directory even on Windows.
+        if (requestedPath is not null && stagedPath is not null
+            && !string.Equals(requestedPath, stagedPath, StringComparison.Ordinal))
+        {
+            throw new ExtensionIncompatibleException("The staged manifest and caller specify different extension entry assemblies.");
+        }
+
+        if ((stagedPath ?? requestedPath) is { } entryPath)
+        {
+            if (!File.Exists(entryPath))
+            {
+                throw new ExtensionLoadException($"Entry assembly not found: {entryPath}");
+            }
+
+            return entryPath;
+        }
+
+        string[] dlls = [.. Directory.GetFiles(stagingPath, "*.dll", SearchOption.TopDirectoryOnly)
+            .Where(path => !Path.GetFileName(path)
+                .StartsWith("Threadsmith.Extensions.Abstractions", StringComparison.Ordinal))];
+        if (dlls.Length == 0)
+        {
+            throw new ExtensionLoadException($"No entry assembly was found in '{stagingPath}'.");
+        }
+
+        if (dlls.Length == 1)
+        {
+            return dlls[0];
+        }
+
+        // Multiple assemblies present (e.g. a bundled private dependency): prefer the one that references
+        // the shared contract assembly. Reading metadata only (MetadataReader) avoids loading the
+        // collectible context early.
+        string? entry = null;
+        foreach (var path in dlls)
+        {
+            try
+            {
+                if (ReferencesContractAssembly(path))
+                {
+                    entry = path;
+                    break;
+                }
+            }
+            catch (BadImageFormatException)
+            {
+                // Skip native/unmanaged payloads (e.g. bundled native dependencies).
+            }
+        }
+
+        if (entry is not null)
+        {
+            return entry;
+        }
+
+        throw new ExtensionLoadException(
+            $"Multiple entry assemblies were found in '{stagingPath}'. Provide a manifest declaring entryAssembly.");
+    }
+
     private List<ExtensionSummary> BuildSummaries()
     {
         var summaries = new List<ExtensionSummary>();
@@ -908,70 +973,6 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
         }
 
         throw new ExtensionIncompatibleException("The entry assembly must be inside the staged extension package.");
-    }
-
-    private static string ResolveEntryAssembly(string stagingPath, string? requested, string? staged)
-    {
-        var requestedPath = NormalizeEntryAssembly(stagingPath, requested);
-        var stagedPath = NormalizeEntryAssembly(stagingPath, staged);
-
-        // Case sensitivity can vary by directory even on Windows.
-        if (requestedPath is not null && stagedPath is not null
-            && !string.Equals(requestedPath, stagedPath, StringComparison.Ordinal))
-        {
-            throw new ExtensionIncompatibleException("The staged manifest and caller specify different extension entry assemblies.");
-        }
-
-        if ((stagedPath ?? requestedPath) is { } entryPath)
-        {
-            if (!File.Exists(entryPath))
-            {
-                throw new ExtensionLoadException($"Entry assembly not found: {entryPath}");
-            }
-
-            return entryPath;
-        }
-
-        string[] dlls = [.. Directory.GetFiles(stagingPath, "*.dll", SearchOption.TopDirectoryOnly)
-            .Where(path => !Path.GetFileName(path)
-                .StartsWith("Threadsmith.Extensions.Abstractions", StringComparison.Ordinal))];
-        if (dlls.Length == 0)
-        {
-            throw new ExtensionLoadException($"No entry assembly was found in '{stagingPath}'.");
-        }
-
-        if (dlls.Length == 1)
-        {
-            return dlls[0];
-        }
-
-        // Multiple assemblies present (e.g. a bundled private dependency): prefer the one that references
-        // the shared contract assembly. Reading metadata only (MetadataReader) avoids loading the
-        // collectible context early.
-        string? entry = null;
-        foreach (var path in dlls)
-        {
-            try
-            {
-                if (ReferencesContractAssembly(path))
-                {
-                    entry = path;
-                    break;
-                }
-            }
-            catch (BadImageFormatException)
-            {
-                // Skip native/unmanaged payloads (e.g. bundled native dependencies).
-            }
-        }
-
-        if (entry is not null)
-        {
-            return entry;
-        }
-
-        throw new ExtensionLoadException(
-            $"Multiple entry assemblies were found in '{stagingPath}'. Provide a manifest declaring entryAssembly.");
     }
 
     private static bool ReferencesContractAssembly(string assemblyPath)

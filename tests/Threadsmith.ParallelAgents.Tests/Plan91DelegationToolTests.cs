@@ -823,12 +823,19 @@ public sealed partial class Plan91DelegationToolTests
 #pragma warning disable VSTHRD003 // The fake intentionally completes after caller cancellation.
             await _release.Task;
 #pragma warning restore VSTHRD003
-            if (await tryCommitAsync(cancellationToken))
+            try
             {
-                Published.AddRange(domainEvents);
+                if (await tryCommitAsync(cancellationToken))
+                {
+                    Published.AddRange(domainEvents);
+                }
             }
-
-            _completed.TrySetResult();
+            finally
+            {
+                // Cancellation can throw before the callback returns a disposition.
+                // Signal termination in either case so the test joins the late publisher.
+                _completed.TrySetResult();
+            }
         }
 
         public Task PublishAsync(

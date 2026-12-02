@@ -133,10 +133,13 @@ public static class EvidenceArchiveStoreTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => admission.WaitAsync(ct));
 
         // Assert
+        // Admission cancellation can precede abandoned publication cleanup. The read joins
+        // the store's archive gate before inspecting the fake's completed discard count.
+        var retained = await store.FindAsync(original.SessionId, original.EvidenceId, ct);
         Assert.False(arbiterCalled);
         Assert.Equal(1, archive.Activations);
         Assert.Equal(2, archive.Discards);
-        Assert.Equal(original.Content, (await store.FindAsync(original.SessionId, original.EvidenceId, ct))?.Content);
+        Assert.Equal(original.Content, retained?.Content);
         Assert.Null(await store.FindAsync(added.SessionId, added.EvidenceId, ct));
     }
 

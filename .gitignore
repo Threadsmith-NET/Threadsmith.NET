@@ -201,6 +201,8 @@ PublishScripts/
 *.snupkg
 # The packages folder can be ignored because of Package Restore
 **/[Pp]ackages/*
+!eng/packages/README.md
+!eng/packages/TUIKit.1.13.1-threadsmith.1.nupkg
 # except build/, which is used as an MSBuild target.
 !**/[Pp]ackages/build/
 # Uncomment if necessary however generally it will be regenerated when needed

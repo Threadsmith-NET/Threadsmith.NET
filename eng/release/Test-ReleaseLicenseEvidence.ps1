@@ -21,6 +21,11 @@ foreach ($component in $evidence.components) {
     }
     if ($component.scope -in @('bundled-package', 'bundled-extension-package')) {
         if ($component.packageSha512 -notmatch '^[A-Za-z0-9+/]{80,}={0,2}$') { throw "Bundled package $($component.id) has no closed package digest." }
+        if ($component.PSObject.Properties.Name -contains 'packageArchive') {
+            $archive = Join-Path $PSScriptRoot ([string]$component.packageArchive)
+            $digest = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($archive)))
+            if ($digest -ne $component.packageSha512) { throw "Bundled package $($component.id) archive does not match reviewed evidence." }
+        }
         if ($component.PSObject.Properties.Name -contains 'additionalNotices') {
             foreach ($relativeNotice in $component.additionalNotices) {
                 $noticePath = Join-Path $PSScriptRoot ([string]$relativeNotice)

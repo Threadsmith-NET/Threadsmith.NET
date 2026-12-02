@@ -351,6 +351,9 @@ public sealed record ScriptedSession
 /// <summary>Exception representing a retryable provider failure.</summary>
 public sealed class TransientModelException : Exception
 {
+    /// <summary>Gets safe cause metadata retained across configured-provider sanitization.</summary>
+    public ModelTransportFailureDetails? FailureDetails { get; init; }
+
     /// <summary>Identifies throttling so the existing retry loop can back off and report busy status.</summary>
     public bool IsRateLimit { get; init; }
 
@@ -535,6 +538,9 @@ public sealed class MalformedInvocationException : MalformedModelOutputException
 /// <summary>Exception representing a non-transient model-provider rejection.</summary>
 public sealed class ModelProviderException : Exception
 {
+    /// <summary>Gets safe cause metadata retained across configured-provider sanitization.</summary>
+    public ModelTransportFailureDetails? FailureDetails { get; init; }
+
     /// <summary>True only for a confirmed output limit with no pending tool action.</summary>
     public bool IsTextOutputLimit { get; init; }
 

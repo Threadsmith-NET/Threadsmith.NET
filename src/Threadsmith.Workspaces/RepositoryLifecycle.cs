@@ -79,6 +79,7 @@ public sealed class RepositoryLifecycle :
     private readonly Func<SessionId?>? _activeSession;
 
     private readonly Lock _sessionGate = new();
+    private readonly SemaphoreSlim _baselineRegistrationGate = new(1, 1);
 
     private readonly Dictionary<WorkspaceId, RepositorySession> _sessions = [];
 
@@ -340,15 +341,25 @@ public sealed class RepositoryLifecycle :
         {
             SecurityPolicy = openingPolicy,
         };
-        lock (_sessionGate)
+        await _baselineRegistrationGate.WaitAsync(cancellationToken);
+        try
         {
-            if (_workspacesBySession.Remove(sessionId, out var previousWorkspaceId))
+            WorkspaceId? retired;
+            lock (_sessionGate)
             {
-                _sessions.Remove(previousWorkspaceId);
+                retired = DetachSessionLocked(sessionId);
+                _sessions.Add(workspaceId, session);
+                _workspacesBySession.Add(sessionId, workspaceId);
             }
 
-            _sessions.Add(workspaceId, session);
-            _workspacesBySession.Add(sessionId, workspaceId);
+            if (retired is { } previous && _mutationCoordinator is not null)
+            {
+                await _mutationCoordinator.ReleaseWorkspaceAsync(previous, CancellationToken.None);
+            }
+        }
+        finally
+        {
+            _baselineRegistrationGate.Release();
         }
 
         await _events.PublishAsync(
@@ -705,17 +716,88 @@ public sealed class RepositoryLifecycle :
         {
             SecurityPolicy = session.SecurityPolicy,
         };
-        if (_mutationCoordinator is not null)
+        await _baselineRegistrationGate.WaitAsync(cancellationToken);
+        try
         {
-            await _mutationCoordinator.RegisterBaselineAsync(
-                baseline,
-                isolation: null,
-                capturedFiles: null,
-                deferRecovery: true,
-                cancellationToken: cancellationToken);
+            lock (_sessionGate)
+            {
+                if (!_sessions.TryGetValue(command.WorkspaceId, out var current) || !ReferenceEquals(current, session)
+                    || !_workspacesBySession.TryGetValue(command.SessionId, out var currentId) || currentId != command.WorkspaceId)
+                {
+                    throw new InvalidOperationException("The workspace was retired while its baseline was being captured.");
+                }
+            }
+
+            if (_mutationCoordinator is not null)
+            {
+                await _mutationCoordinator.RegisterBaselineAsync(
+                    baseline,
+                    isolation: null,
+                    capturedFiles: null,
+                    deferRecovery: true,
+                    cancellationToken: cancellationToken);
+            }
+        }
+        finally
+        {
+            _baselineRegistrationGate.Release();
         }
 
         return baseline;
+    }
+
+    /// <summary>Tracks aliases seeded by same-repository session transitions without capturing another baseline.</summary>
+    public async Task ObserveRepositoryBindingAsync(RepositoryOpened opened, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(opened);
+        await _baselineRegistrationGate.WaitAsync(cancellationToken);
+        try
+        {
+            WorkspaceId? retired;
+            lock (_sessionGate)
+            {
+                if (!_sessions.ContainsKey(opened.WorkspaceId)
+                    || (_workspacesBySession.TryGetValue(opened.SessionId, out var current) && current == opened.WorkspaceId))
+                {
+                    return;
+                }
+
+                retired = DetachSessionLocked(opened.SessionId);
+                _workspacesBySession[opened.SessionId] = opened.WorkspaceId;
+            }
+
+            if (retired is { } previous && _mutationCoordinator is not null)
+            {
+                await _mutationCoordinator.ReleaseWorkspaceAsync(previous, CancellationToken.None);
+            }
+        }
+        finally
+        {
+            _baselineRegistrationGate.Release();
+        }
+    }
+
+    /// <summary>Releases an inactive session's baseline only when no other session shares it.</summary>
+    public async Task ReleaseSessionAsync(SessionId sessionId, CancellationToken cancellationToken = default)
+    {
+        await _baselineRegistrationGate.WaitAsync(cancellationToken);
+        try
+        {
+            WorkspaceId? retired;
+            lock (_sessionGate)
+            {
+                retired = DetachSessionLocked(sessionId);
+            }
+
+            if (retired is { } workspaceId && _mutationCoordinator is not null)
+            {
+                await _mutationCoordinator.ReleaseWorkspaceAsync(workspaceId, CancellationToken.None);
+            }
+        }
+        finally
+        {
+            _baselineRegistrationGate.Release();
+        }
     }
 
     /// <summary>Shares baseline input membership policy between capture and evidence verification.</summary>
@@ -972,6 +1054,18 @@ public sealed class RepositoryLifecycle :
     private static StringComparer PathComparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
+
+    private WorkspaceId? DetachSessionLocked(SessionId sessionId)
+    {
+        if (!_workspacesBySession.Remove(sessionId, out var workspaceId)
+            || _workspacesBySession.ContainsValue(workspaceId))
+        {
+            return null;
+        }
+
+        _sessions.Remove(workspaceId);
+        return workspaceId;
+    }
 
     private void ValidateSessionPolicy(RepositorySession session)
     {

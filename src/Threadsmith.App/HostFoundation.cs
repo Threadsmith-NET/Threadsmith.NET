@@ -29,9 +29,12 @@ internal sealed class HostFoundation : IAsyncDisposable
     private readonly IDomainEventSubscription _persistenceSubscription;
     private readonly IDomainEventSubscription _projectionSubscription;
     private readonly IDomainEventSubscription _semanticSubscription;
-    private readonly SemanticLifecycleObserver _semanticObserver;
+
     private readonly IDomainEventSubscription _telemetrySubscription;
     private readonly IDomainEventSubscription _webFetchLifecycleSubscription;
+
+    /// <summary>Gets the existing semantic lifecycle owner for committed session cleanup.</summary>
+    internal SemanticLifecycleObserver SemanticLifecycleObserver { get; }
 
     /// <summary>Initializes a new instance of the <see cref="HostFoundation"/> class.</summary>
     private HostFoundation(
@@ -134,7 +137,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         _hookSubscription = hookSubscription;
         _webFetchLifecycleSubscription = webFetchLifecycleSubscription;
         _hookObserver = hookObserver;
-        _semanticObserver = semanticObserver;
+        SemanticLifecycleObserver = semanticObserver;
         _semanticSubscription = semanticSubscription;
     }
 
@@ -153,7 +156,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         await _webFetchLifecycleSubscription.DisposeAsync();
         DirectFetchApprovalPrompt.Dispose();
         await _semanticSubscription.DisposeAsync();
-        await _semanticObserver.DisposeAsync();
+        await SemanticLifecycleObserver.DisposeAsync();
         await SemanticRefreshCoordinator.DisposeAsync();
         RepositoryFileObserver.Dispose();
         _hookHttpClient.Dispose();

@@ -1,12 +1,66 @@
 namespace Threadsmith.ModelTooling.Tests;
 
 using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Threadsmith.Models;
+using Threadsmith.Models.OpenAiCompatible.OpenRouter;
+using Threadsmith.Telemetry;
 using Xunit;
 
 public static partial class OpenRouterProviderTests
 {
+    /// <summary>Configured dispatch retains safe cause details after replacing the original exception.</summary>
+    [Fact]
+    public static async Task TransportFailure_ConfiguredLoggingPreservesSanitizedCauseChain()
+    {
+        var failure = new HttpRequestException(
+            HttpRequestError.ConnectionError,
+            "PRIVATE_OUTER test-key",
+            new IOException("PRIVATE_INNER", new SocketException((int)SocketError.ConnectionReset)));
+        using var handler = new TransportFailureHandler(failure, bodyRead: false);
+        using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var model = Model() with { RetryMaxAttempts = 2, RetryDelayMilliseconds = 0 };
+        var catalog = new EffectiveModelProviderCatalog(new() { Providers = [Configuration(model)] }, new([new OpenRouterProviderRegistration()]));
+        var configured = new ConfiguredModelProvider(
+            client,
+            catalog,
+            (_, _) => Task.FromResult<string?>("test-key"),
+            timeProvider: new AdvancingTimeProvider(),
+            sanitizer: new SecretOutputSanitizer());
+        var path = Path.Combine(Path.GetTempPath(), $"threadsmith-transport-{Guid.NewGuid():N}.jsonl");
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var provider = new LoggingModelProvider(configured, new JsonlModelExchangeLog(path));
+
+            var error = await Assert.ThrowsAsync<TransientModelException>(() => CollectAsync(provider, Request(), []));
+
+            Assert.Null(error.InnerException);
+            Assert.NotNull(error.FailureDetails);
+            Assert.Equal(2, handler.Calls);
+            var lines = await File.ReadAllLinesAsync(path, token);
+            using var entry = JsonDocument.Parse(lines[^1]);
+            Assert.Equal("failure", entry.RootElement.GetProperty("Kind").GetString());
+            var details = entry.RootElement.GetProperty("Payload").GetProperty("ExceptionDetails");
+            var chain = details.GetProperty("ExceptionChain");
+            Assert.Equal(4, chain.GetArrayLength());
+            Assert.Equal("ConnectionError", chain[1].GetProperty("HttpRequestError").GetString());
+            Assert.Equal("ConnectionReset", chain[3].GetProperty("SocketErrorCode").GetString());
+            Assert.True(details.GetProperty("IsTransient").GetBoolean());
+            Assert.All(lines, line =>
+            {
+                Assert.DoesNotContain("PRIVATE_", line, StringComparison.Ordinal);
+                Assert.DoesNotContain("test-key", line, StringComparison.Ordinal);
+                Assert.DoesNotContain("StackTrace", line, StringComparison.Ordinal);
+            });
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     /// <summary>Transport categories survive both failure phases and the existing retry budget without exposing upstream prose.</summary>
     [Theory]
     [InlineData(false, HttpRequestError.NameResolutionError)]

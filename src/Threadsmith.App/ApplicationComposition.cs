@@ -867,11 +867,24 @@ internal static class ApplicationComposition
                     tools.ToolPipeline.CommandPolicies.Reset();
                     intelligenceOperations.ActivateSession(entry.SessionId, entry.RepositoryIdentity);
                 },
-                logger: host.LoggerFactory.CreateLogger<SessionLifecycleApplication>());
+                logger: host.LoggerFactory.CreateLogger<SessionLifecycleApplication>(),
+                releaseSessionWorkspaces: async (sessionId, cancellationToken) =>
+                {
+                    await repositoryLifecycle.ReleaseSessionAsync(sessionId, cancellationToken);
+                    if (semantic.SemanticLifecycleObserver is { } observer)
+                    {
+                        await observer.ReleaseSessionAsync(sessionId, cancellationToken);
+                    }
+                });
             repositoryBindings.AttachSessionLifecycle(sessionLifecycle);
             sessionCheckpointSubscription = host.Events.Subscribe(
-                async (domainEvent, _) =>
+                async (domainEvent, token) =>
                 {
+                    if (domainEvent is RepositoryOpened opened)
+                    {
+                        await repositoryLifecycle.ObserveRepositoryBindingAsync(opened, token);
+                    }
+
                     if (domainEvent is RunCompleted or SkillInvocationCompleted
                         or SkillWorkflowCheckpointWritten { Status: SkillInvocationStatus.AwaitingHost })
                     {
@@ -1193,6 +1206,9 @@ internal sealed record ToolPolicyCompositionInputs
 /// <summary>Repository semantic-engine registry and semantic mutation operations.</summary>
 internal sealed record SemanticCompositionInputs
 {
+    /// <summary>Gets the foundation-owned loader whose queued work must be fenced on session retirement.</summary>
+    internal SemanticLifecycleObserver? SemanticLifecycleObserver { get; init; }
+
     /// <summary>Shared raw file observation owned by the host foundation.</summary>
     internal required IRepositoryFileObserver RepositoryFileObserver { get; init; }
 

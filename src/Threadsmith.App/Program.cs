@@ -114,12 +114,20 @@ public static class Program
         {
             if (commandLine.UseInteractiveTerminal && commandLine.McpAction is null)
             {
+                var (launchShell, launchLabel) = ResumeShellDetection.Capture();
+                var resumeShell = launchShell == ResumeShell.Unknown
+                    ? OperatingSystem.IsWindows() ? ResumeShell.PowerShell : ResumeShell.Posix
+                    : launchShell;
+                var resumeLabel = launchShell == ResumeShell.Unknown
+                    ? $"{(OperatingSystem.IsWindows() ? "PowerShell" : "POSIX shell")} fallback; {(launchLabel.Length == 0 ? "launch shell not identified" : launchLabel)}"
+                    : launchLabel;
                 string? resumeCommand = null;
                 return await InteractiveFrontendRunner.RunStartupAsync(
-                    (surface, progress, token) => ComposeAsync(args, commandLine, processCancellation, progress, surface, command => resumeCommand = command, token),
+                    (surface, progress, token) => ComposeAsync(args, commandLine, processCancellation, progress, surface, command => resumeCommand = command, token, resumeShell),
                     processCancellation,
                     progress: startupProgress,
-                    resumeCommand: () => resumeCommand);
+                    resumeCommand: () => resumeCommand,
+                    resumeShellLabel: resumeLabel);
             }
 
             return await ComposeAsync(args, commandLine, processCancellation, startupProgress, null, null, processCancellation.Token);
@@ -245,7 +253,8 @@ public static class Program
         SemanticStartupProgress progress,
         Threadsmith.Tui.TuiKit.TuiKitSurface? surface,
         Action<string?>? captureResumeCommand,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ResumeShell resumeShell = ResumeShell.Unknown)
     {
         // Resolve every configuration path once so all later phases share one normalized repository identity.
         var paths = progress.Run("configuration.paths", "Configuration paths", () => ConfigurationBootstrap.ResolvePaths(commandLine.RequestedRepository), cancellationToken);
@@ -450,6 +459,7 @@ public static class Program
                 Semantic = new SemanticCompositionInputs
                 {
                     SemanticEngines = foundation.SemanticEngines,
+                    SemanticLifecycleObserver = foundation.SemanticLifecycleObserver,
                     SemanticMutations = foundation.SemanticMutations,
                     SemanticRefreshCoordinator = foundation.SemanticRefreshCoordinator,
                     RepositoryFileObserver = foundation.RepositoryFileObserver,
@@ -540,7 +550,7 @@ public static class Program
                     projection?.SolutionPath,
                     Environment.ProcessPath,
                     typeof(Program).Assembly.Location,
-                    OperatingSystem.IsWindows(),
+                    resumeShell,
                     storage.DatabasePath,
                     storage.ArtifactDirectory));
             }

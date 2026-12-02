@@ -61,7 +61,7 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return GetEngine(request.WorkspaceId).LoadAsync(request, cancellationToken);
+        return GetOrCreateEngine(request.WorkspaceId).LoadAsync(request, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -73,31 +73,43 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     /// <inheritdoc />
     public bool HasSemanticInputs(WorkspaceId workspaceId, string repositoryPath, MutationEffectSnapshot snapshot)
     {
-        return GetEngine(workspaceId).HasSemanticInputs(repositoryPath, snapshot);
+        return _engines.TryGetValue(workspaceId, out var engine)
+            && engine.HasSemanticInputs(repositoryPath, snapshot);
     }
 
     /// <inheritdoc />
     public Task<SourceEditAnalysis?> AnalyzeCandidateAsync(ApplySourceEditCommand command, string repositoryPath, MutationEffectSnapshot snapshot, TimeSpan immediateAllowance, CancellationToken cancellationToken = default)
     {
-        return GetEngine(command.WorkspaceId).AnalyzeCandidateAsync(command, repositoryPath, snapshot, immediateAllowance, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return _engines.TryGetValue(command.WorkspaceId, out var engine)
+            ? engine.AnalyzeCandidateAsync(command, repositoryPath, snapshot, immediateAllowance, cancellationToken)
+            : Task.FromResult<SourceEditAnalysis?>(null);
     }
 
     /// <inheritdoc />
     public SourceEditAnalysis? GetLatestAnalysis(SessionId sessionId, RunId runId, WorkspaceId workspaceId, Guid effectId)
     {
-        return GetEngine(workspaceId).GetLatestEditAnalysis(sessionId, runId, effectId);
+        return _engines.TryGetValue(workspaceId, out var engine)
+            ? engine.GetLatestEditAnalysis(sessionId, runId, effectId)
+            : null;
     }
 
     /// <inheritdoc />
     public void ConfirmApplied(WorkspaceId workspaceId, Guid effectId)
     {
-        GetEngine(workspaceId).ConfirmEditApplied(effectId);
+        if (_engines.TryGetValue(workspaceId, out var engine))
+        {
+            engine.ConfirmEditApplied(effectId);
+        }
     }
 
     /// <inheritdoc />
     public void DiscardCandidate(WorkspaceId workspaceId, Guid effectId)
     {
-        GetEngine(workspaceId).DiscardEditCandidate(effectId);
+        if (_engines.TryGetValue(workspaceId, out var engine))
+        {
+            engine.DiscardEditCandidate(effectId);
+        }
     }
 
     /// <summary>Gets a stable snapshot of the loaded host-owned project inventory.</summary>
@@ -175,7 +187,8 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return GetEngine(request.WorkspaceId)
+        cancellationToken.ThrowIfCancellationRequested();
+        return GetOrCreateEngine(request.WorkspaceId)
             .LoadCoreAsync(
                 request,
                 publishLoadCompleted: false,
@@ -187,7 +200,9 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     /// <summary>Acknowledges the observer's exact initial result before background coverage can publish.</summary>
     internal Task CompleteInitialPublicationAsync(SemanticLoadResult result, bool succeeded, CancellationToken cancellationToken)
     {
-        return GetEngine(result.WorkspaceId).CompleteInitialPublicationAsync(result, succeeded, cancellationToken);
+        return _engines.TryGetValue(result.WorkspaceId, out var engine)
+            ? engine.CompleteInitialPublicationAsync(result, succeeded, cancellationToken)
+            : Task.CompletedTask;
     }
 
     /// <summary>Connects progressive coverage to the authoritative workspace binding fan-out.</summary>
@@ -202,6 +217,23 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
 
     /// <summary>Gets the concrete engine for an internal serialized semantic mutation.</summary>
     internal SemanticEngine GetEngine(WorkspaceId workspaceId)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return _engines.TryGetValue(workspaceId, out var engine)
+            ? engine
+            : throw new InvalidOperationException("The semantic workspace is not active.");
+    }
+
+    /// <summary>Removes the retired binding's engine before asynchronously draining its compiler resources.</summary>
+    internal Task ReleaseWorkspaceAsync(WorkspaceId workspaceId)
+    {
+        return _engines.TryRemove(workspaceId, out var engine)
+            ? engine.DisposeAsync().AsTask()
+            : Task.CompletedTask;
+    }
+
+    /// <summary>Creates state only at an explicit load or binding admission boundary.</summary>
+    internal SemanticEngine GetOrCreateEngine(WorkspaceId workspaceId)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (workspaceId == default)

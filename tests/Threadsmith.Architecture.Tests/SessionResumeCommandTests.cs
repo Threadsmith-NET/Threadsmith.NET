@@ -80,6 +80,39 @@ public static class SessionResumeCommandTests
             command);
     }
 
+    /// <summary>Shell identity, not the host OS or terminal, determines resume syntax.</summary>
+    [Fact]
+    public static void Resume_command_uses_launch_shell_dialect()
+    {
+        var repository = Path.GetFullPath("repo O'Brien & friends");
+        var session = Entry(repository);
+        var cmd = SessionResumeCommand.Create(session, repository, null, "threadsmith.exe", "app.dll", ResumeShell.Cmd, "history.db", "artifacts");
+        var powerShell = SessionResumeCommand.Create(session, repository, null, "threadsmith.exe", "app.dll", ResumeShell.PowerShell, "history.db", "artifacts");
+        var posix = SessionResumeCommand.Create(session, repository, null, "threadsmith", "app.dll", ResumeShell.Posix, "history.db", "artifacts");
+
+        Assert.StartsWith("\"threadsmith.exe\" \"--tui\"", cmd, StringComparison.Ordinal);
+        Assert.Contains("\"" + repository + "\"", cmd, StringComparison.Ordinal);
+        Assert.StartsWith("& 'threadsmith.exe' '--tui'", powerShell, StringComparison.Ordinal);
+        Assert.StartsWith("'threadsmith' '--tui'", posix, StringComparison.Ordinal);
+        Assert.Equal((ResumeShell.Cmd, "Command Prompt"), ResumeShellDetection.Identify("cmd.exe", true));
+        Assert.Equal((ResumeShell.PowerShell, "PowerShell"), ResumeShellDetection.Identify("pwsh.exe", true));
+        Assert.Equal((ResumeShell.PowerShell, "PowerShell"), ResumeShellDetection.Identify("pwsh", false));
+        Assert.Equal((ResumeShell.Posix, "zsh"), ResumeShellDetection.Identify("zsh", false));
+        Assert.Equal(ResumeShell.Unknown, ResumeShellDetection.Identify("fish", false).Shell);
+    }
+
+    /// <summary>cmd does not reinterpret an untrusted path through expansion or broken quoting.</summary>
+    [Fact]
+    public static void Cmd_unsafe_arguments_do_not_produce_a_command()
+    {
+        foreach (var value in new[] { "folder%TEMP%", "folder!name!", "folder^name", "folder\"name", "folder\\" })
+        {
+            var repository = Path.GetFullPath("repo");
+            var session = Entry(repository);
+            Assert.Null(SessionResumeCommand.Create(session, repository, value, "threadsmith.exe", "app.dll", ResumeShell.Cmd, "history.db", "artifacts"));
+        }
+    }
+
     /// <summary>Graceful and cancelled shutdown emit one command after the terminal stops.</summary>
     [Theory]
     [InlineData(false)]
@@ -112,7 +145,8 @@ public static class SessionResumeCommandTests
             cancellation,
             backend,
             resumeCommand: () => command,
-            exitOutput: output);
+            exitOutput: output,
+            resumeShellLabel: "Command Prompt");
 
         if (cancel)
         {
@@ -123,7 +157,7 @@ public static class SessionResumeCommandTests
             Assert.Equal(0, await run);
         }
 
-        Assert.Contains("To resume this session", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("To resume this session (Command Prompt):", output.ToString(), StringComparison.Ordinal);
         Assert.Contains(command!, output.ToString(), StringComparison.Ordinal);
         Assert.Equal(1, output.Writes);
     }

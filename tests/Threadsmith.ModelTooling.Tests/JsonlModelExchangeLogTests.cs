@@ -1,5 +1,7 @@
 namespace Threadsmith.ModelTooling.Tests;
 
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Threadsmith.Core;
 using Threadsmith.Models;
@@ -9,6 +11,61 @@ using Xunit;
 public sealed class JsonlModelExchangeLogTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), $"threadsmith-log-rotation-{Guid.NewGuid():N}");
+
+    /// <summary>Failure logs retain codes and correlation while omitting private exception content.</summary>
+    [Fact]
+    public async Task AppendFailureAsync_PreservesCodesWithoutPrivateExceptionContent()
+    {
+        var path = Path.Combine(_directory, "raw.jsonl");
+        var log = new JsonlModelExchangeLog(path);
+        var token = TestContext.Current.CancellationToken;
+        var socket = new SocketException((int)SocketError.ConnectionReset);
+        var failure = new HttpRequestException(
+            HttpRequestError.Unknown,
+            "secret outer URL?token=private",
+            new IOException("secret inner body", socket),
+            HttpStatusCode.BadGateway);
+        failure.Data["secret-key"] = "secret-data";
+        var runId = RunId.New();
+
+        await log.AppendFailureAsync(runId, 2, failure, token);
+
+        var json = await File.ReadAllTextAsync(path, token);
+        using var document = JsonDocument.Parse(json);
+        var entry = document.RootElement;
+        Assert.Equal(runId.Value.ToString(), entry.GetProperty("RunId").GetProperty("Value").GetString());
+        Assert.Equal(2, entry.GetProperty("ToolContinuationRound").GetInt32());
+        Assert.Equal("HttpRequestException", entry.GetProperty("ErrorType").GetString());
+        var chain = entry.GetProperty("Payload").GetProperty("ExceptionDetails").GetProperty("ExceptionChain");
+        Assert.Equal(3, chain.GetArrayLength());
+        Assert.Equal("Unknown", chain[0].GetProperty("HttpRequestError").GetString());
+        Assert.Equal(502, chain[0].GetProperty("HttpStatusCode").GetInt32());
+        Assert.Equal("IOException", chain[1].GetProperty("ExceptionType").GetString());
+        Assert.Equal("ConnectionReset", chain[2].GetProperty("SocketErrorCode").GetString());
+        Assert.Equal(socket.NativeErrorCode, chain[2].GetProperty("NativeErrorCode").GetInt32());
+        Assert.Equal(socket.HResult, chain[2].GetProperty("HResult").GetInt32());
+        Assert.DoesNotContain("secret", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("StackTrace", json, StringComparison.Ordinal);
+    }
+
+    /// <summary>Structured causes supplement the existing malformed-invocation diagnostic.</summary>
+    [Fact]
+    public async Task AppendFailureAsync_PreservesMalformedInvocationMetadataAlongsideCauses()
+    {
+        var path = Path.Combine(_directory, "raw.jsonl");
+        var log = new JsonlModelExchangeLog(path);
+        var token = TestContext.Current.CancellationToken;
+        var failure = new MalformedInvocationException("safe diagnostic", new JsonException("private argument content"));
+
+        await log.AppendFailureAsync(RunId.New(), 0, failure, token);
+
+        var json = await File.ReadAllTextAsync(path, token);
+        using var document = JsonDocument.Parse(json);
+        var payload = document.RootElement.GetProperty("Payload");
+        Assert.Equal("safe diagnostic", payload.GetProperty("MalformedInvocation").GetProperty("SafeMessage").GetString());
+        Assert.Equal("JsonException", payload.GetProperty("ExceptionDetails").GetProperty("ExceptionChain")[1].GetProperty("ExceptionType").GetString());
+        Assert.DoesNotContain("private argument content", json, StringComparison.Ordinal);
+    }
 
     /// <summary>An unused log does not produce empty archives.</summary>
     [Fact]

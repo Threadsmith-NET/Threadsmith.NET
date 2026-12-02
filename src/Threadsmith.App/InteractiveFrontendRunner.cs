@@ -19,7 +19,8 @@ internal static class InteractiveFrontendRunner
         ITerminalBackend? backend = null,
         SemanticStartupProgress? progress = null,
         Func<string?>? resumeCommand = null,
-        TextWriter? exitOutput = null)
+        TextWriter? exitOutput = null,
+        string? resumeShellLabel = null)
     {
         try
         {
@@ -72,8 +73,8 @@ internal static class InteractiveFrontendRunner
             {
                 // Disposal above restores the normal console even when Ctrl+C cancels composition.
                 // Shutdown output deliberately does not use the cancelled process token.
-                var shell = OperatingSystem.IsWindows() ? " (PowerShell)" : string.Empty;
-                await (exitOutput ?? Console.Out).WriteLineAsync($"\nTo resume this session{shell}:\n{command}");
+                var label = resumeShellLabel is null ? string.Empty : $" ({resumeShellLabel})";
+                await (exitOutput ?? Console.Out).WriteLineAsync($"\nTo resume this session{label}:\n{command}");
             }
         }
     }

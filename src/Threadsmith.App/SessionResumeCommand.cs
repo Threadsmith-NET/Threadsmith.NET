@@ -3,7 +3,16 @@ namespace Threadsmith.App;
 using System.Text;
 using Threadsmith.Core;
 
-/// <summary>Formats a shell-safe relaunch command from host-owned session and launcher identities.</summary>
+/// <summary>Shell dialects supported by resume-command quoting.</summary>
+internal enum ResumeShell
+{
+    Unknown,
+    Cmd,
+    PowerShell,
+    Posix,
+}
+
+/// <summary>Formats a relaunch command for the selected shell dialect.</summary>
 internal static class SessionResumeCommand
 {
     /// <summary>Returns a copyable command, or null when no matching session or safe path is available.</summary>
@@ -14,6 +23,18 @@ internal static class SessionResumeCommand
         string? processPath,
         string assemblyPath,
         bool windows,
+        string databasePath,
+        string artifactDirectory)
+        => Create(session, repositoryPath, solutionPath, processPath, assemblyPath, windows ? ResumeShell.PowerShell : ResumeShell.Posix, databasePath, artifactDirectory);
+
+    /// <summary>Returns a command in the requested dialect, or null when literal quoting is unsafe.</summary>
+    internal static string? Create(
+        SessionCatalogEntry? session,
+        string repositoryPath,
+        string? solutionPath,
+        string? processPath,
+        string assemblyPath,
+        ResumeShell shell,
         string databasePath,
         string artifactDirectory)
     {
@@ -47,12 +68,30 @@ internal static class SessionResumeCommand
             return null;
         }
 
-        return (windows ? "& " : string.Empty) + string.Join(' ', arguments.Select(argument => Quote(argument, windows)));
+        if (shell == ResumeShell.Unknown)
+        {
+            return null;
+        }
+
+        if (shell == ResumeShell.Cmd)
+        {
+            // cmd expands % and (with delayed expansion) ! even inside quotes.
+            // Reject unverified metacharacters and trailing slashes that alter native argv parsing.
+            if (arguments.Any(argument => argument.EndsWith('\\') || argument.IndexOfAny(['"', '%', '!', '^']) >= 0))
+            {
+                return null;
+            }
+
+            return string.Join(' ', arguments.Select(argument => "\"" + argument + "\""));
+        }
+
+        return (shell == ResumeShell.PowerShell ? "& " : string.Empty)
+            + string.Join(' ', arguments.Select(argument => Quote(argument, shell)));
     }
 
-    private static string Quote(string value, bool windows)
+    private static string Quote(string value, ResumeShell shell)
     {
-        if (!windows)
+        if (shell != ResumeShell.PowerShell)
         {
             return "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
         }

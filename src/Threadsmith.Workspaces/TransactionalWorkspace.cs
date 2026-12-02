@@ -2651,10 +2651,54 @@ public sealed class TransactionalWorkspaceCoordinator :
     /// <inheritdoc />
     public async Task<IAsyncDisposable> AcquireEditLeaseAsync(WorkspaceId workspaceId, CancellationToken cancellationToken = default)
     {
-        var identity = RepositoryIdentity.Create(GetWorkspace(workspaceId).Isolation.RepositoryPath);
+        var workspace = GetWorkspace(workspaceId);
+        var identity = RepositoryIdentity.Create(workspace.Isolation.RepositoryPath);
         var gate = _editGates.GetOrAdd(identity, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
-        return new EditLease(gate);
+        lock (_registrationGate)
+        {
+            if (_workspaces.TryGetValue(workspaceId, out var current) && ReferenceEquals(current, workspace))
+            {
+                return new EditLease(gate);
+            }
+        }
+
+        gate.Release();
+        throw new InvalidOperationException("The workspace changed while waiting for edit admission.");
+    }
+
+    /// <summary>Releases an unowned workspace after any complete edit using its repository lease finishes.</summary>
+    /// <remarks>The caller must not hold an edit lease for this repository. Shared session ownership is resolved by the lifecycle owner.</remarks>
+    public async Task ReleaseWorkspaceAsync(WorkspaceId workspaceId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_workspaces.TryGetValue(workspaceId, out var workspace))
+        {
+            return;
+        }
+
+        var identity = RepositoryIdentity.Create(workspace.Isolation.RepositoryPath);
+        var gate = _editGates.GetOrAdd(identity, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            lock (_registrationGate)
+            {
+                if (!_workspaces.TryGetValue(workspaceId, out var current) || !ReferenceEquals(current, workspace))
+                {
+                    return;
+                }
+
+                _workspaces.TryRemove(workspaceId, out _);
+                RemoveMutationOwnersLocked(workspaceId);
+            }
+
+            await workspace.DisposeAsync();
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <inheritdoc />
@@ -2733,9 +2777,18 @@ public sealed class TransactionalWorkspaceCoordinator :
             }
         }
 
-        _mutationWorkspaces[command.MutationSet.MutationSetId] = new MutationOwner(
-            command.MutationSet.WorkspaceId,
-            command.MutationSet.SessionId);
+        lock (_registrationGate)
+        {
+            if (!_workspaces.TryGetValue(command.MutationSet.WorkspaceId, out var current) || !ReferenceEquals(current, workspace))
+            {
+                throw new InvalidOperationException("The workspace changed while its mutation was being staged.");
+            }
+
+            _mutationWorkspaces[command.MutationSet.MutationSetId] = new MutationOwner(
+                command.MutationSet.WorkspaceId,
+                command.MutationSet.SessionId);
+        }
+
         if (!staged.Conflicts.HasConflicts)
         {
             await TransactionalWorkspace.PublishReviewEventsAsync(
@@ -2862,17 +2915,22 @@ public sealed class TransactionalWorkspaceCoordinator :
         {
             _workspaces.TryGetValue(baseline.WorkspaceId, out previous);
             _workspaces[baseline.WorkspaceId] = workspace;
-            foreach (var mutationSetId in _mutationWorkspaces
-                .Where(item => item.Value.WorkspaceId == baseline.WorkspaceId)
-                .Select(item => item.Key))
-            {
-                _mutationWorkspaces.TryRemove(mutationSetId, out _);
-            }
+            RemoveMutationOwnersLocked(baseline.WorkspaceId);
         }
 
         if (previous is not null)
         {
             await previous.DisposeAsync();
+        }
+    }
+
+    private void RemoveMutationOwnersLocked(WorkspaceId workspaceId)
+    {
+        foreach (var mutationSetId in _mutationWorkspaces
+            .Where(item => item.Value.WorkspaceId == workspaceId)
+            .Select(item => item.Key))
+        {
+            _mutationWorkspaces.TryRemove(mutationSetId, out _);
         }
     }
 

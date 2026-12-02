@@ -870,6 +870,43 @@ public sealed class SemanticRefreshCoordinator :
         }
     }
 
+    /// <summary>Captures surviving aliases whose queued loads must be fenced before initialization changes owner.</summary>
+    internal SemanticLoadRequest[] GetPendingLoadSuccessors(SessionId sessionId)
+    {
+        lock (_gate)
+        {
+            if (!_bindings.TryGetValue(sessionId, out var binding) || binding.SessionIds.Count < 2)
+            {
+                return [];
+            }
+
+            lock (binding.Gate)
+            {
+                if ((!binding.IsLoading && !binding.InitialPublicationPending) || binding.Request.SessionId != sessionId)
+                {
+                    return [];
+                }
+
+                return [.. binding.SessionIds.Where(id => id != sessionId).Select(id => binding.Request with { SessionId = id })];
+            }
+        }
+    }
+
+    /// <summary>Records successful initial publication only for the exact lifecycle binding.</summary>
+    internal void CompleteInitialPublication(SessionId sessionId, long generation)
+    {
+        lock (_gate)
+        {
+            if (_bindings.TryGetValue(sessionId, out var binding) && binding.Generation == generation)
+            {
+                lock (binding.Gate)
+                {
+                    binding.InitialPublicationPending = false;
+                }
+            }
+        }
+    }
+
     /// <summary>Begins lifecycle binding and reports whether the workspace already has one authority.</summary>
     internal Task<SemanticBindingBeginResult> BeginBindingForLifecycleAsync(
         SemanticLoadRequest request,
@@ -970,6 +1007,7 @@ public sealed class SemanticRefreshCoordinator :
             }
             else
             {
+                _backend.EnsureWorkspace(request.WorkspaceId);
                 binding = new WorkspaceBinding(
                     normalizedRequest,
                     Interlocked.Increment(ref _nextBindingGeneration),
@@ -977,6 +1015,7 @@ public sealed class SemanticRefreshCoordinator :
                     _fileObserver)
                 {
                     IsLoading = true,
+                    InitialPublicationPending = true,
                 };
                 if (_workspaceBindings.Remove(request.WorkspaceId, out var replacedWorkspace))
                 {
@@ -1087,7 +1126,7 @@ public sealed class SemanticRefreshCoordinator :
                 _workspaceBindings.Remove(previous.Request.WorkspaceId);
             }
 
-            MarkBindingObsolete(previous);
+            MarkBindingObsolete(previous, releaseWorkspace: true);
             bindingsToDispose.Add(previous);
         }
     }
@@ -1199,7 +1238,7 @@ public sealed class SemanticRefreshCoordinator :
         }
     }
 
-    private void MarkBindingObsolete(WorkspaceBinding binding, bool retainCurrentPreparation = false)
+    private void MarkBindingObsolete(WorkspaceBinding binding, bool retainCurrentPreparation = false, bool releaseWorkspace = false)
     {
         lock (binding.Gate)
         {
@@ -1211,7 +1250,9 @@ public sealed class SemanticRefreshCoordinator :
             binding.IsObsolete = true;
 
             // Called under the binding-map gate: capture/fence this owner before a replacement can be installed.
-            binding.PreparationRetirement = _backend.RetirePreparationAsync(binding.Request.WorkspaceId, retainCurrentPreparation, CancellationToken.None);
+            binding.PreparationRetirement = releaseWorkspace
+                ? _backend.ReleaseWorkspaceAsync(binding.Request.WorkspaceId)
+                : _backend.RetirePreparationAsync(binding.Request.WorkspaceId, retainCurrentPreparation, CancellationToken.None);
             if (binding.IsLoading)
             {
                 binding.InitialLoadCompletion.TrySetException(
@@ -3040,6 +3081,8 @@ public sealed class SemanticRefreshCoordinator :
         public TaskCompletionSource InitialLoadCompletion { get; } = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public bool InitialPublicationPending { get; set; }
+
         public bool IsLoading { get; set; }
 
         public bool IsObsolete { get; set; }
@@ -3530,6 +3573,17 @@ internal sealed record SemanticBindingBeginResult(
 /// <summary>Test seam for semantic refresh execution without filesystem timing.</summary>
 internal interface ISemanticRefreshBackend
 {
+    /// <summary>Admits a workspace before initial lifecycle loading.</summary>
+    void EnsureWorkspace(WorkspaceId workspaceId)
+    {
+    }
+
+    /// <summary>Releases the last binding's compiler state, draining existing compiler users.</summary>
+    Task ReleaseWorkspaceAsync(WorkspaceId workspaceId)
+    {
+        return RetirePreparationAsync(workspaceId, false, CancellationToken.None);
+    }
+
     /// <summary>Captures generation-bound edit authority for invocation outside the coordinator gate.</summary>
     Action? CaptureEditAfterGraphRefreshContinuation(WorkspaceId workspaceId, IReadOnlyDictionary<string, string?> verifiedInputs)
     {
@@ -3617,6 +3671,18 @@ internal sealed class RegistrySemanticRefreshBackend : ISemanticRefreshBackend
     {
         ArgumentNullException.ThrowIfNull(semanticEngines);
         _semanticEngines = semanticEngines;
+    }
+
+    /// <inheritdoc />
+    public void EnsureWorkspace(WorkspaceId workspaceId)
+    {
+        _semanticEngines.GetOrCreateEngine(workspaceId);
+    }
+
+    /// <inheritdoc />
+    public Task ReleaseWorkspaceAsync(WorkspaceId workspaceId)
+    {
+        return _semanticEngines.ReleaseWorkspaceAsync(workspaceId);
     }
 
     /// <inheritdoc />

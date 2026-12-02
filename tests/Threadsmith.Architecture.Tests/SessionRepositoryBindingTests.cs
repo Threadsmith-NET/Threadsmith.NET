@@ -147,6 +147,59 @@ public static class SessionRepositoryBindingTests
         Assert.Equal(1, output.Writes);
     }
 
+    [Fact]
+    public static async Task Successful_transition_releases_only_source_workspaces()
+    {
+        await using var fixture = new BindingFixture();
+        var ct = TestContext.Current.CancellationToken;
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        var source = fixture.Controller.SessionId;
+
+        await fixture.Controller.CreateNewSessionAsync(ct);
+
+        Assert.Equal(source, Assert.Single(fixture.ReleasedSessions));
+        Assert.NotEqual(source, fixture.Lifecycle.ActiveSession?.SessionId);
+    }
+
+    [Fact]
+    public static async Task Failed_transition_releases_only_prepared_destination()
+    {
+        await using var fixture = new BindingFixture();
+        var ct = TestContext.Current.CancellationToken;
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        var source = fixture.Controller.SessionId;
+        var failure = new InvalidOperationException("Activation rejected.");
+        fixture.Activation = _ => throw failure;
+
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Controller.CreateNewSessionAsync(ct)));
+
+        Assert.Equal(fixture.LastActivated, Assert.Single(fixture.ReleasedSessions));
+        Assert.NotEqual(source, fixture.LastActivated);
+        Assert.Equal(source, fixture.Lifecycle.ActiveSession?.SessionId);
+    }
+
+    [Fact]
+    public static async Task Failed_same_session_resume_preserves_source_workspaces()
+    {
+        await using var fixture = new BindingFixture();
+        var ct = TestContext.Current.CancellationToken;
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        var source = Assert.IsType<SessionCatalogEntry>(fixture.Lifecycle.ActiveSession);
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        fixture.Restorer.IsLegacy = true;
+        await fixture.Controller.ResumeSessionAsync(source.SessionId, ct);
+        Assert.False(fixture.Lifecycle.ActiveSession!.IsWritable);
+        fixture.ReleasedSessions.Clear();
+        var failure = new InvalidOperationException("Activation rejected.");
+        fixture.Activation = _ => throw failure;
+
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Controller.ResumeSessionAsync(source.SessionId, ct)));
+
+        Assert.Empty(fixture.ReleasedSessions);
+        Assert.Equal(source.SessionId, fixture.Lifecycle.ActiveSession?.SessionId);
+        Assert.False(fixture.Lifecycle.ActiveSession!.IsWritable);
+    }
+
     private sealed class BindingFixture : IAsyncDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "threadsmith-session-binding-" + Guid.NewGuid().ToString("N"));
@@ -177,7 +230,7 @@ public static class SessionRepositoryBindingTests
             Lifecycle = new SessionLifecycleApplication(
                 InitialRoot,
                 Store,
-                new EmptyRestorer(),
+                Restorer,
                 sessions,
                 Projections,
                 Events,
@@ -185,7 +238,16 @@ public static class SessionRepositoryBindingTests
                 new UnusedContextAssembler(),
                 new SessionUsageProjection(),
                 Models,
-                sessionActivated: entry => LastActivated = entry.SessionId);
+                sessionActivated: entry =>
+                {
+                    LastActivated = entry.SessionId;
+                    Activation?.Invoke(entry);
+                },
+                releaseSessionWorkspaces: (sessionId, _) =>
+                {
+                    ReleasedSessions.Add(sessionId);
+                    return Task.CompletedTask;
+                });
             var policy = new SessionPolicyBinding();
             policy.Publish(SecurityPolicyConfigurationLoader.Load(Paths(InitialRoot), Guid.NewGuid(), 1));
             var tools = new ToolStateManager(
@@ -220,6 +282,12 @@ public static class SessionRepositoryBindingTests
                 activeSession: () => Bindings.ActiveSessionId);
             Controller = new InteractionController(new InteractionPresenter(new CommandDispatcher([Lifecycle, repository]), Projections));
         }
+
+        internal List<SessionId> ReleasedSessions { get; } = [];
+
+        internal EmptyRestorer Restorer { get; } = new();
+
+        internal Action<SessionCatalogEntry>? Activation { get; set; }
 
         internal string InitialRoot { get; }
 
@@ -317,10 +385,12 @@ public static class SessionRepositoryBindingTests
 
     private sealed class EmptyRestorer : ISessionRestorer
     {
+        internal bool IsLegacy { get; set; }
+
         public async Task<SessionRestorationResult> RestoreAsync(SessionId sessionId, IProjectionStore projectionStore, CancellationToken cancellationToken = default)
         {
             await projectionStore.ApplyAsync(new SessionCreated(sessionId, DateTimeOffset.UnixEpoch, "saved"), cancellationToken);
-            return new SessionRestorationResult { SessionId = sessionId, ReplayedEvents = 1, MigratedEvents = 0, LegacyEvents = 0, IsLegacy = false, Succeeded = true };
+            return new SessionRestorationResult { SessionId = sessionId, ReplayedEvents = 1, MigratedEvents = 0, LegacyEvents = 0, IsLegacy = IsLegacy, Succeeded = true };
         }
     }
 

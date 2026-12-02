@@ -853,15 +853,20 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         ValidateCodeExploreRequest(request);
         using var timeout = new QueryTimeout(request.Limits.TimeoutMilliseconds, _timeProvider, cancellationToken);
         timeout.Token.ThrowIfCancellationRequested();
-        var engine = _registry.GetEngine(workspaceId);
-        var readiness = engine.CaptureCodeExploreReadinessSnapshot();
+        var engine = _registry.FindEngine(workspaceId);
+        var readiness = engine?.CaptureCodeExploreReadinessSnapshot()
+            ?? new CodeExploreReadinessSnapshot(null, new HashSet<ProjectId>(), SemanticConfidenceLevel.None, null, null, 0, 0);
         var queryInterpretation = InterpretCodeExploreQuery(request.Query);
         if (CreateInitialCodeExploreAvailability(readiness) is { } initialAvailability)
         {
             var unavailableScale = CreateUnknownCodeExploreRepositoryScale(
                 request.AssociatedArtifactPathAnchors.Count);
             request = ApplyCodeExploreAdaptiveDefaults(request, unavailableScale, out var unavailableBudget);
-            EnsureCurrent(engine, readiness.Generation);
+            if (engine is not null)
+            {
+                EnsureCurrent(engine, readiness.Generation);
+            }
+
             return CreateUnavailableCodeExploreResult(
                 readiness,
                 request,
@@ -870,6 +875,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 unavailableBudget);
         }
 
+        engine ??= _registry.GetEngine(workspaceId);
         var admittedSolution = readiness.Solution;
         var admittedGeneration = readiness.Generation;
         IReadOnlySet<ProjectId> candidateProjects;

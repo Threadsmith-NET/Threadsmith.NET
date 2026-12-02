@@ -499,6 +499,7 @@ public static class Milestone4Tests
             await using var projectionSubscription = events.Subscribe(projections.ApplyAsync);
             var sanitizer = new SecretOutputSanitizer();
             var evidence = new EvidenceStore(events, sanitizer);
+            await using var recordedEvidence = new EvidenceRecorder(events, evidence);
             var budget = new ExecutionBudget(new BudgetDimensions(
                 100000,
                 100,
@@ -538,7 +539,7 @@ public static class Milestone4Tests
                 new SubmitRequestCommand(sessionId, "Inspect then answer"));
             Assert.True(await dispatcher.DispatchAsync(new WaitForRunCommand(runId), TestContext.Current.CancellationToken));
 
-            var item = Assert.Single(evidence.Snapshot(sessionId));
+            var item = Assert.Single(recordedEvidence.Items);
             Assert.Equal(EvidenceKind.ToolResult, item.Kind);
             Assert.NotNull(item.Provenance.ToolInvocationId);
             Assert.Equal("tool:list_files", item.Provenance.Source);
@@ -660,6 +661,7 @@ public static class Milestone4Tests
             await using var events = new DomainEventStream();
             var sanitizer = new SecretOutputSanitizer();
             var evidence = new EvidenceStore(events, sanitizer);
+            await using var recordedEvidence = new EvidenceRecorder(events, evidence);
             var budget = new ExecutionBudget(new BudgetDimensions(100000, 100, TimeSpan.MaxValue));
             // Admit current fixed framing while keeping the first tool result larger than capacity.
             const int inputBudget = 3500;
@@ -703,7 +705,7 @@ public static class Milestone4Tests
                 dispatcher.DispatchAsync(new WaitForRunCommand(runId)));
             Assert.Contains("Tool continuation requires", exception.Message, StringComparison.Ordinal);
             Assert.Single(model.Requests);
-            var fullEvidence = Assert.Single(evidence.Snapshot(sessionId));
+            var fullEvidence = Assert.Single(recordedEvidence.Items);
             Assert.Contains("oversized-result", fullEvidence.Content, StringComparison.Ordinal);
             Assert.Equal(
                 ActiveTurnCompactionInspectionStatus.CapacityExceeded,
@@ -733,6 +735,7 @@ public static class Milestone4Tests
             await using var projectionSubscription = events.Subscribe(projections.ApplyAsync);
             var sanitizer = new SecretOutputSanitizer();
             var evidence = new EvidenceStore(events, sanitizer);
+            await using var recordedEvidence = new EvidenceRecorder(events, evidence);
             var budget = new ExecutionBudget(new BudgetDimensions(100000, 100, TimeSpan.MaxValue));
             var registry = new ToolRegistry([new DuplicatePolicyListTool(allowDuplicates) { InvalidArguments = invalidArguments }]);
             var pipeline = new ToolInvocationPipeline(
@@ -769,7 +772,7 @@ public static class Milestone4Tests
                 new SubmitRequestCommand(sessionId, "list twice then answer"));
             Assert.True(await dispatcher.DispatchAsync(new WaitForRunCommand(runId), TestContext.Current.CancellationToken));
 
-            var snapshot = evidence.Snapshot(sessionId);
+            var snapshot = recordedEvidence.Items;
             Assert.Equal(duplicateWithinResponse || invalidArguments ? 0 : allowDuplicates ? 2 : 1, snapshot.Count(item => item.Kind == EvidenceKind.ToolResult));
             Assert.Equal(invalidArguments ? 1 : 0, snapshot.Count(item => item.Kind == EvidenceKind.Failure));
             Assert.Equal(duplicateWithinResponse ? 2 : 3, model.Requests.Count);
@@ -944,6 +947,7 @@ public static class Milestone4Tests
             await using var subscription = events.Subscribe(projections.ApplyAsync);
             var sanitizer = new SecretOutputSanitizer();
             var evidence = new EvidenceStore(events, sanitizer);
+            await using var recordedEvidence = new EvidenceRecorder(events, evidence);
             var budget = new ExecutionBudget(new BudgetDimensions(100000, 100, TimeSpan.MaxValue));
             var registry = new ToolRegistry([new ListFilesTool(TestPromptLoader.Instance)]);
             var pipeline = new ToolInvocationPipeline(
@@ -996,7 +1000,7 @@ public static class Milestone4Tests
             var finalRequest = model.Requests[17];
             Assert.Contains(finalRequest.Tools, tool => tool.Name == "list_files");
             Assert.DoesNotContain(finalRequest.Tools, tool => tool.Name == "propose_plan");
-            Assert.Equal(17, evidence.Snapshot(sessionId).Count(item => item.Kind == EvidenceKind.ToolResult));
+            Assert.Equal(17, recordedEvidence.Items.Count(item => item.Kind == EvidenceKind.ToolResult));
         }
         finally
         {

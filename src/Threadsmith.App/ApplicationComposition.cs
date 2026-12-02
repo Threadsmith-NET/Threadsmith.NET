@@ -590,7 +590,8 @@ internal static class ApplicationComposition
                 delegateAgentsOptions.EnforceOperationalLimits ? delegateAgentsOptions.ProgressCheckpointTimeout : TimeSpan.Zero,
                 sanitizer: host.Sanitizer,
                 evidenceStore: persistence.EvidenceStore,
-                logger: host.LoggerFactory.CreateLogger<DelegationCoordinator>());
+                logger: host.LoggerFactory.CreateLogger<DelegationCoordinator>(),
+                usage: usage);
             var childModelSelection = new AgentModelSelector(
                 integration.Models.Catalog,
                 new DefaultModelSelectionPolicy(integration.Models.Catalog),

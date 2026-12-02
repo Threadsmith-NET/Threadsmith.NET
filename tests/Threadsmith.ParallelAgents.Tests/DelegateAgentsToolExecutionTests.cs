@@ -4,6 +4,7 @@ using System.Text.Json;
 using Threadsmith.Context;
 using Threadsmith.Core;
 using Threadsmith.Execution;
+using Threadsmith.Models;
 using Threadsmith.Telemetry;
 using Threadsmith.Tools;
 using Xunit;
@@ -190,6 +191,45 @@ public sealed partial class DelegateAgentsToolExecutionTests
         Assert.All(
             observed.OfType<AgentRunLifecycleObserved>(),
             domainEvent => Assert.True(domainEvent.Revision > 0));
+    }
+
+    /// <summary>Execution hands off final request metadata and retires only child transient status.</summary>
+    [Fact]
+    public async Task TerminalLifecycleRetiresChildStatusWithoutWorkspaceObserver()
+    {
+        await using var events = new DomainEventStream();
+        var observed = new List<AgentRunLifecycleObserved>();
+        await using var subscription = events.Subscribe((item, _) =>
+        {
+            if (item is AgentRunLifecycleObserved lifecycle)
+            {
+                observed.Add(lifecycle);
+            }
+
+            return Task.CompletedTask;
+        });
+        await using var scheduler = CreateScheduler();
+        var usage = new SessionUsageProjection();
+        var coordinator = new DelegationCoordinator(
+            scheduler,
+            new RecordingCheckpointStore(),
+            events,
+            timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow),
+            usage: usage);
+        var fixture = CreateTool(coordinator, new FixedRunnerFactory(new UsageResponseRunner(usage)));
+        var rootStatus = new AgentRequestStatus(null, ReasoningLevel.Low, 10, 100, 1);
+        usage.ObserveRequest(fixture.Context.SessionId, fixture.Context.RunId, rootStatus);
+
+        var execution = await fixture.Tool.ExecuteAsync(CreateInput(1), fixture.Context, TestContext.Current.CancellationToken);
+        var child = Assert.Single(observed, item => item.TerminalRequest is not null);
+        Assert.Equal(AgentRunStatus.Completed, child.Status);
+        Assert.Equal(21, child.TerminalRequest?.ContextTokens);
+        Assert.Equal(ReasoningLevel.High.Value, child.TerminalRequest?.Reasoning);
+        Assert.Null(usage.GetRequestStatus(fixture.Context.SessionId, child.ChildRunId));
+        Assert.Equal(rootStatus, usage.GetRequestStatus(fixture.Context.SessionId));
+        Assert.Equal(8, usage.GetOwnerSnapshot(fixture.Context.SessionId, child.ChildRunId).InputTokens);
+        Assert.Equal(8, usage.GetSnapshot(fixture.Context.SessionId).InputTokens);
+        Assert.Equal(DelegateAgentsStatus.Completed, execution.Value.Status);
     }
 
     /// <summary>Verifies legacy finding uncertainty uses the exact conditional prompt block.</summary>
@@ -1152,6 +1192,27 @@ public sealed partial class DelegateAgentsToolExecutionTests
         public IAgentAssignmentRunner Create(ToolExecutionContext parentContext)
         {
             return runner;
+        }
+    }
+
+    private sealed class UsageResponseRunner(SessionUsageProjection usage) : IAgentAssignmentRunner
+    {
+        public Task<AgentRunOutcome> RunAsync(
+            DelegationPlan plan,
+            AgentAssignment assignment,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            usage.RegisterChild(plan.Provenance.SessionId, assignment.ChildRunId);
+            usage.ObserveRequest(
+                plan.Provenance.SessionId,
+                assignment.ChildRunId,
+                new AgentRequestStatus(null, ReasoningLevel.High, 21, 100, 2));
+            usage.Observe(
+                plan.Provenance.SessionId,
+                new ModelRequestUsageId(assignment.ChildRunId, "child", 0, Guid.NewGuid()),
+                new ModelUsage(8, 2));
+            return Task.FromResult(CreateCompletedOutcome(plan, assignment));
         }
     }
 

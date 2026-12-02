@@ -59,8 +59,20 @@ public static partial class AgentWorkspaceTests
         usage.Observe(session, new ModelRequestUsageId(target.RunId, "child", 1, Guid.NewGuid()), new ModelUsage(1200, 80));
         var expectedUsage = usage.GetOwnerSnapshot(session, target.RunId);
 
-        // Act: complete without a refresh after the final observations.
-        await projection.ObserveAsync(lifecycle with { Status = status, Revision = 2 }, ct);
+        // Act: execution publishes immutable terminal metadata and retires the request before UI dequeue.
+        var terminalRequest = usage.GetRequestStatus(session, target.RunId)!;
+        var terminal = lifecycle with
+        {
+            Status = status,
+            Revision = 2,
+            TerminalRequest = new AgentTerminalRequestMetadata(
+                terminalRequest.ProfileId,
+                terminalRequest.Reasoning.Value,
+                terminalRequest.ContextTokens,
+                terminalRequest.ContextLimit),
+        };
+        usage.RetireRequestStatus(session, target.RunId);
+        await projection.ObserveAsync(terminal, ct);
 
         // Assert at the awaited projection ownership boundary.
         var retained = views.Ordered.Single(view => view.Snapshot?.Target == target).Snapshot!;
@@ -78,7 +90,7 @@ public static partial class AgentWorkspaceTests
         Assert.Null(usage.GetRequestStatus(session, target.RunId));
 
         // An authoritative correction must not erase metadata after request status was retired.
-        await projection.ObserveAsync(lifecycle with { Status = AgentRunStatus.Failed, Revision = 3 }, ct);
+        await projection.ObserveAsync(terminal with { Status = AgentRunStatus.Failed, Revision = 3, TerminalRequest = null }, ct);
         var corrected = views.Ordered.Single(view => view.Snapshot?.Target == target).Snapshot!;
         Assert.Equal(retained with { State = AgentRunStatus.Failed, Revision = 3 }, corrected);
     }

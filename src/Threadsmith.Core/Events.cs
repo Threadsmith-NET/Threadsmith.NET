@@ -799,6 +799,9 @@ public sealed record DelegationCheckpointWritten(
     public ToolInvocationId? ToolInvocationId { get; init; }
 }
 
+/// <summary>Scalar request metadata handed to terminal presentation before transient status is retired.</summary>
+public sealed record AgentTerminalRequestMetadata(ModelProfileId? ProfileId, string Reasoning, long? ContextTokens, long? ContextLimit);
+
 /// <summary>One child reached an observable lifecycle state.</summary>
 public sealed record AgentRunLifecycleObserved(
     SessionId SessionId,
@@ -810,7 +813,12 @@ public sealed record AgentRunLifecycleObserved(
     AgentRunStatus Status,
     int Generation,
     string Reason,
-    long Revision = 1) : DomainEvent(SessionId, OccurredAt);
+    long Revision = 1) : DomainEvent(SessionId, OccurredAt)
+{
+    /// <summary>Live-only final request detail, captured before execution retires transient child status.</summary>
+    [JsonIgnore]
+    public AgentTerminalRequestMetadata? TerminalRequest { get; init; }
+}
 
 /// <summary>Identifies the instructions available when a child starts.</summary>
 public enum AgentInstructionSource

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Context;
 using Threadsmith.Core;
+using Threadsmith.Models;
 using Threadsmith.Telemetry;
 
 /// <summary>Conservative configured limits for in-process child scheduling.</summary>
@@ -979,6 +980,7 @@ public sealed class DelegationCoordinator :
     private readonly ConcurrentDictionary<DelegationId, ActiveDelegation> _active = new();
     private readonly IDelegationCheckpointStore _checkpoints;
     private readonly IDomainEventStream _events;
+    private readonly SessionUsageProjection? _usage;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _progressCheckpointTimeout;
     private readonly IAgentRunScheduler _scheduler;
@@ -995,7 +997,8 @@ public sealed class DelegationCoordinator :
         TimeProvider? timeProvider = null,
         IOutputSanitizer? sanitizer = null,
         IEvidenceStore? evidenceStore = null,
-        ILogger<DelegationCoordinator>? logger = null)
+        ILogger<DelegationCoordinator>? logger = null,
+        SessionUsageProjection? usage = null)
     {
         ArgumentNullException.ThrowIfNull(scheduler);
         ArgumentNullException.ThrowIfNull(checkpoints);
@@ -1012,6 +1015,7 @@ public sealed class DelegationCoordinator :
         _sanitizer = sanitizer ?? new SecretOutputSanitizer();
         _checkpoints = checkpoints;
         _events = events;
+        _usage = usage;
         _progressCheckpointTimeout = effectiveProgressTimeout;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
@@ -1336,19 +1340,34 @@ public sealed class DelegationCoordinator :
                 await active.Instructions.ObserveAssignmentAsync(outcome.AssignmentId, cancellationToken);
             }
 
-            await _events.PublishAsync(
-                new AgentRunLifecycleObserved(
-                    checkpoint.Provenance.SessionId,
-                    DateTimeOffset.UtcNow,
-                    checkpoint.DelegationId,
-                    outcome.AssignmentId,
-                    outcome.ChildRunId,
-                    outcome.Role,
-                    outcome.Status,
-                    outcome.Generation,
-                    outcome.Reason,
-                    checkpoint.Revision),
-                cancellationToken);
+            var terminal = outcome.Status is AgentRunStatus.Completed or AgentRunStatus.Failed or AgentRunStatus.Cancelled or AgentRunStatus.Discarded;
+            var request = terminal ? _usage?.GetRequestStatus(checkpoint.Provenance.SessionId, outcome.ChildRunId) : null;
+            AgentTerminalRequestMetadata? terminalRequest = null;
+            if (request is not null)
+            {
+                terminalRequest = new AgentTerminalRequestMetadata(
+                    request.ProfileId, request.Reasoning.Value, request.ContextTokens, request.ContextLimit);
+            }
+
+            var lifecycle = new AgentRunLifecycleObserved(
+                checkpoint.Provenance.SessionId,
+                DateTimeOffset.UtcNow,
+                checkpoint.DelegationId,
+                outcome.AssignmentId,
+                outcome.ChildRunId,
+                outcome.Role,
+                outcome.Status,
+                outcome.Generation,
+                outcome.Reason,
+                checkpoint.Revision)
+            {
+                TerminalRequest = terminalRequest,
+            };
+            await _events.PublishAsync(lifecycle, cancellationToken);
+            if (terminal)
+            {
+                _usage?.RetireRequestStatus(checkpoint.Provenance.SessionId, outcome.ChildRunId);
+            }
         }
 
         return true;

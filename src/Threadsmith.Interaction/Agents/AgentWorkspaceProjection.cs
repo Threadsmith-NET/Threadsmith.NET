@@ -264,17 +264,24 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         }
     }
 
-    private AgentPresentationSnapshot ProjectMetadata(AgentPresentationSnapshot snapshot)
+    private AgentPresentationSnapshot ProjectMetadata(AgentPresentationSnapshot snapshot, AgentTerminalRequestMetadata? terminalRequest = null)
     {
-        var request = _usage?.GetRequestStatus(_session, snapshot.Target.RunId);
-        var profile = request is null ? null : _models?.Profiles.FirstOrDefault(profile => profile.Id == request.ProfileId);
+        var metadata = terminalRequest;
+        if (metadata is null && _usage?.GetRequestStatus(_session, snapshot.Target.RunId) is { } request)
+        {
+            metadata = new AgentTerminalRequestMetadata(
+                request.ProfileId, request.Reasoning.Value, request.ContextTokens, request.ContextLimit);
+        }
+
+        var profile = metadata is null ? null : _models?.Profiles.FirstOrDefault(profile => profile.Id == metadata.ProfileId);
+        var reasoning = metadata is not null && ReasoningLevel.TryParse(metadata.Reasoning, out var level) ? level : default;
         return snapshot with
         {
-            Model = request is null ? null : profile?.Name ?? "Model unavailable",
+            Model = metadata is null ? null : profile?.Name ?? "Model unavailable",
             ProviderName = profile?.ProviderName ?? profile?.Provider,
-            Reasoning = request?.Reasoning ?? default,
-            ContextTokens = request?.ContextTokens,
-            ContextLimit = request?.ContextLimit,
+            Reasoning = reasoning,
+            ContextTokens = metadata?.ContextTokens,
+            ContextLimit = metadata?.ContextLimit,
             Usage = _usage?.GetOwnerSnapshot(_session, snapshot.Target.RunId),
         };
     }
@@ -423,14 +430,15 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 var terminalSnapshot = _terminal.GetValueOrDefault(target)
                     ?? new AgentPresentationSnapshot(target, _names.Allocate(target, lifecycle.Role), lifecycle.Role, lifecycle.Status, lifecycle.Revision);
                 _names.Release(target);
-                _terminal[target] = terminalSnapshot with { State = lifecycle.Status, Revision = lifecycle.Revision };
+                _terminal[target] = lifecycle.TerminalRequest is null
+                    ? terminalSnapshot with { State = lifecycle.Status, Revision = lifecycle.Revision }
+                    : ProjectMetadata(terminalSnapshot with { State = lifecycle.Status, Revision = lifecycle.Revision }, lifecycle.TerminalRequest);
                 await PresentOutcomeAsync(_terminal[target], lifecycle.Reason, revision > 0, cancellationToken);
                 if (revision > 0)
                 {
                     await _workspace.PresentAgentAsync(_terminal[target], cancellationToken);
                 }
 
-                _usage?.RetireRequestStatus(_session, lifecycle.ChildRunId);
                 return;
             }
 
@@ -454,12 +462,11 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         {
             await FlushAsync(state, cancellationToken);
             state.Operations.Observe(new RunCompleted(_session, lifecycle.OccurredAt, lifecycle.ChildRunId, false));
-            state.Snapshot = ProjectMetadata(state.Snapshot) with { ToolActivities = [] };
+            state.Snapshot = ProjectMetadata(state.Snapshot, lifecycle.TerminalRequest) with { ToolActivities = [] };
             _terminal[target] = state.Snapshot;
             await PresentOutcomeAsync(state.Snapshot, lifecycle.Reason, false, cancellationToken);
             _children.Remove(lifecycle.ChildRunId);
             _names.Release(target);
-            _usage?.RetireRequestStatus(_session, lifecycle.ChildRunId);
             foreach (var key in _tools.Where(pair => pair.Value.RunId == lifecycle.ChildRunId).Select(pair => pair.Key).ToArray())
             {
                 _tools.Remove(key);

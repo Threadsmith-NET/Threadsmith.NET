@@ -72,28 +72,6 @@ dotnet --version
    git switch -c fix/short-description
    ```
 
-### Develop against a local TUIKit checkout
-
-Normal builds currently use the repository-pinned `1.13.1-threadsmith.1` patched
-TUIKit package. Its source revision and build instructions are recorded in the
-[package provenance](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/eng/packages/README.md).
-The following override is only needed to test additional library changes.
-
-Set `TUIKitProjectPath` to the absolute path of the fork's `src/TUIKit/TUIKit.csproj`
-(not its solution). This replaces the frontend's TUIKit package reference with a
-project reference, so builds include your local library changes:
-
-```powershell
-$tuiKitProject = 'C:/path/to/TUIKit/src/TUIKit/TUIKit.csproj'
-dotnet build src/Threadsmith.App/Threadsmith.App.csproj "-p:TUIKitProjectPath=$tuiKitProject"
-dotnet run --project src/Threadsmith.App/Threadsmith.App.csproj --no-build
-```
-
-Pass the same property to subsequent restore, build, test, or publish commands
-while using the fork. To return to the centrally pinned NuGet package, build
-again without the property, allowing restore to run. The override affects source
-builds; it does not replace an installed Threadsmith executable.
-
 ## Repository standards
 
 Before changing files:

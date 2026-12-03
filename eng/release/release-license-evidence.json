@@ -837,14 +837,10 @@
     },
     {
       "id": "TUIKit",
-      "version": "1.13.1-threadsmith.1",
+      "version": "1.14.0",
       "scope": "bundled-package",
-      "provenance": "https://github.com/mmike87/TUIKit/tree/36c0eb74882f4295c5c8020febb38d69e4a076ce",
-      "sourceRevision": "5917ecbd21f16422c7deb1cb82a80b877f348c7a",
-      "equivalentPublishedSourceRevision": "36c0eb74882f4295c5c8020febb38d69e4a076ce",
-      "sourceTree": "dd294d3ce068ab0347ee8e29e9ff5fe822f848be",
-      "packageArchive": "../packages/TUIKit.1.13.1-threadsmith.1.nupkg",
-      "packageSha512": "mEytZpoQds3XoYnOIePVEgntyRG+uQtKYgoW5Oj5uYXMvOL8hAb3GsTwySXxX78GQb8hmt830xcGpLzLYVG7Bg==",
+      "provenance": "https://www.nuget.org/packages/TUIKit/1.14.0",
+      "packageSha512": "ltV/1A0f14V9f80h89NFF1oPFdRdLWdbrl+S7jOxXH27xNg5AL3FRT87KjytdJZjg2JZA4rFJA570PnjBOC2iQ==",
       "licenseExpression": "MIT",
       "licenseConcluded": "NOASSERTION",
       "licenseText": "legal/TUIKit-1.11.2/TUIKit-LICENSE.txt",
@@ -854,7 +850,7 @@
         "legal/TUIKit-1.11.2/TUIKit-font-removed.txt",
         "legal/TUIKit-1.11.2/TUIKit-font-headers.txt"
       ],
-      "noticeTreatment": "Patched fork built at the recorded source revision. The MIT license, attribution, removal notice, and all 133 embedded FIGlet resources match the recorded 1.11.2 inventory byte-for-byte. Preserve that inventory and WTFPL v2 text. MIT is the declared code license; the mixed embedded font inventory is not relabeled MIT.",
+      "noticeTreatment": "Official NuGet release 1.14.0. Retain the reviewed TUIKit MIT code license and separate FIGlet font attribution, removal notice, and WTFPL v2 text from the recorded 1.11.2 inventory; the mixed embedded font inventory is not relabeled MIT.",
       "reviewState": "approved",
       "copyrightText": "Copyright (c) 2026 Joel Christner; embedded font authors are identified in the accompanying headers and attribution.",
       "supplementalLicenseExpressions": [

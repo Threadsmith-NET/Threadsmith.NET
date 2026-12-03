@@ -69,6 +69,60 @@ public static class ListFilesTraversalTests
         Assert.Equal("analysis/result.md", Assert.Single(nested.Value.Files).Path);
     }
 
+    /// <summary>External listings require the same explicit read-folder grant as file reads.</summary>
+    [Fact]
+    public static async Task ExternalReadFolderListsAbsolutePathsOnlyWhenGranted()
+    {
+        using var fixture = new Fixture();
+        var external = Directory.CreateDirectory(Path.Combine(
+            TestTemporaryPath.PhysicalPath(), "threadsmith-list-external-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var document = Path.Combine(external, "document.txt");
+            await File.WriteAllTextAsync(document, "fixture", TestContext.Current.CancellationToken);
+            var tool = new ListFilesTool(TestPromptLoader.Instance);
+            var request = new ListFilesInput { Path = external };
+            Assert.False(new DefaultPolicyEngine().Evaluate(tool, request, fixture.Context.Invocation).IsAllowed);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => tool.ExecuteAsync(request, fixture.Context, TestContext.Current.CancellationToken));
+
+            var invocation = fixture.Context.Invocation with
+            {
+                SecurityPolicy = new EffectiveSessionPolicy
+                {
+                    BindingId = Guid.NewGuid(),
+                    Generation = 1,
+                    RepositoryPath = fixture.Repository,
+                    Fingerprint = "test",
+                    ReadFolders = [external],
+                },
+            };
+            var context = fixture.Context with { Invocation = invocation };
+            Assert.True(new DefaultPolicyEngine().Evaluate(tool, request, invocation).IsAllowed);
+            var listing = await tool.ExecuteAsync(request, context, TestContext.Current.CancellationToken);
+            Assert.Equal(document, Assert.Single(listing.Value.Files).Path);
+
+            var fileRequest = new ListFilesInput { Path = document };
+            Assert.True(new DefaultPolicyEngine().Evaluate(tool, fileRequest, invocation).IsAllowed);
+            var singleFile = await tool.ExecuteAsync(fileRequest, context, TestContext.Current.CancellationToken);
+            Assert.Equal(document, Assert.Single(singleFile.Value.Files).Path);
+        }
+        finally
+        {
+            Directory.Delete(external, recursive: true);
+        }
+    }
+
+    /// <summary>Listing a known repository file does not require an enclosing directory listing.</summary>
+    [Fact]
+    public static async Task ExplicitFilePathListsOneReadableFile()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("src/file.cs");
+        var result = await new ListFilesTool(TestPromptLoader.Instance).ExecuteAsync(
+            new ListFilesInput { Path = "src/file.cs" }, fixture.Context, TestContext.Current.CancellationToken);
+        Assert.Equal("src/file.cs", Assert.Single(result.Value.Files).Path);
+    }
+
     /// <summary>Cancellation still propagates at the real tool traversal boundary.</summary>
     [Fact]
     public static async Task CanceledListingThrowsWhenTraversingIncludedFiles()

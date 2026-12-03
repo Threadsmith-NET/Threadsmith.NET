@@ -615,7 +615,7 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 
 | File | What Threadsmith uses it for | Placeholders |
 |---|---|---|
-| `Tool-list_files-Description.md` | Repository and explicit scratchpad listing guidance, scratchpad-relative output paths, and clamped `maximumEntries` hint semantics. | `None` |
+| `Tool-list_files-Description.md` | Readable repository, scratchpad, and granted external folder listing guidance, output path projections, and clamped `maximumEntries` hint semantics. | `None` |
 
 #### `nuget_health` family
 

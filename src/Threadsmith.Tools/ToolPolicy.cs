@@ -143,7 +143,7 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
                 // Only the compiled direct-write capability can use its separate folder grant.
                 _ = ConfiguredTool.Unwrap(tool) is WriteFileTool writeFile
                     ? writeFile.ValidatePath(resourcePath, context)
-                                        : ConfiguredTool.Unwrap(tool) is ReadFileTool
+                                        : ConfiguredTool.Unwrap(tool) is ReadFileTool or ListFilesTool
                         ? ScriptFilePolicy.ValidateRead(resourcePath, context)
                         : ConfiguredTool.Unwrap(tool) is RunProcessTool && ToolPathRules.IsWithinScratchpad(resourcePath, context)
                             ? ToolPathRules.NormalizeScratchpadPath(resourcePath, context)

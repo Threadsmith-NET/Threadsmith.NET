@@ -20,7 +20,7 @@ public sealed record ListFilesInput : IConceptToolInput
 
     private string _path = ".";
 
-    /// <summary>Repository-relative directory, including an active scratchpad; omitted, null, or blank paths use the repository root.</summary>
+    /// <summary>Readable file or directory; omitted, null, or blank paths use the repository root.</summary>
     public string Path
     {
         get => _path;
@@ -79,15 +79,18 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
         CancellationToken cancellationToken = default)
     {
         var caseContext = new RepositoryPathCaseContext(context.Invocation.RepositoryPath);
-        var root = ToolPathRules.NormalizeAndValidateForTool(input.Path, context.Invocation, Definition.Id, caseContext: caseContext);
+        var root = ScriptFilePolicy.ValidateRead(input.Path, context.Invocation);
         var scratchpadListing = ToolPathRules.IsWithinScratchpad(root, context.Invocation, caseContext: caseContext);
+        var repositoryListing = RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, root, caseContext: caseContext);
         var projectionRoot = scratchpadListing
             ? context.Invocation.Scratchpad.RootPath ?? throw new UnauthorizedAccessException("The session scratchpad is unavailable.")
             : context.Invocation.RepositoryPath;
         var maximumEntries = ResolveMaximumEntries(input);
         var files = new List<RepositoryFileEntry>();
         var truncated = false;
-        foreach (var path in EnumerateFiles(root))
+        var singleFile = File.Exists(root);
+        IEnumerable<string> candidates = singleFile ? [root] : EnumerateFiles(root);
+        foreach (var path in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!scratchpadListing && ToolPathRules.IsWithinScratchpad(path, context.Invocation, caseContext: caseContext))
@@ -95,15 +98,23 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
                 continue;
             }
 
-            var relative = Path.GetRelativePath(projectionRoot, path)
-                .Replace('\\', '/');
-            if (relative.Split('/').Any(segment => segment is ".git" or "bin" or "obj")
-                || ToolPathRules.ContainsReservedWindowsDeviceName(relative))
+            var displayPath = repositoryListing || scratchpadListing
+                ? Path.GetRelativePath(projectionRoot, path).Replace('\\', '/')
+                : path;
+            var scopedPath = repositoryListing || scratchpadListing
+                ? displayPath
+                : singleFile ? Path.GetFileName(path) : Path.GetRelativePath(root, path).Replace('\\', '/');
+            if ((!singleFile && scopedPath.Split('/').Any(segment => segment is ".git" or "bin" or "obj"))
+                || ToolPathRules.ContainsReservedWindowsDeviceName(scopedPath))
             {
                 continue;
             }
 
-            if (!scratchpadListing && ToolPathRules.IsProhibited(relative, context.Invocation.ProhibitedPaths, context.Invocation.RepositoryPath, caseContext))
+            try
+            {
+                _ = ScriptFilePolicy.ValidateRead(path, context.Invocation);
+            }
+            catch (UnauthorizedAccessException)
             {
                 continue;
             }
@@ -115,7 +126,7 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
             }
 
             var info = new FileInfo(path);
-            files.Add(new RepositoryFileEntry(relative, info.Length, info.LastWriteTimeUtc));
+            files.Add(new RepositoryFileEntry(displayPath, info.Length, info.LastWriteTimeUtc));
         }
 
         var output = new ListFilesOutput(files, truncated);

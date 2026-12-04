@@ -66,6 +66,8 @@ public sealed partial class SessionApplication :
     private readonly UserQuestionCoordinator? _userQuestions;
     private readonly IOutputSanitizer _sanitizer;
     private readonly ConcurrentDictionary<SessionId, LiveSession> _sessions = new();
+    private readonly ConcurrentDictionary<SessionId, SemaphoreSlim> _goalGates = new();
+    private readonly ISessionLifecycleStore? _sessionLifecycleStore;
     private readonly Func<SessionId, CancellationToken, Task<ToolInvocationContext>>?
         _toolContextFactory;
 
@@ -131,6 +133,21 @@ public sealed partial class SessionApplication :
         }
 
         _sessions.AddOrUpdate(sessionId, new LiveSession(isWritable), (_, existing) => existing with { IsWritable = isWritable });
+    }
+
+    /// <summary>Hydrates durable goal state before the resumed session is published.</summary>
+    public void RegisterRestoredSession(SessionCatalogEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        RegisterRestoredSession(entry.SessionId, entry.IsWritable);
+        var restored = new LiveSession(
+            entry.IsWritable,
+            entry.Goal,
+            entry.GoalRevision,
+            entry.Goal is null ? null : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var previous = _sessions[entry.SessionId];
+        _sessions[entry.SessionId] = restored;
+        previous.GoalReplaced?.TrySetResult();
     }
 
     /// <inheritdoc />
@@ -203,7 +220,8 @@ public sealed partial class SessionApplication :
         UserQuestionCoordinator? userQuestions = null,
         IReceiptEvidenceStore? receiptEvidenceStore = null,
         IModelProvider? goalAssessmentProvider = null,
-        TimeProvider? outputClock = null)
+        TimeProvider? outputClock = null,
+        ISessionLifecycleStore? sessionLifecycleStore = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         _receiptEvidenceStore = receiptEvidenceStore;
@@ -221,6 +239,7 @@ public sealed partial class SessionApplication :
         }
 
         _events = events;
+        _sessionLifecycleStore = sessionLifecycleStore;
         _outputClock = outputClock ?? TimeProvider.System;
         _userQuestions = userQuestions;
         _model = model;
@@ -534,7 +553,7 @@ public sealed partial class SessionApplication :
     }
 
     /// <inheritdoc />
-    public Task<SessionGoalResult> HandleAsync(SessionGoalCommand command, CancellationToken cancellationToken = default)
+    public async Task<SessionGoalResult> HandleAsync(SessionGoalCommand command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
         if (command.Action == SessionGoalAction.Set)
@@ -547,9 +566,10 @@ public sealed partial class SessionApplication :
             throw new ArgumentException("Invalid goal operation.", nameof(command));
         }
 
-        while (true)
+        var gate = _goalGates.GetOrAdd(command.SessionId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
             if (!_sessions.TryGetValue(command.SessionId, out var session))
             {
                 throw new InvalidOperationException("The session does not exist.");
@@ -557,7 +577,7 @@ public sealed partial class SessionApplication :
 
             if (command.Action == SessionGoalAction.Show)
             {
-                return Task.FromResult(new SessionGoalResult(session.Goal is null ? null : _sanitizer.Sanitize(session.Goal)));
+                return new SessionGoalResult(session.Goal is null ? null : _sanitizer.Sanitize(session.Goal));
             }
 
             if (!session.IsWritable && command.Action == SessionGoalAction.Set)
@@ -566,13 +586,16 @@ public sealed partial class SessionApplication :
             }
 
             var next = session with { Goal = command.Text, GoalRevision = checked(session.GoalRevision + 1), GoalReplaced = command.Text is null ? null : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
-            if (_sessions.TryUpdate(command.SessionId, next, session))
-            {
-                session.GoalReplaced?.TrySetResult();
-                return Task.FromResult(new SessionGoalResult(
-                    next.Goal is null ? null : _sanitizer.Sanitize(next.Goal),
-                    WasCancelled: next.Goal is null && session.Goal is not null));
-            }
+            await PersistGoalAsync(command.SessionId, session.GoalRevision, next.Goal, cancellationToken);
+            _sessions[command.SessionId] = next;
+            session.GoalReplaced?.TrySetResult();
+            return new SessionGoalResult(
+                next.Goal is null ? null : _sanitizer.Sanitize(next.Goal),
+                WasCancelled: next.Goal is null && session.Goal is not null);
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 
@@ -580,6 +603,22 @@ public sealed partial class SessionApplication :
     internal void UnregisterPreparedSession(SessionId sessionId)
     {
         _sessions.TryRemove(sessionId, out _);
+    }
+
+    private async Task PersistGoalAsync(SessionId sessionId, long revision, string? goal, CancellationToken cancellationToken)
+    {
+        if (_sessionLifecycleStore is not null
+            && !await _sessionLifecycleStore.TryUpdateGoalAsync(sessionId, revision, goal is null ? null : _sanitizer.Sanitize(goal), cancellationToken))
+        {
+            // Reject stale writers rather than applying their decision to a newer goal.
+            var current = await _sessionLifecycleStore.GetAsync(sessionId, cancellationToken);
+            if (current is not null)
+            {
+                RegisterRestoredSession(current);
+            }
+
+            throw new InvalidOperationException("The durable goal changed or its session is missing. The goal operation was not accepted.");
+        }
     }
 
     private sealed record LiveSession(bool IsWritable, string? Goal = null, long GoalRevision = 0, TaskCompletionSource? GoalReplaced = null);

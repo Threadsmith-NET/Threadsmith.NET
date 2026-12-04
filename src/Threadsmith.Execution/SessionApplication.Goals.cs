@@ -132,7 +132,7 @@ public sealed partial class SessionApplication
                         || registration.Task.Intent.Contains(GoalUnfinishedStatement, StringComparison.OrdinalIgnoreCase)
                         || registration.MemoryCurrentInstruction?.Contains(GoalUnfinishedStatement, StringComparison.OrdinalIgnoreCase) == true);
             }
-            else if (lastLine == GoalFinishedStatement || reply.Length == 0)
+            else if (lastLine == GoalFinishedStatement)
             {
                 moreWork = false;
             }
@@ -162,7 +162,7 @@ public sealed partial class SessionApplication
 
             if (moreWork is null)
             {
-                await ShowGoalResultAsync(round, "Goal paused: the previous continuation check is still closing. The goal remains active.", cancellationToken);
+                await ShowGoalResultAsync(round, "Goal paused: completion could not be confirmed. The goal remains active.", cancellationToken);
                 return false;
             }
 
@@ -170,55 +170,68 @@ public sealed partial class SessionApplication
             var terminal = !moreWork.Value;
             var otherFeedbackReviewer = false;
             var feedbackPending = false;
-            if (!_steering.AtGoalBoundary(
-                round.RunId,
-                _ => !pause.IsCompleted && !cancellationToken.IsCancellationRequested
-                && (terminal
-                    ? registration.CancellationLifetime.TryCommitTerminal(TryFinishGoal)
-                    : _sessions.TryGetValue(sessionId, out var latest) && latest.GoalReplaced == replaced),
-                terminal))
+            var goalGate = _goalGates.GetOrAdd(sessionId, static _ => new SemaphoreSlim(1, 1));
+            await goalGate.WaitAsync(cancellationToken);
+            try
             {
-                if (otherFeedbackReviewer)
+                if (!_steering.AtGoalBoundary(
+                    round.RunId,
+                    _ => !pause.IsCompleted && !cancellationToken.IsCancellationRequested
+                    && (terminal
+                        ? registration.CancellationLifetime.TryCommitTerminal(TryFinishGoal)
+                        : _sessions.TryGetValue(sessionId, out var latest) && latest.GoalReplaced == replaced),
+                    terminal))
                 {
-                    await ShowGoalResultAsync(round, "Goal paused: another run is reviewing new edit diagnostics.", cancellationToken);
-                    return false;
-                }
-
-                if (feedbackPending)
-                {
-                    if (_limits.MaxModelRounds > 0 && round.ModelRound >= _limits.MaxModelRounds)
+                    if (otherFeedbackReviewer)
                     {
-                        await ShowGoalResultAsync(round, "Goal paused: new edit diagnostics need review before the goal can finish.", cancellationToken);
+                        await ShowGoalResultAsync(round, "Goal paused: another run is reviewing new edit diagnostics.", cancellationToken);
                         return false;
                     }
 
-                    // The usual work-round boundary delivers the newer feedback. Do not
-                    // spend an automatic continuation on an outstanding review obligation.
-                    RetainAnswer();
-                    return true;
+                    if (feedbackPending)
+                    {
+                        if (_limits.MaxModelRounds > 0 && round.ModelRound >= _limits.MaxModelRounds)
+                        {
+                            await ShowGoalResultAsync(round, "Goal paused: new edit diagnostics need review before the goal can finish.", cancellationToken);
+                            return false;
+                        }
+
+                        // The usual work-round boundary delivers the newer feedback. Do not
+                        // spend an automatic continuation on an outstanding review obligation.
+                        RetainAnswer();
+                        return true;
+                    }
+
+                    continue;
                 }
 
-                continue;
-            }
-
-            bool TryFinishGoal()
-            {
-                if (!_sessions.TryGetValue(sessionId, out var latest) || latest.GoalReplaced != replaced)
+                bool TryFinishGoal()
                 {
+                    if (!_sessions.TryGetValue(sessionId, out var latest) || latest.GoalReplaced != replaced)
+                    {
+                        return false;
+                    }
+
+                    otherFeedbackReviewer = _sourceEdits?.IsGoalFeedbackClaimedByAnotherRun(sessionId, round.RunId) == true;
+                    feedbackPending = !otherFeedbackReviewer && _sourceEdits?.HasUnreviewedGoalFeedback(sessionId, round.RunId) == true;
+                    return !otherFeedbackReviewer && !feedbackPending;
+                }
+
+                if (terminal)
+                {
+                    // Terminal arbitration wins before I/O, but no completion is published or
+                    // live goal cleared until the durable revision has committed successfully.
+                    await PersistGoalAsync(sessionId, goal.GoalRevision, null, cancellationToken);
+                    var latest = _sessions[sessionId];
+                    _sessions[sessionId] = latest with { Goal = null, GoalReplaced = null, GoalRevision = checked(latest.GoalRevision + 1) };
+                    replaced.TrySetResult();
+                    registration.GoalResultCommitted = true;
                     return false;
                 }
-
-                otherFeedbackReviewer = _sourceEdits?.IsGoalFeedbackClaimedByAnotherRun(sessionId, round.RunId) == true;
-                feedbackPending = !otherFeedbackReviewer && _sourceEdits?.HasUnreviewedGoalFeedback(sessionId, round.RunId) == true;
-                return !otherFeedbackReviewer && !feedbackPending
-                    && _sessions.TryUpdate(sessionId, latest with { Goal = null, GoalReplaced = null, GoalRevision = checked(latest.GoalRevision + 1) }, latest);
             }
-
-            if (terminal)
+            finally
             {
-                replaced.TrySetResult();
-                registration.GoalResultCommitted = true;
-                return false;
+                goalGate.Release();
             }
 
             if (_limits.MaxModelRounds > 0 && round.ModelRound >= _limits.MaxModelRounds)
@@ -353,8 +366,8 @@ public sealed partial class SessionApplication
             var request = PrepareGoalStatusRequest(provider, template, system, _sanitizer.Sanitize(reply), cancellationToken);
             if (request is null)
             {
-                // Without a complete statement to classify, a normal final reply ends the goal.
-                return false;
+                // Missing or unclassifiable output is not evidence that the goal is complete.
+                return null;
             }
 
             // Admit the assessment and join its before-hook unless steering or goal replacement retires it.
@@ -585,7 +598,7 @@ public sealed partial class SessionApplication
         }
     }
 
-    private static async Task<bool> ReadStatusAsync(IModelProvider provider, ModelStreamRequest request, Action<ModelUsage> observeUsage, CancellationToken cancellationToken)
+    private static async Task<bool?> ReadStatusAsync(IModelProvider provider, ModelStreamRequest request, Action<ModelUsage> observeUsage, CancellationToken cancellationToken)
     {
         var text = new StringBuilder();
         ModelFinishReason? finish = null;
@@ -615,6 +628,8 @@ public sealed partial class SessionApplication
                     return false;
                 case "CONTINUE":
                     return true;
+                case "WAIT":
+                    return null;
             }
         }
 

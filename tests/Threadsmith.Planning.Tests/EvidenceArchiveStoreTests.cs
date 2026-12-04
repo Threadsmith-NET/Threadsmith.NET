@@ -450,12 +450,14 @@ public static class EvidenceArchiveStoreTests
     }
 
     /// <summary>A queued admission creates no sanitized payload copy, and cancellation releases it before preparation.</summary>
-    [Fact]
-    public static async Task QueuedAdmissionWaitsBeforePreparingPayload()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public static async Task QueuedAdmissionWaitsBeforePreparingPayload(bool cancelAfterAcquisition)
     {
-        // Arrange
+        // Arrange: no subscribers or real-clock deadlines; retain the actual publication tasks.
         var ct = TestContext.Current.CancellationToken;
-        await using var events = new DomainEventStream();
+        await using var events = new TrackingEventStream();
         var archive = new ArchiveFake();
         var sanitizer = new RecordingSanitizer();
         var store = new EvidenceStore(events, sanitizer, archive: archive);
@@ -472,15 +474,36 @@ public static class EvidenceArchiveStoreTests
         await staged.Task.WaitAsync(ct);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
-        // Act: the first stage owns the archive gate until the explicit release below.
-        var secondAdmission = store.AddAsync(second, cancellation.Token);
-        await cancellation.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => secondAdmission.WaitAsync(ct));
-        archive.AfterStage = null;
-        resume.SetResult();
-        await firstAdmission;
+        // Act: force both orders at the gate, including cancellation after successful acquisition
+        // but before the acquired-gate continuation may prepare the second payload.
+        var handoff = new PausedContinuationContext();
+        var secondAdmission = cancelAfterAcquisition
+            ? handoff.Run(() => store.AddAsync(second, cancellation.Token))
+            : store.AddAsync(second, cancellation.Token);
+        try
+        {
+            if (cancelAfterAcquisition)
+            {
+                archive.AfterStage = null;
+                resume.TrySetResult();
+                await firstAdmission;
+                await handoff.WaitForPostAsync(ct);
+            }
 
-        // Assert: snapshots are taken only after both producers settle.
+            await cancellation.CancelAsync();
+        }
+        finally
+        {
+            archive.AfterStage = null;
+            resume.TrySetResult();
+            handoff.Release();
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => secondAdmission.WaitAsync(ct));
+        await firstAdmission;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => events.Publications[1].WaitAsync(ct));
+
+        // Assert: caller cancellation alone is not proof the underlying producer has settled.
         Assert.Contains(first.Content, sanitizer.Inputs);
         Assert.DoesNotContain(second.Content, sanitizer.Inputs);
         Assert.Null(await store.FindAsync(second.SessionId, second.EvidenceId, ct));
@@ -687,6 +710,91 @@ public static class EvidenceArchiveStoreTests
     private sealed class PassthroughSanitizer : IOutputSanitizer
     {
         public string Sanitize(string value) => value;
+    }
+
+    // Holds the acquired-gate continuation until cancellation is observable; later posts run normally.
+    private sealed class PausedContinuationContext : SynchronizationContext
+    {
+        private readonly Lock _gate = new();
+        private readonly TaskCompletionSource _posted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private (SendOrPostCallback Callback, object? State)? _pending;
+        private bool _released;
+
+        public Task WaitForPostAsync(CancellationToken cancellationToken) =>
+            _posted.Task.WaitAsync(cancellationToken);
+
+        public T Run<T>(Func<T> action)
+        {
+            var previous = Current;
+            SetSynchronizationContext(this);
+            try
+            {
+                return action();
+            }
+            finally
+            {
+                SetSynchronizationContext(previous);
+            }
+        }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            lock (_gate)
+            {
+                if (!_released && _pending is null)
+                {
+                    _pending = (d, state);
+                    _posted.TrySetResult();
+                    return;
+                }
+            }
+
+#pragma warning disable VSTHRD001 // Test scheduler only: forward later continuations to the thread pool, not a UI thread.
+            base.Post(d, state);
+#pragma warning restore VSTHRD001
+        }
+
+        public void Release()
+        {
+            (SendOrPostCallback Callback, object? State)? pending;
+            lock (_gate)
+            {
+                _released = true;
+                pending = _pending;
+                _pending = null;
+            }
+
+            if (pending is { } continuation)
+            {
+                continuation.Callback(continuation.State);
+            }
+        }
+    }
+
+    // Records the real event-stream operations, not merely the caller's cancellable waits.
+    private sealed class TrackingEventStream : IDomainEventStream
+    {
+        private readonly DomainEventStream _inner = new(timeProvider: new FakeTimeProvider());
+
+        public List<Task> Publications { get; } = [];
+
+        public IDomainEventSubscription Subscribe(Func<IDomainEvent, CancellationToken, Task> handler, int capacity = 256) =>
+            _inner.Subscribe(handler, capacity);
+
+        public Task PublishAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default) =>
+            _inner.PublishAsync(domainEvent, cancellationToken);
+
+        public Task PublishCommittedBatchAsync(
+            IReadOnlyList<IDomainEvent> domainEvents,
+            Func<CancellationToken, Task<bool>> tryCommitAsync,
+            CancellationToken cancellationToken = default)
+        {
+            var publication = _inner.PublishCommittedBatchAsync(domainEvents, tryCommitAsync, cancellationToken);
+            Publications.Add(publication);
+            return publication;
+        }
+
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
     }
 
     private sealed class RecordingSanitizer : IOutputSanitizer

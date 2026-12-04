@@ -6,6 +6,8 @@ Read [planning governance](planning-governance.md) before changing this package.
 
 ## Working with an implementation document
 
+- [Release run-history readers before yielding](maintenance-run-history-readers.md)
+- [Compaction sanitization recovery](maintenance-compaction-sanitization.md)
 - [Assigned models and child compaction](maintenance-assigned-model-compaction.md)
 
 - [Subagent inspection access](maintenance-subagent-inspection-access.md)

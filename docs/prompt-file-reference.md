@@ -150,7 +150,7 @@ Active-turn, summary, steering, incremental objective planning, and delegated-ch
 | `Context-ActiveTurnCompaction-OutputContract.md` | Working-note headings for parent and child compaction; file inventories are managed separately. | `None` |
 | `Context-ActiveTurnCompaction-System.md` | Context framing for `ActiveTurnCompaction-System`. | `None` |
 | `Context-ActiveTurnCompaction-Update.md` | Updated parent/child working notes, retaining useful evidence-ID associations. | `None` |
-| `Context-GoalContinuationStatus.md` | Reads the worker's sanitized final reply or a bounded closing excerpt marked `replyPrefixOmitted`. Returns CONTINUE only for explicit unfinished work and defaults to STOP on ambiguity. | `None` |
+| `Context-GoalContinuationStatus.md` | Reads the worker's sanitized final reply or a bounded closing excerpt marked `replyPrefixOmitted`. Returns CONTINUE for explicit actionable unfinished work, STOP for reported completion, and WAIT for questions, blockers, or ambiguity so unfinished goals stay open. | `None` |
 | `Context-GoalWorkContext.md` | Explains the worker's optional closing statements and same-goal continuation. | [`FinishedStatement`](#placeholder-finishedstatement), [`UnfinishedStatement`](#placeholder-unfinishedstatement) |
 
 #### `ActiveTurnSummary` family

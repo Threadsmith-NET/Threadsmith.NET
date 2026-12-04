@@ -652,7 +652,11 @@ public enum ActiveTurnCompactionRejectionReason
 public sealed record ActiveTurnCompactionValidationResult(
     bool IsValid,
     ActiveTurnCompactionRejectionReason RejectionReason,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors)
+{
+    /// <summary>The complete sanitized replacement; present only when validation succeeds.</summary>
+    public string? SanitizedContent { get; init; }
+}
 
 /// <summary>Validates an untrusted active-turn candidate against host-known state.</summary>
 public interface IActiveTurnCompactionValidator
@@ -911,8 +915,9 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
             reason = ActiveTurnCompactionRejectionReason.Source;
         }
 
-        // Validate the complete host-rendered replacement, including any appended file lists.
-        if (string.IsNullOrWhiteSpace(summaryText))
+        // Redact recoverable content before validation instead of discarding a useful summary.
+        string? sanitizedContent = null;
+        if (string.IsNullOrWhiteSpace(_sanitizer.Sanitize(summaryText)))
         {
             errors.Add("Candidate summary text is empty.");
             reason = ActiveTurnCompactionRejectionReason.Size;
@@ -925,25 +930,25 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
                 filesChanged,
                 _prompts,
                 request.IncludeFileLists);
-            if (!string.Equals(_sanitizer.Sanitize(content), content, StringComparison.Ordinal))
-            {
-                errors.Add("Candidate summary does not satisfy sanitization policy.");
-                reason = ActiveTurnCompactionRejectionReason.Sensitivity;
-            }
-            else if (DisallowedSummaryMarkers.Any(marker =>
-                content.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            sanitizedContent = _sanitizer.Sanitize(content);
+            if (DisallowedSummaryMarkers.Any(marker =>
+                content.Contains(marker, StringComparison.OrdinalIgnoreCase)
+                || sanitizedContent.Contains(marker, StringComparison.OrdinalIgnoreCase)))
             {
                 errors.Add("Candidate summary contains a policy, permission, or instruction marker.");
                 reason = ActiveTurnCompactionRejectionReason.Authority;
             }
-            else if (content.Length > _policy.MaximumRenderedSummaryCharacters)
+            else if (sanitizedContent.Length > _policy.MaximumRenderedSummaryCharacters)
             {
                 errors.Add("Candidate summary exceeds the rendered summary character bound.");
                 reason = ActiveTurnCompactionRejectionReason.Size;
             }
         }
 
-        return new ActiveTurnCompactionValidationResult(errors.Count == 0, reason, errors);
+        return new ActiveTurnCompactionValidationResult(errors.Count == 0, reason, errors)
+        {
+            SanitizedContent = errors.Count == 0 ? sanitizedContent : null,
+        };
     }
 }
 
@@ -1581,7 +1586,6 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
 
     private readonly IActiveTurnCompactionCandidateProvider _provider;
     private readonly ActiveTurnCompactionPolicy _policy;
-    private readonly IPromptLoader _prompts;
     private readonly TimeProvider _timeProvider;
     private readonly IActiveTurnCompactionValidator _validator;
 
@@ -1601,7 +1605,6 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
         _provider = provider;
         _validator = validator;
         _policy = policy;
-        _prompts = prompts;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -1731,7 +1734,7 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
 
         // Reject untrusted candidate content before constructing any replacement summary.
         var validation = _validator.Validate(request, generation.Candidate);
-        if (!validation.IsValid)
+        if (!validation.IsValid || validation.SanitizedContent is not { } content)
         {
             activity?.SetTag("threadsmith.active_turn.outcome", "validation_rejected");
             activity?.SetTag(
@@ -1753,12 +1756,6 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
             - (request.PriorSummary?.CoveredGroupSequences.Count ?? 0);
         activity?.SetTag("threadsmith.active_turn.source_groups", selectedGroupCount);
         var version = checked((request.PriorSummary?.Version ?? 0) + 1);
-        var content = ActiveTurnSummaryFormatter.Render(
-            generation.Candidate.SummaryText,
-            generation.Candidate.FilesRead,
-            generation.Candidate.FilesChanged,
-            _prompts,
-            request.IncludeFileLists);
         var summary = new ActiveTurnCompactionSummary
         {
             Version = version,

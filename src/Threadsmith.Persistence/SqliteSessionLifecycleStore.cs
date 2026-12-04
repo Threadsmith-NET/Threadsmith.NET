@@ -104,7 +104,48 @@ public sealed class SqliteSessionLifecycleStore : ISessionLifecycleStore
         var enriched = await EnrichFromConversationAsync(connection, transaction, entry, cancellationToken);
         await UpsertAsync(connection, transaction, enriched, usage, insertOnly: false, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return enriched;
+        return await GetAsync(entry.SessionId, cancellationToken)
+            ?? throw new InvalidOperationException("The checkpointed session is missing.");
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> TryUpdateGoalAsync(
+        SessionId sessionId,
+        long expectedRevision,
+        string? goal,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateSessionId(sessionId);
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedRevision);
+        var nextRevision = checked(expectedRevision + 1);
+        if (goal is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(goal);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(goal.Length, SessionGoalCommand.MaximumGoalLength);
+        }
+
+        try
+        {
+            await using var connection = new SqliteConnection(_connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE session_catalog SET goal_text = $goal, goal_revision = $next
+                WHERE session_id = $session AND goal_revision = $expected;
+                """;
+            command.Parameters.AddWithValue("$goal", (object?)goal ?? DBNull.Value);
+            command.Parameters.AddWithValue("$next", nextRevision);
+            command.Parameters.AddWithValue("$session", sessionId.Value.ToString("D"));
+            command.Parameters.AddWithValue("$expected", expectedRevision);
+            return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        }
+        catch (SqliteException exception)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new InvalidOperationException(
+                "The goal could not be saved. The goal operation was not accepted.",
+                exception);
+        }
     }
 
     /// <inheritdoc />
@@ -246,7 +287,7 @@ public sealed class SqliteSessionLifecycleStore : ISessionLifecycleStore
             SELECT session_id, repository_identity, repository_display_name, created_at, updated_at,
                    state, preview, message_count, conversation_mode, clone_source_session_id,
                    provider_id, profile_id, reasoning_level, selection_generation,
-                   selection_schema_version, is_writable, schema_version FROM session_catalog
+                   selection_schema_version, is_writable, schema_version, goal_text, goal_revision FROM session_catalog
             """;
         return command;
     }
@@ -276,6 +317,8 @@ public sealed class SqliteSessionLifecycleStore : ISessionLifecycleStore
             ModelSelection = selection,
             IsWritable = reader.GetBoolean(15),
             SchemaVersion = reader.GetInt32(16),
+            Goal = reader.IsDBNull(17) ? null : reader.GetString(17),
+            GoalRevision = reader.GetInt64(18),
         };
     }
 

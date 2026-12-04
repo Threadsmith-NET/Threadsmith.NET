@@ -201,6 +201,7 @@ public sealed partial class InteractionCoordinator
         var startupResume = _startupSessionId is { } requestedSessionId
             ? await controller.ResumeSessionAsync(requestedSessionId, cancellationToken)
             : null;
+        var resumeGoalPending = startupResume?.ActiveSession.IsWritable == true;
         var sessionId = startupResume?.ActiveSession.SessionId
             ?? (_sessionLifecycleAvailable
                 ? (await controller.CreateNewSessionAsync(cancellationToken)).ActiveSession.SessionId
@@ -983,7 +984,25 @@ public sealed partial class InteractionCoordinator
                     }
 
                     _surface.SessionId = controller.SessionId;
-                    input = await _surface.ReadAsync(lifetime.Token);
+                    var continueRestoredGoal = false;
+                    if (resumeGoalPending)
+                    {
+                        // Consume once before admission: failures and cancellation return to the
+                        // composer rather than starting an interaction-level retry loop.
+                        resumeGoalPending = false;
+                        var goal = await _presenter.ManageGoalAsync(new SessionGoalCommand(sessionId, SessionGoalAction.Show), lifetime.Token);
+                        continueRestoredGoal = goal.DisplayText is not null;
+                    }
+
+                    if (continueRestoredGoal)
+                    {
+                        await _surface.WriteAsync("Continuing restored goal.\n", PresentationTextRole.Status, lifetime.Token);
+                        input = new InteractionInput(true, "continue", lifetime.Token);
+                    }
+                    else
+                    {
+                        input = await _surface.ReadAsync(lifetime.Token);
+                    }
                 }
                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
                 {
@@ -1237,6 +1256,7 @@ public sealed partial class InteractionCoordinator
                     latestContextInspection = null;
                     snapshot = await controller.RenderAsync(lifetime.Token);
                     await PresentResumedConversationAsync(history, result, lifetime.Token);
+                    resumeGoalPending = result.ActiveSession.IsWritable;
                     continue;
                 }
 

@@ -541,7 +541,8 @@ internal static class ApplicationComposition
             intelligenceOperations: intelligenceOperations,
             imageArtifacts: persistence.ArtifactStore,
             userQuestions: userQuestions,
-            receiptEvidenceStore: persistence.ArtifactStore);
+            receiptEvidenceStore: persistence.ArtifactStore,
+            sessionLifecycleStore: persistence.SessionLifecycleStore);
 
         // The foundation-owned coordinator may prepare work before session composition, but publication
         // delegates to this sole run-lifetime authority once it exists.

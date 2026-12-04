@@ -88,14 +88,19 @@ public static class Plan35ConversationContextTests
     public static async Task LongSessionSelectionPreservesTurnsMetadataAndInspection()
     {
         var token = TestContext.Current.CancellationToken;
-        await using var fixture = await ConversationFixture.CreateAsync();
+        await using var fixture = await ConversationFixture.CreateAsync(inMemoryDatabase: true);
         await using var events = new DomainEventStream();
         var session = SessionId.New();
         var old = await ArchiveAsync(fixture, session, ConversationRole.User, "expired", occurredAt: DateTimeOffset.UnixEpoch);
         var image = new ImageArtifact
         {
-            Id = "archived-image", ContentHash = new string('a', 64), MediaType = "image/png",
-            Width = 1, Height = 1, ByteLength = 72, Source = "clipboard",
+            Id = "archived-image",
+            ContentHash = new string('a', 64),
+            MediaType = "image/png",
+            Width = 1,
+            Height = 1,
+            ByteLength = 72,
+            Source = "clipboard",
         };
 
         // Seed older history and legacy metadata through the persisted archive representation.
@@ -202,19 +207,21 @@ public static class Plan35ConversationContextTests
         RunId? runId = null,
         DateTimeOffset? occurredAt = null)
     {
-        return await fixture.Store.ArchiveMessageAsync(new ConversationMessage
-        {
-            Id = ConversationMessageId.New(),
-            SessionId = sessionId,
-            RunId = runId ?? RunId.New(),
-            Sequence = 0,
-            Role = role,
-            Content = content,
-            ContentHash = "pending",
-            EstimatedTokens = 1,
-            Sensitivity = sensitivity,
-            OccurredAt = occurredAt ?? DateTimeOffset.UtcNow,
-        });
+        return await fixture.Store.ArchiveMessageAsync(
+            new ConversationMessage
+            {
+                Id = ConversationMessageId.New(),
+                SessionId = sessionId,
+                RunId = runId ?? RunId.New(),
+                Sequence = 0,
+                Role = role,
+                Content = content,
+                ContentHash = "pending",
+                EstimatedTokens = 1,
+                Sensitivity = sensitivity,
+                OccurredAt = occurredAt ?? DateTimeOffset.UtcNow,
+            },
+            TestContext.Current.CancellationToken);
     }
 
     private static ContextAssembler CreateAssembler(

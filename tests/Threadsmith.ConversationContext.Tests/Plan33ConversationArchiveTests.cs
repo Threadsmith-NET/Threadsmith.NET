@@ -109,14 +109,17 @@ public static class Plan33ConversationArchiveTests
 internal sealed class ConversationFixture : IAsyncDisposable
 {
     private readonly string _directory;
+    private readonly SqliteConnection _database;
 
     private ConversationFixture(
         string directory,
         string connectionString,
         ArtifactStore artifacts,
-        SqliteConversationStore store)
+        SqliteConversationStore store,
+        SqliteConnection database)
     {
         _directory = directory;
+        _database = database;
         ConnectionString = connectionString;
         Artifacts = artifacts;
         Store = store;
@@ -130,31 +133,50 @@ internal sealed class ConversationFixture : IAsyncDisposable
 
     internal SqliteConversationStore Store { get; }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        SqliteConnection.ClearAllPools();
+        await _database.DisposeAsync();
         Directory.Delete(_directory, recursive: true);
-        return ValueTask.CompletedTask;
     }
 
-    internal static async Task<ConversationFixture> CreateAsync(int artifactThreshold = 16_384)
+    internal static async Task<ConversationFixture> CreateAsync(int artifactThreshold = 16_384, bool inMemoryDatabase = false)
     {
+        var cancellationToken = TestContext.Current.CancellationToken;
         var directory = Path.Combine(Path.GetTempPath(), $"threadsmith-m74-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
-        var connectionString = $"Data Source={Path.Combine(directory, "state.db")};Pooling=False";
-        await new MigrationRunner(connectionString, DefaultMigrations.All).RunAsync();
-        var sanitizer = new SecretOutputSanitizer();
-        var artifacts = new ArtifactStore(
-            connectionString,
-            Path.Combine(directory, "artifacts"),
-            sanitizer);
-        await artifacts.InitializeAsync();
-        var store = new SqliteConversationStore(
-            connectionString,
-            artifacts,
-            sanitizer,
-            artifactThresholdCharacters: artifactThreshold);
-        return new ConversationFixture(directory, connectionString, artifacts, store);
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = inMemoryDatabase ? Guid.NewGuid().ToString("N") : Path.Combine(directory, "state.db"),
+            Mode = inMemoryDatabase ? SqliteOpenMode.Memory : SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared,
+            Pooling = false,
+        }.ToString();
+
+        // Keep the isolated database alive across the production store's short-lived connections.
+        var database = new SqliteConnection(connectionString);
+        try
+        {
+            await database.OpenAsync(cancellationToken);
+            await new MigrationRunner(connectionString, DefaultMigrations.All).RunAsync(cancellationToken);
+            var sanitizer = new SecretOutputSanitizer();
+            var artifacts = new ArtifactStore(
+                connectionString,
+                Path.Combine(directory, "artifacts"),
+                sanitizer);
+            await artifacts.InitializeAsync(cancellationToken);
+            var store = new SqliteConversationStore(
+                connectionString,
+                artifacts,
+                sanitizer,
+                artifactThresholdCharacters: artifactThreshold);
+            return new ConversationFixture(directory, connectionString, artifacts, store, database);
+        }
+        catch
+        {
+            await database.DisposeAsync();
+            Directory.Delete(directory, recursive: true);
+            throw;
+        }
     }
 
     internal async Task<SqliteConversationStore> ReopenStoreAsync(int artifactThreshold = 16_384)

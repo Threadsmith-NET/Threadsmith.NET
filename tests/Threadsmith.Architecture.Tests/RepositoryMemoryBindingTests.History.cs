@@ -62,15 +62,14 @@ public static partial class RepositoryMemoryBindingTests
     public static async Task Onboarding_rejects_forced_write_and_execution_calls(ToolSideEffect effect, ToolCategory category)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var fixture = await BindingFixture.CreateAsync(false);
-        await using var intelligence = await IntelligenceFixture.CreateAsync(fixture, ct);
-        await using var operations = intelligence.CreateOperations();
+        // The pipeline needs only the host-authorized operation, not persistence or monitoring.
+        await using var run = new OnboardingPolicyRun(ct);
+        await using var events = new DomainEventStream();
         var session = SessionId.New();
         var runId = RunId.New();
-        await using var run = await operations.BeginAsync(session, runId, fixture.InitialRoot, RepositoryIntelligenceOperation.Onboard, ct);
         var tool = new IntelligenceForbiddenTool("fixture_forbidden", effect, category);
         var registry = new ToolRegistry([tool]);
-        var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new AllowApprovalPolicy(), intelligence.Events, new SecretOutputSanitizer(), NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new AllowApprovalPolicy(), events, new SecretOutputSanitizer(), NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UnixEpoch));
         var invocation = new ToolInvocationRequest
         {
             SessionId = session,
@@ -79,7 +78,7 @@ public static partial class RepositoryMemoryBindingTests
             ArgumentsJson = "{}",
             Context = new ToolInvocationContext
             {
-                RepositoryPath = fixture.InitialRoot,
+                RepositoryPath = Path.GetTempPath(),
                 RequestedBy = "model",
                 TrustLevel = RepositoryTrustLevel.FullyTrustedAutomation,
                 IntelligenceRun = run,
@@ -88,6 +87,36 @@ public static partial class RepositoryMemoryBindingTests
         var result = await pipeline.InvokeAsync(invocation, ct);
         Assert.False(result.Succeeded);
         Assert.Equal(ToolErrorClassification.PolicyDenied, result.ErrorClassification);
+    }
+
+    private sealed class OnboardingPolicyRun : IRepositoryIntelligenceRun
+    {
+        internal OnboardingPolicyRun(CancellationToken cancellationToken)
+        {
+            CancellationToken = cancellationToken;
+        }
+
+        public CancellationToken CancellationToken { get; }
+
+        public RepositoryIntelligenceOperation Operation => RepositoryIntelligenceOperation.Onboard;
+
+        public RepositoryMemoryCollection? Collection => null;
+
+        public string Instructions => string.Empty;
+
+        public Task<long> CaptureSourceCheckpointAsync(string relativePath, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public void ObserveSource(string relativePath, string contentHash, long checkpoint) => throw new NotSupportedException();
+
+        public IReadOnlyList<RepositoryMemorySupport> ResolveSupports(IReadOnlyList<string> paths) => throw new NotSupportedException();
+
+        public Task<RepositoryIntelligenceChangePage> ReadChangesAsync(string? afterPath, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public void CoverChanges(IReadOnlyList<string> paths) => throw new NotSupportedException();
+
+        public Task CompleteAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed record IntelligenceForbiddenInput;

@@ -1,5 +1,6 @@
 namespace Threadsmith.Architecture.Tests;
 
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
@@ -81,12 +82,13 @@ public static class ExtensionAutoloadPolicyTests
                 }
                 """;
 
-            // Compile the constructor-marker fixture into a discoverable extension package.
-            var platformAssemblies = Assert.IsType<string>(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"));
-            var references = platformAssemblies.Split(Path.PathSeparator)
-                .Append(typeof(IThreadsmithExtension).Assembly.Location)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Select(path => MetadataReference.CreateFromFile(path));
+            // Compile only against the fixture's contracts, not the entire test host dependency graph.
+            MetadataReference[] references =
+            [
+                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+                MetadataReference.CreateFromFile(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "System.Runtime.dll")),
+                MetadataReference.CreateFromFile(typeof(IThreadsmithExtension).Assembly.Location),
+            ];
             var compilation = CSharpCompilation.Create(
                 "Marker",
                 [CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken)],
@@ -112,6 +114,7 @@ public static class ExtensionAutoloadPolicyTests
             await using var events = new DomainEventStream();
             var leases = new InvocationLeaseAuthority(NullLogger.Instance);
             var capabilities = new CapabilityRegistry(leases, NullLogger<CapabilityRegistry>.Instance);
+            var diagnostics = new List<string>();
             var host = await IntegrationComposition.CreateExtensionHostAsync(
                 root,
                 true,
@@ -119,7 +122,13 @@ public static class ExtensionAutoloadPolicyTests
                 capabilities,
                 leases,
                 NullLoggerFactory.Instance,
+                reportDiagnostic: diagnostic =>
+                {
+                    diagnostics.Add(diagnostic);
+                    return Task.CompletedTask;
+                },
                 cancellationToken: TestContext.Current.CancellationToken);
+            Assert.StartsWith("ExtensionAutoloadNotAuthorized:", Assert.Single(diagnostics));
             Assert.Empty(host.Generations);
             Assert.False(File.Exists(marker));
 
@@ -129,7 +138,7 @@ public static class ExtensionAutoloadPolicyTests
             {
                 await using var assemblyBytes = new MemoryStream(await File.ReadAllBytesAsync(assemblyPath, TestContext.Current.CancellationToken));
                 var assembly = loadContext.LoadFromStream(assemblyBytes);
-                _ = Activator.CreateInstance(Assert.IsAssignableFrom<Type>(assembly.GetType("MarkerExtension")));
+                _ = Activator.CreateInstance(Assert.IsType<Type>(assembly.GetType("MarkerExtension"), exactMatch: false));
                 Assert.True(File.Exists(marker));
             }
             finally

@@ -64,6 +64,7 @@ internal sealed class AgentViews
             }
         }
 
+        // Reset child membership and selection only after retiring the previous views' output actions.
         _session = session;
         _childOrdinal = 0;
         _children.Clear();

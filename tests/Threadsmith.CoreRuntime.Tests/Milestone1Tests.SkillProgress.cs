@@ -51,6 +51,8 @@ public static partial class Milestone1Tests
         Assert.Equal($"Invocation: {id.Value:D}", surface.Activity.ToolDetail);
         Assert.DoesNotContain("SKILLS:", surface.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("Completed;", surface.Text, StringComparison.Ordinal);
+
+        // Release the workflow only after observing its single live activity block.
         handler.Release.SetResult();
         await run.WaitAsync(timeout.Token);
 
@@ -229,6 +231,8 @@ public static partial class Milestone1Tests
         var run = coordinator.RunAsync(cancellationToken: cancelled.Token);
         await surface.Started.Task.WaitAsync(timeout.Token);
         await handler.Started.Task.WaitAsync(timeout.Token);
+
+        // Hold cancellation cleanup to prove the coordinator joins the workflow before returning.
         await cancelled.CancelAsync();
         await handler.CleanupStarted.Task.WaitAsync(timeout.Token);
         Assert.False(run.IsCompleted);

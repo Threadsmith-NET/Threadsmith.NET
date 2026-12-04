@@ -155,6 +155,7 @@ internal sealed class McpToolApprovalStore
             throw new InvalidOperationException("The MCP tool approval store exceeds its host-owned size bound.");
         }
 
+        // Parse bounded approval data only after admitting the store's access permissions.
         var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject
             ?? throw new InvalidOperationException("The MCP tool approval store must contain a JSON object.");
         if (root["schemaVersion"]?.GetValue<int>() != CurrentSchemaVersion
@@ -253,6 +254,8 @@ internal sealed class McpToolApprovalStore
             },
             createPrivateFile: CreatePrivateFile,
             cancellationToken: cancellationToken);
+
+        // Recheck published Windows permissions before the caller adopts the new approval set.
         if (OperatingSystem.IsWindows())
         {
             var security = new FileInfo(path).GetAccessControl(

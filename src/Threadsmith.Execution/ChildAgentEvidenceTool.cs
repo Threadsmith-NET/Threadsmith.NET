@@ -91,6 +91,7 @@ internal sealed class ChildAgentEvidenceTool : Tool<ChildAgentEvidenceInput, str
         var evidenceId = new EvidenceId(input.EvidenceId);
         if (_capturedPullRequests.ContainsKey(evidenceId))
         {
+            // Page the parent's captured PR snapshot within this child's remaining request capacity.
             var effective = context.Invocation.ModelRemainingInputBudgetTokens
                 ?? context.Invocation.ModelEffectiveInputBudgetTokens;
             var deliveryBudgetBytes = effective is > 0

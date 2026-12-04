@@ -26,6 +26,8 @@ public sealed class AgentRoleModelPolicy
         _trustedProviders = trustedCatalog;
         _providers = providerCatalog;
         TrustedCatalog = trustedCatalog?.ModelCatalog ?? new ConfiguredModelCatalog([]);
+
+        // Validate role uniqueness and bind each preference to the trusted provider/profile authority.
         var routes = new Dictionary<AgentRole, AgentRoleModelPreference>();
         foreach (var route in roleModels ?? [])
         {

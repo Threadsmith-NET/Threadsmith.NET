@@ -37,6 +37,7 @@ internal sealed class ProcessLaunchResolver
             }
         }
 
+        // Apply explicit host additions after copying the allowlisted inherited environment.
         foreach (var (name, value) in additions)
         {
             environment[name] = value;

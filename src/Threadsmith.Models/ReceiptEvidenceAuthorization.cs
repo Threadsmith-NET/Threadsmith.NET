@@ -15,6 +15,7 @@ public static class ReceiptEvidenceAuthorization
             return [];
         }
 
+        // Admit only unchanged typed assistant receipts belonging to this session and repository.
         var repository = RepositoryIdentity.Create(repositoryPath);
         var grants = new List<ReceiptEvidenceGrant>();
         foreach (var message in messages)

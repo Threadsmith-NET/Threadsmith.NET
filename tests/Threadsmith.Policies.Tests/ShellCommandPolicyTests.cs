@@ -53,6 +53,8 @@ public static class ShellCommandPolicyTests
 
         Assert.Equal(!matches, TestPolicyEvaluation.Evaluate(snapshot, facts).IsAllowed);
         Assert.Equal(!matches, TestPolicyEvaluation.Evaluate(snapshot with { Rules = [broad], Enforced = [deny with { Overrides = [] }] }, facts).IsAllowed);
+
+        // Require an enforced allow match after checking ordinary and enforced denials.
         var closed = snapshot with
         {
             Rules = [broad],

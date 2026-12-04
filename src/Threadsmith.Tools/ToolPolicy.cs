@@ -136,6 +136,7 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
                 reason);
         }
 
+        // Validate each claimed path through the compiled capability's applicable authority boundary.
         foreach (var resourcePath in tool.GetResourcePaths(input, context))
         {
             try
@@ -193,6 +194,7 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
             (references ??= new(StringComparer.Ordinal)).Add(parsed.CanonicalName);
         }
 
+        // Apply mandatory network restrictions before accepting configured hosts or scoped host consent.
         var networkHosts = tool.GetNetworkHosts(input);
         if (networkHosts.Count > 0
             && context.AllowedNetworkToolIds is { } allowedNetworkToolIds
@@ -241,6 +243,7 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
                     return new ToolPolicyDecision(false, ApprovalLevel.None, ShellCommandPreparation.DenialReasonCode);
                 }
 
+                // Require every prepared action to pass before combining their approval requirements.
                 var decisions = new Threadsmith.Policies.Contracts.PolicyDecision[prepared.Actions.Length];
                 for (var index = 0; index < prepared.Actions.Length; index++)
                 {

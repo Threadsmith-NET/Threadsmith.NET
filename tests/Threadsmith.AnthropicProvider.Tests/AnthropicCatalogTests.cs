@@ -207,10 +207,14 @@ public sealed class AnthropicCatalogTests
         var service = new AnthropicModelDiscoveryService(client, TimeSpan.FromMilliseconds(30), timeProvider: clock);
         var discovery = service.DiscoverAsync(TestContext.Current.CancellationToken);
         await client.Started.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        // Expire discovery only after the client has entered its cancellable operation.
         clock.Advance(TimeSpan.FromMilliseconds(30));
         var timeout = await Assert.ThrowsAnyAsync<Exception>(() => discovery.WaitAsync(TestContext.Current.CancellationToken));
         Assert.IsNotType<OperationCanceledException>(timeout);
         Assert.Contains("deadline", timeout.Message, StringComparison.Ordinal);
+
+        // Verify caller cancellation separately from the discovery deadline above.
         using var canceled = new CancellationTokenSource();
         await canceled.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.DiscoverAsync(canceled.Token));
@@ -370,6 +374,8 @@ public sealed class AnthropicCatalogTests
 
         loaded = await cache.LoadAsync("primary", "secrets:models:anthropic", token);
         Assert.Equal("claude-sonnet-5", Assert.Single(loaded!.Models).ModelId);
+
+        // Preserve the successful replacement across validation, size, and cancellation failures.
         var previous = await File.ReadAllBytesAsync(path, token);
         await Assert.ThrowsAsync<ArgumentException>(() => cache.StoreAsync(entry with { Models = [Model(), Model()] }, token));
         var bounded = new AnthropicModelCatalogCache(path, new AnthropicResourceLimits { MaximumMetadataBytes = previous.Length }, timeProvider: new FakeTimeProvider(Now));

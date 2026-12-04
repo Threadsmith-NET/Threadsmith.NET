@@ -138,6 +138,7 @@ internal static class NaturalLanguageNameSegmentMatcher
                 primaryConcepts[0],
                 index.SegmentOwnersByIdentity[identity])) == 1;
 
+        // Qualify individual matches only after establishing query-wide co-occurrence and primary uniqueness.
         var conceptsByTerm = concepts.ToDictionary(concept => concept.Term, StringComparer.OrdinalIgnoreCase);
         var matchesByIdentity = new Dictionary<string, NaturalLanguageNameSegmentMatch>(StringComparer.Ordinal);
         var hasRarePrimaryMatch = false;
@@ -353,6 +354,7 @@ internal static class NaturalLanguageNameSegmentMatcher
             return;
         }
 
+        // Merge overlapping inflections into the earliest concept, removing later slots in reverse order.
         var retainedIndex = matchingConcepts[0].Index;
         var retainedConcept = MergeConcepts(matchingConcepts[0].Concept, concept);
         foreach (var mergedConcept in matchingConcepts.Skip(1).OrderByDescending(item => item.Index))

@@ -64,6 +64,8 @@ public sealed partial class AgentOperationalLimitTests
 
         Assert.Equal(deadline ? AgentRunStatus.Failed : AgentRunStatus.Cancelled, outcome.Status);
         Assert.Equal(deadline ? "child timed out: assignment deadline elapsed" : "child cancellation observed", outcome.Reason);
+
+        // Reuse the scheduler to verify nested termination released its capacity.
         var retry = await scheduler.RunAsync(CreateResponsePlan(1), new NestedRunner(scheduler, new NestedActivity(), 0))
             .WaitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(AgentRunStatus.Completed, Assert.Single(retry).Status);

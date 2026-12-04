@@ -45,17 +45,23 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(sanitizer);
         ArgumentNullException.ThrowIfNull(logger);
+
+        // Normalize bounded declarations and index the host-composed transport adapters.
         _limits = limits ?? new();
         _limits.Validate();
         _handlers = HookDescriptorValidator.Normalize(handlers, _limits);
         _adapters = new ConcurrentDictionary<HookAdapterKind, IHookHandlerAdapter>(
             adapters.ToDictionary(adapter => adapter.Kind));
+
+        // Capture the shared policy, audit, sanitization, telemetry, and clock dependencies.
         _policy = policy;
         _store = store;
         _sanitizer = sanitizer;
         _logger = logger;
         _events = events;
         _timeProvider = timeProvider ?? TimeProvider.System;
+
+        // Give each normalized handler its own configured concurrency gate.
         foreach (var handler in _handlers)
         {
             _limiters[handler.Identity.Id.Value] = new SemaphoreSlim(handler.Limits.MaximumConcurrency);
@@ -179,6 +185,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
             throw new ArgumentException("Hook operation identity and generation must be valid.", nameof(operationId));
         }
 
+        // Validate metadata and cap the inherited recursion chain before selecting handlers.
         var safePayload = ValidatePayload(payload);
         var safeArtifacts = artifacts ?? [];
         var chain = callChain ?? [];
@@ -187,11 +194,14 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
             return new HookBoundaryDecision(HookDecisionKind.Continue, [], ["hook recursion depth suppressed"]);
         }
 
+        // Correlate the boundary with telemetry and collect ordered audit/advisory results.
         using var activity = ActivitySource.StartActivity($"hook.{point}");
         activity?.SetTag("hook.point", point.ToString());
         activity?.SetTag("hook.operation_id", operationId.ToString("N"));
         var audits = new List<HookAuditRecord>();
         var advice = new List<string>();
+
+        // Preserve normalized handler order while narrowing to the point and optional explicit identity.
         var selectedHandlers = _handlers
             .Where(handler => handler.HookPoints.Contains(point));
         if (handlerId is { } selectedHandlerId)
@@ -201,6 +211,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
 
         foreach (var configured in selectedHandlers)
         {
+            // Apply live enablement and suppress repeated handler/point entries for this operation.
             var descriptor = EffectiveDescriptor(configured);
             cancellationToken.ThrowIfCancellationRequested();
             var chainIdentity = $"{operationId:N}:{descriptor.Identity.Id.Value}:{point}";
@@ -210,6 +221,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
                 continue;
             }
 
+            // Require effective policy eligibility before entering the handler's invocation lifecycle.
             var eligibility = await _policy.EvaluateAsync(
                 descriptor,
                 point,
@@ -220,6 +232,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
                 continue;
             }
 
+            // Invoke under admitted authority and accumulate the settled audit and advisory output.
             var audit = await InvokeHandlerAsync(
                 descriptor,
                 eligibility,
@@ -272,6 +285,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
         RepositoryStorageBinding? storageBinding,
         CancellationToken cancellationToken)
     {
+        // Capture invocation identity and admitted data scope before publishing the start event.
         var startedAt = _timeProvider.GetUtcNow();
         var invocationId = HookInvocationId.New();
         var envelope = new HookInvocationEnvelope
@@ -294,6 +308,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
         };
         await PublishAsync(new HookInvocationStartedEvent(sessionId, startedAt, invocationId, point, descriptor.Identity.Id, operationId), cancellationToken);
 
+        // Prepare decision state and wait for this handler's configured admission permit.
         HookInvocationStatus status;
         HookHandlerResult? result = null;
         string? code = null;
@@ -301,6 +316,8 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
         var decision = HookDecisionKind.Continue;
         var limiter = _limiters[descriptor.Identity.Id.Value];
         await limiter.WaitAsync(cancellationToken);
+
+        // Keep adapter execution, failure normalization, and permit release in one owned boundary.
         try
         {
             if (!_adapters.TryGetValue(descriptor.AdapterKind, out var adapter))
@@ -361,6 +378,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
             limiter.Release();
         }
 
+        // Project bounded host-owned audit metadata from the settled invocation decision.
         var audit = new HookAuditRecord
         {
             InvocationId = invocationId,
@@ -381,6 +399,8 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
             Duration = _timeProvider.GetUtcNow() - startedAt,
             RecordedAt = _timeProvider.GetUtcNow(),
         };
+
+        // Persist and publish cancellation receipts before propagating cancellation to the owning operation.
         var auditCancellation = decision == HookDecisionKind.Cancelled
             ? CancellationToken.None
             : cancellationToken;
@@ -403,12 +423,15 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
     {
         for (var attempt = 1; ; attempt++)
         {
+            // Give each attempt a fresh deadline linked to the owning operation's cancellation.
             using var deadline = new CancellationTokenSource(descriptor.Limits.Timeout, _timeProvider);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
             var invocation = adapter.InvokeAsync(
                 descriptor,
                 envelope with { Attempt = attempt },
                 timeout.Token);
+
+            // Bound non-cooperative waits and observe eventual faults after abandoning a timed-out attempt.
             HookHandlerResult result;
             try
             {
@@ -425,6 +448,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
                 throw;
             }
 
+            // Retry only explicitly transient failures within the configured retry budget.
             if (result is not HookFailureResult { Transient: true } || attempt > descriptor.Limits.MaximumRetries)
             {
                 return result;
@@ -454,12 +478,14 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
 
     private void ValidateResult(HookHandlerResult result, int maximumBytes)
     {
+        // Validate the closed response version and complete serialized output capacity first.
         ArgumentNullException.ThrowIfNull(result);
         if (result.SchemaVersion != 1 || JsonSerializer.SerializeToUtf8Bytes(result, result.GetType()).Length > maximumBytes)
         {
             throw new InvalidDataException("Hook result schema or size is invalid.");
         }
 
+        // Apply the field-specific finding, denial-code, and explanation bounds.
         switch (result)
         {
             case HookAdviceResult advice when advice.Findings.Count > _limits.MaximumFindings
@@ -479,6 +505,7 @@ public sealed class HookCoordinator : IHookCoordinator, IAsyncDisposable
             return new Dictionary<string, string>();
         }
 
+        // Enforce metadata capacities before copying fields into deterministic ordinal order.
         if (payload.Count > _limits.MaximumPayloadEntries || payload.Any(pair => pair.Key.Length > _limits.MaximumPayloadKeyCharacters || pair.Value.Length > _limits.MaximumPayloadValueCharacters))
         {
             throw new ArgumentOutOfRangeException(nameof(payload), "Hook payload exceeds metadata bounds.");

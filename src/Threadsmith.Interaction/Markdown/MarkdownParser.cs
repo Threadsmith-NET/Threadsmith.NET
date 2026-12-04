@@ -77,6 +77,7 @@ internal sealed class MarkdownParser : IMarkdownParser
             return new MarkdownParseResult(null, safeSource, "markdown source exceeded the rendering limit");
         }
 
+        // Convert admitted source to the closed semantic model, then validate it before delivery.
         try
         {
             var state = new ParseState(_limits);
@@ -227,6 +228,7 @@ internal sealed class MarkdownParser : IMarkdownParser
                 end++;
             }
 
+            // Reject overlapping mappings and coalesce adjacent ranges without changing source characters.
             if (start < 0 || end > source.Length || (ranges.Count > 0 && start < ranges[^1].Start + ranges[^1].Length))
             {
                 throw new InvalidOperationException("Invalid fenced source mapping.");

@@ -115,6 +115,7 @@ public static class OpenAiCompatibleToolTextTests
             });
         }
 
+        // Serialize tool and text fragments separately so either arrival order uses the same payloads.
         var calls = toolCalls.Count > 0
             ? "data: " + JsonSerializer.Serialize(new
             {

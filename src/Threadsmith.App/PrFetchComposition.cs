@@ -12,6 +12,7 @@ internal static class PrFetchComposition
     /// <summary>Creates fixed provider registrations; the caller owns and disposes the returned HTTP client.</summary>
     internal static PrFetchTool? Create(IConfiguration configuration, IConfiguration trustedConfiguration, ISecretResolver secrets, IPromptLoader prompts, out HttpClient? client)
     {
+        // Avoid transport allocation when no PR provider accounts are configured.
         var options = PrFetchOptions.FromConfiguration(configuration, trustedConfiguration);
         client = null;
         if (options.Providers.Count == 0)
@@ -19,6 +20,7 @@ internal static class PrFetchComposition
             return null;
         }
 
+        // Confine provider requests to public addresses without redirects, cookies, or proxies.
         client = new HttpClient(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -36,6 +38,8 @@ internal static class PrFetchComposition
             },
         })
         { Timeout = Timeout.InfiniteTimeSpan };
+
+        // Share the caller-owned client across providers and expose the tool only when enabled.
         var tool = new PrFetchTool(
             [new GitHubPullRequestProvider(client, secrets, options), new BitbucketCloudPullRequestProvider(client, secrets, options)],
             options,

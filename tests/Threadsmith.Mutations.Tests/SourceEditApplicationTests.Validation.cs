@@ -51,6 +51,8 @@ public sealed partial class SourceEditApplicationTests
                 throw new IOException("Injected uncertain write outcome.");
             }
         };
+
+        // Route the uncertain writer outcome through ordinary tool and conversation execution.
         var sanitizer = new SecretOutputSanitizer();
         var edits = fixture.Application;
         var registry = new ToolRegistry([new SourceEditTool(edits, TestPromptLoader.Instance)]);
@@ -163,6 +165,8 @@ public sealed partial class SourceEditApplicationTests
                 }
             },
         };
+
+        // Share the scripted feedback producers with the normal goal-execution pipeline.
         var prompts = TestPromptLoader.Instance;
         var sanitizer = new SecretOutputSanitizer();
         var registry = new ToolRegistry([new SourceEditTool(edits, prompts)]);
@@ -200,6 +204,8 @@ public sealed partial class SourceEditApplicationTests
 
             return Task.CompletedTask;
         });
+
+        // Interrupt claimed feedback before dispatch, then verify the next run receives it.
         if (interruptBeforeRetry)
         {
             await InterruptBeforeFeedbackDispatchAsync(startWithEdit: stopEditingRun);
@@ -549,6 +555,7 @@ public sealed partial class SourceEditApplicationTests
                 yield break;
             }
 
+            // Emit the next edit only after handling validation and terminal-reply rounds.
             var arguments = JsonSerializer.Serialize(new
             {
                 rationale = "Apply requested edit.",

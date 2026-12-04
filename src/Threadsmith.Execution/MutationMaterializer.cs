@@ -153,6 +153,8 @@ internal sealed class MutationMaterializer
     {
         var currentByPath = new Dictionary<string, string?>(RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath));
         var resolved = new List<Mutation>(proposal.Mutations.Count);
+
+        // Resolve each operation against the endpoint state left by earlier operations in this batch.
         foreach (var mutation in proposal.Mutations)
         {
             var path = NormalizePath(mutation.RelativePath);
@@ -265,6 +267,7 @@ internal sealed class MutationMaterializer
                     }));
         }
 
+        // Translate a logical-line match back to exact original offsets and local line endings.
         if (normalizeEndings)
         {
             var originalStart = MapNormalizedOffset(current, firstMatch);
@@ -416,6 +419,7 @@ internal sealed class MutationMaterializer
             semanticResult,
             cancellationToken);
 
+        // Reject overlapping text edits before combining the semantic rename with remaining operations.
         var semanticPaths = semanticResult.MutationSet.Mutations
             .Select(mutation => mutation.RelativePath.Replace('\\', '/'))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);

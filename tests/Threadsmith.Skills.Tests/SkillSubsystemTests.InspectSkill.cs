@@ -139,6 +139,8 @@ public sealed partial class SkillSubsystemTests
         var input = new InspectSkillInput { Selector = "review" };
         var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), PermissionContext());
         await tool.ExecuteAsync(input, context);
+
+        // Change availability or package bytes after the initial successful inspection.
         if (tampered)
         {
             await File.AppendAllTextAsync(Path.Combine(package.PackageRoot, "schemas", "input.json"), " ");

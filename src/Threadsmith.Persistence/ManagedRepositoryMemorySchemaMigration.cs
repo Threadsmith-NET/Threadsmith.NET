@@ -67,6 +67,8 @@ public sealed class ManagedRepositoryMemorySchemaMigration : IDatabaseMigration
                 evicted_count INTEGER NOT NULL, oversized_count INTEGER NOT NULL, backup_path TEXT NULL);
             """;
         await schema.ExecuteNonQueryAsync(cancellationToken);
+
+        // Import eligible manual memories once per repository and normalized content hash.
         var candidates = await ReadManualEntriesAsync(connection, cancellationToken);
         var imported = 0;
         var oversized = 0;
@@ -86,6 +88,7 @@ public sealed class ManagedRepositoryMemorySchemaMigration : IDatabaseMigration
             }
         }
 
+        // Apply repository capacity after import and advance each affected repository's revision.
         var evicted = 0;
         foreach (var repository in candidates.Entries.Select(entry => entry.RepositoryIdentity).Distinct(StringComparer.Ordinal))
         {

@@ -135,6 +135,7 @@ public sealed class Plan79DocumentationHelpTests
                 Assert.Equal(ToolErrorClassification.PolicyDenied, denied.ErrorClassification);
             }
 
+            // Retire caller authority independently of the bundle's path restrictions.
             caller.PolicyBinding!.Invalidate();
             var stale = await pipeline.InvokeAsync(request, cancellationToken);
             Assert.False(stale.Succeeded);
@@ -165,6 +166,8 @@ public sealed class Plan79DocumentationHelpTests
         Assert.Empty(bound.SecurityPolicy.EditableRoots);
         Assert.Empty(bound.SecurityPolicy.MutationRoots);
         Assert.False(bound.AllowDirectWrites);
+
+        // Advance the parent generation before validating or rebinding its captured authority.
         caller.PolicyBinding.Publish(caller.SecurityPolicy! with { Generation = caller.SecurityPolicy!.Generation + 1 });
         Assert.Throws<UnauthorizedAccessException>(() => caller.PolicyBinding.Validate(bound.SecurityPolicy));
         Assert.Throws<UnauthorizedAccessException>(() => PackagedDocumentationPolicy.BindToBundle(caller, AppContext.BaseDirectory));

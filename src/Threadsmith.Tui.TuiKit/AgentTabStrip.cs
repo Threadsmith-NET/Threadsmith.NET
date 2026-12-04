@@ -178,6 +178,7 @@ internal sealed class AgentTabStrip : IWidget, IMouseAware
             _start = selected;
         }
 
+        // Build the visible tab window and matching cell-based hit regions together.
         var x = 0;
         _end = _start;
         for (var index = _start; index < _views.Ordered.Count; index++)
@@ -201,6 +202,7 @@ internal sealed class AgentTabStrip : IWidget, IMouseAware
             _end = index + 1;
         }
 
+        // Resolve overflow neighbors, retrying from the selected tab if it still lies outside the window.
         _previousOverflow = _start > 0 ? _views.Ordered[_start - 1] : null;
         _nextOverflow = _end < _views.Ordered.Count ? _views.Ordered[_end] : null;
         if (selected >= _end && _start != selected)

@@ -108,6 +108,7 @@ internal sealed record Neo4jSettings
     /// <exception cref="InvalidOperationException">Thrown when a required value is missing or unsafe.</exception>
     internal static Neo4jSettings Create(IExtensionConfiguration configuration)
     {
+        // Reject unsupported settings before constructing the generation's immutable authority snapshot.
         ArgumentNullException.ThrowIfNull(configuration);
         foreach (var key in configuration.Keys)
         {
@@ -117,10 +118,13 @@ internal sealed record Neo4jSettings
             }
         }
 
+        // Validate the configured destination and transport before reading credentials or execution limits.
         var endpoint = ReadEndpoint(configuration);
         var allowInsecure = ReadBoolean(configuration, "allowInsecureLocalConnections", defaultValue: false);
         var encrypted = ValidateTransport(endpoint, allowInsecure);
         var port = endpoint.Port > 0 ? endpoint.Port : DefaultPort;
+
+        // Capture the fixed connection identity, access mode, and bounded query/result settings.
         return new Neo4jSettings
         {
             Endpoint = endpoint.OriginalString,
@@ -176,6 +180,7 @@ internal sealed record Neo4jSettings
 
     private static bool ValidateTransport(Uri endpoint, bool allowInsecure)
     {
+        // Certificate-validated TLS is the normal path; other schemes require an explicit exception.
         if (_validatedTlsSchemes.Contains(endpoint.Scheme, StringComparer.Ordinal))
         {
             return true;

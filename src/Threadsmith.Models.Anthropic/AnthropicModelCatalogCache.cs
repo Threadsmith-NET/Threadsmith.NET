@@ -49,6 +49,7 @@ public sealed class AnthropicModelCatalogCache
             throw new ArgumentException("Anthropic metadata cache paths must be absolute.", nameof(path));
         }
 
+        // Normalize the user-owned path and validate resource and filesystem constraints.
         _timeProvider = timeProvider ?? TimeProvider.System;
         _limits = limits ?? new();
         _limits.Validate();
@@ -66,6 +67,7 @@ public sealed class AnthropicModelCatalogCache
             throw new ArgumentException("Anthropic cache directory must be absolute.", nameof(directory));
         }
 
+        // Derive a fixed filename from logical provider identity and verify confinement.
         var identity = SHA256.HashData(Encoding.UTF8.GetBytes(providerId.Trim().ToLowerInvariant()));
         var root = Path.GetFullPath(directory);
         var path = Path.GetFullPath(Path.Combine(root, "anthropic-models-" + Convert.ToHexString(identity) + ".json"));
@@ -85,6 +87,8 @@ public sealed class AnthropicModelCatalogCache
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentException.ThrowIfNullOrWhiteSpace(secretReference);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Treat inaccessible or malformed snapshots as misses while preserving caller cancellation.
         try
         {
             ValidatePath();
@@ -92,6 +96,8 @@ public sealed class AnthropicModelCatalogCache
             await using var memory = new MemoryStream();
             var buffer = new byte[4096];
             int read;
+
+            // Bound actual bytes even when the file grows during the read.
             while ((read = await stream.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, _limits.MaximumMetadataBytes + 1L - memory.Length)), cancellationToken).ConfigureAwait(false)) > 0)
             {
                 await memory.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
@@ -101,6 +107,7 @@ public sealed class AnthropicModelCatalogCache
                 }
             }
 
+            // Reject ambiguous JSON before checking schema, provenance, and model metadata.
             using var document = JsonDocument.Parse(memory.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
             if (HasDuplicateProperties(document.RootElement))
             {
@@ -126,6 +133,7 @@ public sealed class AnthropicModelCatalogCache
             throw new ArgumentException("The Anthropic metadata cache entry is invalid.", nameof(entry));
         }
 
+        // Bound the complete serialized snapshot before replacing the cache atomically.
         cancellationToken.ThrowIfCancellationRequested();
         var bytes = JsonSerializer.SerializeToUtf8Bytes(entry, SerializerOptions);
         if (bytes.Length > _limits.MaximumMetadataBytes)

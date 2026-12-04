@@ -146,6 +146,8 @@ public static class McpAdapterLifecycleTests
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var connection = await adapter.ConnectAsync(CreateProfile());
         var tool = Assert.Single(connection.Tools);
+
+        // Invoke the imported tool through the shared policy and sanitization pipeline.
         await using var events = new RecordingToolEvents();
         var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new DenyApprovalPolicy(), events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var result = await pipeline.InvokeAsync(new ToolInvocationRequest
@@ -162,6 +164,8 @@ public static class McpAdapterLifecycleTests
         using var parsed = JsonDocument.Parse(result.ResultJson!);
         Assert.DoesNotContain("fixture-value", result.ResultJson!, StringComparison.Ordinal);
         Assert.Contains("[REDACTED]", result.ResultJson!, StringComparison.OrdinalIgnoreCase);
+
+        // Check lifecycle correlation and sanitized completion independently of the returned payload.
         var started = Assert.Single(events.Items.OfType<ToolInvocationStarted>());
         var completed = Assert.Single(events.Items.OfType<ToolInvocationCompleted>());
         Assert.Equal(started.ToolInvocationId, completed.ToolInvocationId);

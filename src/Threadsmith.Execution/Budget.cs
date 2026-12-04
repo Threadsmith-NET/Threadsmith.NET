@@ -66,6 +66,8 @@ public sealed class ExecutionBudget : IBudget
             SaturatingAdd(_used.Calls, delta.Calls),
             TimeSpan.FromTicks(SaturatingAdd(_used.WallClock.Ticks, delta.WallClock.Ticks)),
             SaturatingAdd(_used.Cost, delta.Cost));
+
+        // Test original usage and deltas against enabled limits rather than the saturated reporting totals.
         var exhaustedDimensions = BudgetExhaustionDimension.None;
         if (_limit.Tokens > 0 && WouldExceed(_used.Tokens, delta.Tokens, _limit.Tokens))
         {

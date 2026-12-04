@@ -171,6 +171,7 @@ public static class ToolExecutionAdmissionTests
             Assert.True(completion.ExternalWriteDispatched);
             Assert.False(prefixExited.Task.IsCompleted);
 
+            // Release the synchronous prefix separately from the underlying task to check retained admission.
             competitor = limiter.AcquireAsync(source, 1, testCancellation).AsTask();
             Assert.False(competitor.IsCompleted);
             releasePrefix.Set();

@@ -61,6 +61,8 @@ public sealed class HookManagementApplication :
     public async Task<bool> HandleAsync(ApproveRepositoryHookCommand command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Match the complete repository advisory declaration before accepting its approval.
         var approval = command.Approval;
         var descriptor = _coordinator.Handlers.FirstOrDefault(handler => handler.Identity == approval.HandlerIdentity);
         if (descriptor is null
@@ -73,6 +75,7 @@ public sealed class HookManagementApplication :
             return false;
         }
 
+        // Persist approval before announcing the authority change to other host components.
         await _store.SaveApprovalAsync(approval, cancellationToken);
         if (_events is not null)
         {
@@ -94,8 +97,12 @@ public sealed class HookManagementApplication :
     public async Task<bool> HandleAsync(RevokeRepositoryHookCommand command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Capture the current configuration identity before removing its stored repository approval.
         var descriptor = _coordinator.GetHandler(command.HandlerId);
         await _store.RevokeApprovalAsync(command.RepositoryIdentity, command.HandlerId, cancellationToken);
+
+        // Report revocation only when a current descriptor can identify the affected configuration.
         if (_events is not null && descriptor is not null)
         {
             await _events.PublishAsync(
@@ -116,12 +123,15 @@ public sealed class HookManagementApplication :
     public Task<HookBoundaryDecision> HandleAsync(TestHookCommand command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Resolve one declared handler without bypassing its normal eligibility checks.
         var descriptor = _coordinator.Handlers.FirstOrDefault(handler => handler.Identity.Id == command.HandlerId);
         if (descriptor is null)
         {
             return Task.FromResult(new HookBoundaryDecision(HookDecisionKind.Continue, [], ["handler not found"]));
         }
 
+        // Exercise that handler at its first declared point through the ordinary invocation path.
         var point = descriptor.HookPoints[0];
         return _coordinator.InvokeHandlerAsync(
             command.HandlerId,

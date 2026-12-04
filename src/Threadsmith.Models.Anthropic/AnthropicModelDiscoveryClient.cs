@@ -70,6 +70,7 @@ public static class AnthropicModelDiscoveryClient
                 throw new ArgumentOutOfRangeException(nameof(limit));
             }
 
+            // Bound this page's lifetime and count actual bytes across the discovery operation.
             using var deadline = new CancellationTokenSource(_timeout, _timeProvider);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
             long pageBytes = 0;
@@ -87,6 +88,8 @@ public static class AnthropicModelDiscoveryClient
                         throw new AnthropicDiscoveryException("Anthropic discovery exceeded its aggregate response byte limit.");
                     }
                 });
+
+            // Detach explicit pagination metadata and translate SDK failures into safe classifications.
             try
             {
                 using var response = await client.Models.WithRawResponse.List(
@@ -129,12 +132,15 @@ public static class AnthropicModelDiscoveryClient
 
         private static AnthropicDiscoveredModel Map(ModelInfo model)
         {
+            // Sanitize display metadata while retaining exact identity and explicit API capabilities.
             var raw = JsonSerializer.SerializeToElement(model);
             var displayName = model.DisplayName;
             var sanitized = string.Concat(displayName.Where(character => !char.IsControl(character)
                 && CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.Format)).Trim();
             var capabilities = raw.TryGetProperty("capabilities", out var value) && value.ValueKind == JsonValueKind.Object
                 ? MapCapabilities(value) : null;
+
+            // Return only detached host-owned facts, validating nullable numeric limits.
             return new AnthropicDiscoveredModel
             {
                 ModelId = model.ID,
@@ -147,6 +153,7 @@ public static class AnthropicModelDiscoveryClient
 
         private static AnthropicDiscoveredCapabilities MapCapabilities(JsonElement value)
         {
+            // Extract optional thinking modes and explicit per-level effort support.
             var thinking = value.TryGetProperty("thinking", out var thinkingValue) ? thinkingValue : default;
             var types = thinking.ValueKind == JsonValueKind.Object && thinking.TryGetProperty("types", out var typeValue) ? typeValue : default;
             var effort = value.TryGetProperty("effort", out var effortValue) ? effortValue : default;
@@ -163,6 +170,7 @@ public static class AnthropicModelDiscoveryClient
                 }
             }
 
+            // Keep missing capabilities unknown rather than inferring support.
             return new AnthropicDiscoveredCapabilities
             {
                 ImageInput = GetSupported(value, "image_input"),

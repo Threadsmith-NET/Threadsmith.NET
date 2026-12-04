@@ -121,6 +121,7 @@ public sealed partial class InteractionCoordinator
                 notice = "Authentication failed; showing current state.";
             }
 
+            // Refresh authentication state even when the individual action was cancelled.
             using var refresh = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             refresh.CancelAfter(TimeSpan.FromSeconds(5));
             var refreshed = await controller.ManageMcpAsync(new McpManagementRequest { Action = McpManagementAction.Inspect, ProfileId = id }, refresh.Token);
@@ -197,6 +198,7 @@ public sealed partial class InteractionCoordinator
                     }
                 }
 
+                // Reconcile against the generation retained after any successful load.
                 var target = rows[id];
                 var refreshed = (await manager.DiscoverAsync(token)).FirstOrDefault(extension =>
                     target.GenerationId is { } generationId ? extension.GenerationId == generationId : extension.ExtensionId == target.ExtensionId);
@@ -294,6 +296,7 @@ public sealed partial class InteractionCoordinator
                 await manager.EnableAsync(id, cancellationToken);
             }
 
+            // Return actual availability for the selected tool and any affected dependent options.
             var refreshed = manager.GetAllStates();
             var current = refreshed.Single(item => item.Id == id);
             return new(current.Enabled, current.AvailabilityReason)

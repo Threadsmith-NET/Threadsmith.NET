@@ -53,6 +53,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                 $"Model profile '{_profile.Name}' prohibits sensitive request content.");
         }
 
+        // Validate the requested reserve against the separately enforced profile output maximum.
         var profileOutputLimit = _profile.MaximumOutputTokens;
         if (request.MaximumOutputTokens is { } maximumOutputTokens
             && (maximumOutputTokens <= 0 || maximumOutputTokens > profileOutputLimit))
@@ -69,6 +70,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
         IAsyncEnumerable<ModelChunk> source,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        // Preserve caller cancellation while translating timeout and transient read failures.
         await using var enumerator = source.GetAsyncEnumerator(cancellationToken);
         while (true)
         {
@@ -124,6 +126,8 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
         var accessToken = AccessToken;
         var replayedAfterAuthenticationRejection = false;
         ModelUsage? interruptedUsage = null;
+
+        // Share retry policy and total deadline while retaining interrupted-attempt usage.
         await foreach (var chunk in ModelStreamResilience.ExecuteAsync(
             (_, token) => ClassifyStreamFailureAsync(SendAttemptAsync(token), cancellationToken),
             _profile.RetryPolicy,
@@ -169,6 +173,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                     yield break;
                 }
 
+                // Replay one conclusively rejected credential after refresh, never a consumed success.
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
                     && !replayedAfterAuthenticationRejection && _refreshAccessTokenAsync is not null)
                 {
@@ -216,6 +221,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
         IReadOnlyList<ModelToolDefinition> canonicalTools,
         ModelToolWireNameMap toolNameMap)
     {
+        // Build the native envelope with request-owned instructions, history, and private replay.
         var cacheAffinityKey = (request.CacheAffinityId ?? request.RunId.Value).ToString("D");
         JsonObject body = new()
         {
@@ -236,6 +242,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             ["text"] = new JsonObject { ["verbosity"] = "medium" },
         };
 
+        // Apply trusted processing priority and the host's optional parallel-call policy.
         if (_requestPriorityTier)
         {
             body["service_tier"] = "priority";
@@ -246,6 +253,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             body["parallel_tool_calls"] = allowMultipleToolCalls;
         }
 
+        // Advertise canonical native functions with explicit strict-schema support.
         if (canonicalTools.Count > 0)
         {
             JsonArray tools = [];
@@ -270,6 +278,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             body["tool_choice"] = "auto";
         }
 
+        // Bind the serialized body to authenticated transport and account/session routing.
         HttpRequestMessage message = new(HttpMethod.Post, OpenAiCodexProviderRegistration.ResponsesEndpoint)
         {
             Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -294,6 +303,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
         IReadOnlyList<ModelToolDefinition> canonicalTools,
         int outputReserveTokens)
     {
+        // Require complete request-owned instructions and the supplied wire-capacity estimate.
         var providerInstructions = request.ProviderInstructions
             ?? throw new ModelProviderException(
                 "Native Codex requests require request-owned provider instructions.");
@@ -318,6 +328,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                 "The Codex request layout exceeds the provider-visible message count.");
         }
 
+        // Recompute visible message/tool capacity and include retained private replay allowances.
         var expectedEstimate = ModelWireEstimator.Estimate(
             messages,
             canonicalTools,
@@ -347,6 +358,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                 "The Codex request provider-wire capacity estimate does not match its provider-visible content.");
         }
 
+        // Enforce the context window only after all supplied estimate components agree.
         var requiredTokens = replayEstimate.TotalCapacityTokens;
         if (requiredTokens > _profile.ContextWindow)
         {
@@ -375,9 +387,12 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             ];
         }
 
+        // Index retained rounds for chronological replacement of assistant tool exchanges.
         JsonArray input = [];
         var replay = request.TransientState?.Responses.ToDictionary(item => item.Binding.ModelRound) ?? [];
         var usedReplay = new HashSet<int>();
+
+        // Preserve original ordering and project each private assistant response exactly once.
         for (var messageIndex = 0; messageIndex < request.Messages.Count; messageIndex++)
         {
             var message = request.Messages[messageIndex];
@@ -394,6 +409,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                 continue;
             }
 
+            // Project ordinary tool calls/results using canonical names and original wire correlation.
             var content = message.GetModelVisibleContent();
             if (message.Role == ModelMessageRole.Assistant
                 && message.ToolCallId is not null
@@ -422,6 +438,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                 continue;
             }
 
+            // Map remaining history roles and image/text content to Responses messages.
             var role = message.Role switch
             {
                 ModelMessageRole.System => "system",
@@ -470,11 +487,15 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         const string unconfirmedToolsMessage = "The Codex Responses stream ended with an unconfirmed tool batch. No actions were dispatched.";
+
+        // Track bounded completed items and whether interruption could leave tools unconfirmed.
         var completedItems = new SortedDictionary<int, JsonElement>();
         var sawText = false;
         var sawOtherOutput = false;
         long retainedItemBytes = 0;
         long streamedOutputBytes = 0;
+
+        // Read SSE payloads without treating an unconfirmed end of stream as completion.
         while (true)
         {
             string? line;
@@ -505,6 +526,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                 continue;
             }
 
+            // Classify visible deltas, completed items, and terminal provider outcomes.
             using var document = JsonDocument.Parse(payload);
             var root = document.RootElement;
             var type = GetString(root, "type");
@@ -575,6 +597,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                         }
                     }
 
+                    // Bound the terminal tool batch and account for retained arguments/private reasoning.
                     var calls = completedItems.Values.Where(value => GetString(value, "type") == "function_call").ToArray();
                     if (maximumToolCalls > 0 && calls.Length > maximumToolCalls)
                     {
@@ -592,6 +615,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                         AddStreamedOutput(GetString(reasoningItem, "encrypted_content"));
                     }
 
+                    // Validate every invocation before offering any correlated replay or executable output.
                     var pendingToolCalls = calls.Select(call => new PendingCodexToolCall(GetString(call, "name"), GetString(call, "arguments"))).ToArray();
                     var toolOutputs = CreateCodexToolOutputs(pendingToolCalls, toolNameMap);
                     if (toolOutputs.Count > 0 && completedItems.Values.Any(value => GetString(value, "type") == "reasoning"))
@@ -612,6 +636,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                         }
                     }
 
+                    // Release the validated tools in order, followed by the terminal finish reason.
                     foreach (var output in toolOutputs)
                     {
                         yield return new ModelChunk { Output = output };
@@ -626,6 +651,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
                 case "response.incomplete":
                 case "error":
                     {
+                        // Preserve failed-attempt usage before classifying truncation or retryable errors.
                         var errorRoot = root.TryGetProperty("response", out var failedResponse) && failedResponse.ValueKind == JsonValueKind.Object ? failedResponse : root;
                         var failedUsage = TryReadFailedUsage(root);
                         if (failedUsage is not null)
@@ -711,6 +737,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             return [];
         }
 
+        // Canonicalize and validate the entire batch before returning any tool outputs.
         var outputs = new ToolRequestModelOutput[pendingToolCalls.Count];
         for (var index = 0; index < pendingToolCalls.Count; index++)
         {
@@ -760,6 +787,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             return null;
         }
 
+        // Read reported totals and optional cache counters without inventing absent measurements.
         var input = GetInt64(usage, "input_tokens");
         var output = GetInt64(usage, "output_tokens");
         long? cachedInput = null;
@@ -773,6 +801,7 @@ internal sealed class OpenAiCodexModelProvider : IModelProvider
             throw new ModelProviderException("The Codex stream returned negative cache token usage.");
         }
 
+        // Preserve cache provenance and the reasoning subset included in total output tokens.
         var cache = cachedInput is null
             ? null
             : new ModelCacheUsage

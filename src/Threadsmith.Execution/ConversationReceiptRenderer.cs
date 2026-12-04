@@ -57,6 +57,7 @@ internal static class ConversationReceiptRenderer
                 return (rendered, provenance with { Evidence = rendered.Contains(sanitizedJson, StringComparison.Ordinal) ? evidence.ToArray() : [] });
             }
 
+            // Remove whole entries in priority order, then re-render so JSON and recovery provenance stay aligned.
             if (reference is not null)
             {
                 reference = null;

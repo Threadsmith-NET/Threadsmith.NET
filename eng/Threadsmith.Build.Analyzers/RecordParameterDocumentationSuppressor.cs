@@ -20,14 +20,17 @@ public sealed class RecordParameterDocumentationSuppressor : DiagnosticSuppresso
     /// <inheritdoc />
     public override void ReportSuppressions(SuppressionAnalysisContext context)
     {
+        // Examine each reported diagnostic for the positional-record documentation exception.
         foreach (var diagnostic in context.ReportedDiagnostics)
         {
+            // Ignore unrelated diagnostics and locations without a source tree.
             var location = diagnostic.Location;
             if (diagnostic.Id != _recordParameterDocumentation.SuppressedDiagnosticId || location.SourceTree is not { } tree)
             {
                 continue;
             }
 
+            // Suppress only diagnostics located on a positional record parameter identifier.
             var span = location.SourceSpan;
             var token = tree.GetRoot(context.CancellationToken).FindToken(span.Start);
             if (token.Span == span && token.Parent is ParameterSyntax

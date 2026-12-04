@@ -49,6 +49,8 @@ public sealed partial class ArtifactStore
             await using var connection = new SqliteConnection(_connectionString);
             await connection.OpenAsync(cancellationToken);
             await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+            // Reuse an existing identity only when its descriptor and originating receipt match exactly.
             await using var existing = connection.CreateCommand();
             existing.Transaction = transaction;
             existing.CommandText = "SELECT descriptor, message_id, run_id FROM receipt_evidence WHERE session_id = $session AND evidence_id = $evidence;";
@@ -71,6 +73,7 @@ public sealed partial class ArtifactStore
                 }
             }
 
+            // Admit new captures against persisted session and run limits before writing their bodies.
             await using var quota = connection.CreateCommand();
             quota.Transaction = transaction;
             quota.CommandText = "SELECT COALESCE(SUM(length), 0) FROM receipt_evidence WHERE session_id = $session;";
@@ -231,6 +234,7 @@ public sealed partial class ArtifactStore
                 return null;
             }
 
+            // Verify contiguous chunk bounds and checksums before constructing the requested text page.
             var text = new StringBuilder();
             var expectedOffset = selected[0].Offset;
             foreach (var chunk in selected)
@@ -257,6 +261,7 @@ public sealed partial class ArtifactStore
                 return null;
             }
 
+            // Translate chunk-local paging coordinates back to the original captured document.
             var first = selected[0];
             var result = new CapturedTextDocument(text.ToString()).Read(startLine - first.Line + 1, endLine - first.Line + 1, startLine == first.Line ? startColumn - first.Column + 1 : startColumn, maximumCharacters);
             return result with
@@ -305,6 +310,8 @@ public sealed partial class ArtifactStore
             command.Parameters.AddWithValue("$column", column);
             command.Parameters.AddWithValue("$checksum", ChunkChecksum(chunk, bytes));
             await command.ExecuteNonQueryAsync(cancellationToken);
+
+            // Advance source coordinates in UTF-16 characters while tracking storage offsets in UTF-8 bytes.
             for (var index = position; index < position + count; index++)
             {
                 if (content[index] == '\n')

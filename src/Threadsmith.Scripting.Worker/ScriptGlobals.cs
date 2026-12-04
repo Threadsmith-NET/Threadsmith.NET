@@ -56,11 +56,14 @@ public sealed class ScratchpadFiles
     /// <summary>Lazily reads independent byte chunks of at most one MiB.</summary>
     public IEnumerable<byte[]> ReadChunks(string path, int chunkSize = 65536)
     {
+        // Bound chunk allocation and open only an authorized input path.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkSize);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(chunkSize, 1024 * 1024);
         using var stream = File.OpenRead(ReadPath(path));
         var buffer = new byte[chunkSize];
         int count;
+
+        // Yield independent chunks while honoring cancellation between reads.
         while ((count = stream.Read(buffer)) > 0)
         {
             _cancellationToken.ThrowIfCancellationRequested();

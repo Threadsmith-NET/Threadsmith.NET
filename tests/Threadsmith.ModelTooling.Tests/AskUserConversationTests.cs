@@ -79,8 +79,11 @@ public static class AskUserConversationTests
         Assert.Empty(telemetry.Entries);
         clock.Advance(TimeSpan.FromHours(1));
         telemetry.Binding = new("repository-b", "Data Source=b.db");
+
         // Completion must retain the admitted ceiling even without the original policy context.
         var result = await pipeline.CompleteSuspensionAsync(request with { Context = CreateContext() }, suspended, answer, token);
+
+        // Replay completion sequentially and concurrently without producing another outcome.
         var repeated = await pipeline.CompleteSuspensionAsync(request, suspended, new(UserQuestionStatus.Interrupted, []), token);
         Assert.Same(result, repeated);
         var concurrent = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => pipeline.CompleteSuspensionAsync(request, suspended, answer, token)));
@@ -223,6 +226,8 @@ public static class AskUserConversationTests
         Assert.Single(model.Requests);
         Assert.DoesNotContain(observed.OfType<ToolInvocationCompleted>(), value => value.ToolInvocationId == observed.OfType<UserQuestionStateChanged>().First().Request.ToolInvocationId);
         Assert.DoesNotContain(telemetry.Entries, entry => entry.ToolId == "ask_user");
+
+        // Exercise cancellation and audit-failure boundaries only after the human wait is established.
         cancelDuringHandoff = async () => Assert.True(await dispatcher.DispatchAsync(new CancelRunCommand(session, run), token));
         if (stopRun)
         {

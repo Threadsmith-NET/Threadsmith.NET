@@ -119,6 +119,7 @@ public sealed partial class SessionApplication
                 continue;
             }
 
+            // Read an explicit terminal marker or assess the reply while retaining the captured goal boundary.
             var reply = outcome.TextOutput.TrimEnd();
             var lastLine = reply[(reply.LastIndexOf('\n') + 1)..];
             bool? moreWork;
@@ -165,6 +166,7 @@ public sealed partial class SessionApplication
                 return false;
             }
 
+            // Commit completion only against the same goal revision and a settled feedback-review obligation.
             var terminal = !moreWork.Value;
             var otherFeedbackReviewer = false;
             var feedbackPending = false;
@@ -355,6 +357,7 @@ public sealed partial class SessionApplication
                 return false;
             }
 
+            // Admit the assessment and join its before-hook unless steering or goal replacement retires it.
             ModelRequestBudgetUsage.CheckAdmission(registration.Budget, request);
             before = InvokeBeforeModelRequestHookAsync(boundary, stop.Token);
             pending = before;
@@ -421,6 +424,7 @@ public sealed partial class SessionApplication
             }
             finally
             {
+                // Transfer unfinished settlement out of the foreground without releasing its assessment slot early.
                 var settlement = SettleAsync();
                 var foregroundOwnsSettlement = false;
                 try

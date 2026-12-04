@@ -93,6 +93,7 @@ public sealed class DomainEventStream : IDomainEventStream
             subscriptions = [.. _subscriptions.Values];
         }
 
+        // Queue gated deliveries before deciding whether the batch may become visible.
         var decision = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var deliveries = new List<Task>(subscriptions.Length);
@@ -125,6 +126,7 @@ public sealed class DomainEventStream : IDomainEventStream
             throw;
         }
 
+        // Delivery failures after commitment cannot be reported as a rejected commit.
         try
         {
             await Task.WhenAll(deliveries);

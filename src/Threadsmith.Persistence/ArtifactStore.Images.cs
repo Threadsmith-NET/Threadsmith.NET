@@ -119,6 +119,8 @@ public sealed partial class ArtifactStore
                 ResponseId = responseId,
                 CreatedAt = _timeProvider.GetUtcNow(),
             };
+
+            // Enforce the shared body budget before publishing the validated image and session reference.
             await InitializeAsync(cancellationToken);
             await using var connection = new SqliteConnection(_connectionString);
             await connection.OpenAsync(cancellationToken);
@@ -179,6 +181,7 @@ public sealed partial class ArtifactStore
                 }
             }
 
+            // Publish the body and reference together, removing a newly created body if commit fails.
             var relative = Path.Combine(hash[..2], hash[2..4], hash + ".bin");
             var destination = Path.Combine(_artifactDirectory, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? throw new InvalidOperationException("Missing artifact directory."));

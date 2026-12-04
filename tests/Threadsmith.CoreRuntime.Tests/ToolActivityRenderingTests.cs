@@ -81,6 +81,8 @@ public static class ToolActivityRenderingTests
         transcript.Render(buffer);
         Assert.Contains("3.0s", TUIKit.Testing.Snapshot.ToText(cells), StringComparison.Ordinal);
         Assert.DoesNotContain(transcript.Lines, line => line.Contains("MCP:", StringComparison.Ordinal));
+
+        // Replace the transient timer block with one retained completion entry.
         transcript.ToolActivities = [];
         var completed = new ToolInvocationCompleted(started.SessionId, DateTimeOffset.UtcNow, started.ToolInvocationId, true, ElapsedMilliseconds: 3000);
         var text = InteractionPresentationFormatter.FormatToolCompletion(started, completed, true);
@@ -107,6 +109,8 @@ public static class ToolActivityRenderingTests
         var output = TUIKit.Testing.Snapshot.ToText(cells);
         Assert.Contains("MCP: Server/first - running · 5.0s", output, StringComparison.Ordinal);
         Assert.Contains("MCP: Server/second - running · 3.0s", output, StringComparison.Ordinal);
+
+        // Remove the first invocation without restarting the surviving widget's timer.
         transcript.ToolActivities = [second];
         transcript.Render(surface);
         output = TUIKit.Testing.Snapshot.ToText(cells);

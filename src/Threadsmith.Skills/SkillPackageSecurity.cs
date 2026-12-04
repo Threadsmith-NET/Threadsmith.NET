@@ -37,6 +37,8 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(candidate);
+
+        // Apply external denial and revocation policy before trusting any discovered package bytes.
         var policy = _policyProvider.Snapshot;
         var digest = candidate.Identity.Digest.Value;
         if (policy.DeniedSkillIds.Contains(candidate.Metadata.SkillId.Value)
@@ -53,6 +55,7 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
             };
         }
 
+        // Recheck manifest/assets before deriving effective trust and independent enablement.
         try
         {
             await VerifyManifestUnchangedAsync(candidate, cancellationToken);
@@ -93,6 +96,7 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
         SkillCatalogCandidate candidate,
         CancellationToken cancellationToken)
     {
+        // Rediscover through the bounded native catalog parser using the original package provenance.
         var parent = Path.GetDirectoryName(candidate.Provenance.PackageRoot)
             ?? throw new InvalidDataException("Skill package root has no catalog parent.");
         var catalog = new SkillCatalog(
@@ -105,6 +109,8 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
                     IsMaintained: candidate.Provenance.Scope == SkillScope.Maintained),
             ],
             _catalogOptions);
+
+        // Select the fresh candidate by its platform-appropriate package-root identity.
         var snapshot = await catalog.RefreshAsync(cancellationToken);
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
@@ -115,6 +121,8 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
                 candidate.Provenance.PackageRoot,
                 comparison))
             ?? throw new InvalidDataException("Skill package disappeared during verification.");
+
+        // Require unchanged canonical manifest digest and detached-signature metadata.
         if (!string.Equals(
                 fresh.Identity.Digest.Value,
                 candidate.Identity.Digest.Value,
@@ -129,6 +137,7 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
         SkillCatalogCandidate candidate,
         CancellationToken cancellationToken)
     {
+        // Verify each declared asset's confined path, exact length, and content hash.
         var declared = candidate.Metadata.Assets
             .Select(item => item.Path.Replace('\\', '/'))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -147,6 +156,7 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
                 throw new InvalidDataException($"Skill asset '{asset.Path}' length does not match its manifest.");
             }
 
+            // Hash the declared file only after its path and length checks pass.
             await using var stream = new FileStream(
                 path,
                 FileMode.Open,
@@ -161,6 +171,7 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
             }
         }
 
+        // Reject undeclared files and reparse points reported by the package inventory walk.
         foreach (var file in Directory.EnumerateFiles(
             candidate.Provenance.PackageRoot,
             "*",
@@ -184,18 +195,21 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
         SkillCatalogCandidate candidate,
         SkillTrustPolicySnapshot policy)
     {
+        // Classify host-shipped provenance first; external packages need an exact policy trust route.
         var digest = candidate.Identity.Digest.Value;
         if (candidate.Provenance.Scope == SkillScope.Maintained)
         {
             return (SkillVerificationState.Maintained, "immutable host-shipped package integrity verified");
         }
 
+        // Accept an exact digest/publisher/source tuple before considering detached signatures.
         var allowlistEntry = SkillPolicyIdentity.FormatAllowlistEntry(candidate);
         if (policy.AllowlistedDigests.Contains(allowlistEntry))
         {
             return (SkillVerificationState.DigestAllowlisted, "exact digest/publisher/source tuple allowlisted");
         }
 
+        // Require a detached signature whose signer is trusted by external policy.
         var signature = candidate.Metadata.Signature;
         if (signature is null)
         {
@@ -207,6 +221,7 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
             return (SkillVerificationState.Unverified, "signature signer is not trusted by external policy");
         }
 
+        // Verify the declared digest with the trusted key and explicit DER signature format.
         using var key = ECDsa.Create();
         key.ImportFromPem(publicKeyPem);
         var digestBytes = Convert.FromHexString(digest);
@@ -261,6 +276,7 @@ public sealed class SkillContentLoader : ISkillContentLoader
             throw new ArgumentOutOfRangeException(nameof(maximumTokens));
         }
 
+        // Select step instruction/schema assets and optional references without executing package content.
         string[] selectedPaths =
         [
             .. new[] { step.InstructionAsset, step.InputSchemaAsset, step.OutputSchemaAsset }
@@ -270,6 +286,8 @@ public sealed class SkillContentLoader : ISkillContentLoader
                 .Where(item => !item.Required && item.Kind.Equals("reference", StringComparison.OrdinalIgnoreCase))
                 .Select(item => item.Path),
         ];
+
+        // Admit verified, sanitized content under one aggregate context-token budget.
         var segments = new List<SkillContextSegment>();
         var usedTokens = 0;
         foreach (var path in selectedPaths.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -304,6 +322,7 @@ public sealed class SkillContentLoader : ISkillContentLoader
             usedTokens += tokens;
         }
 
+        // Charge a deployed instruction prompt against the same remaining package-content budget.
         if (step.PromptFile is { } promptFile)
         {
             var content = _sanitizer.Sanitize((_prompts ?? throw new InvalidOperationException("Skill prompt loader is unavailable.")).Get(promptFile));
@@ -359,6 +378,8 @@ public sealed class SkillPackageInstaller
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contentStoreRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(quarantineRoot);
+
+        // Normalize storage roots and require a same-volume atomic publication boundary.
         _contentStoreRoot = Path.GetFullPath(contentStoreRoot);
         _quarantineRoot = Path.GetFullPath(quarantineRoot);
         _options = options ?? new SkillInstallerOptions();
@@ -371,6 +392,7 @@ public sealed class SkillPackageInstaller
             throw new ArgumentException("Skill quarantine and content store must share one volume.");
         }
 
+        // Reject unusable archive, extracted-byte, and file-count limits.
         if (_options.MaximumArchiveBytes < 1
             || _options.MaximumExtractedBytes < _options.MaximumArchiveBytes
             || _options.MaximumFiles < 1)
@@ -390,18 +412,22 @@ public sealed class SkillPackageInstaller
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentNullException.ThrowIfNull(verifier);
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
+
+        // Admit the compressed archive size before allocating quarantine state.
         var archiveInfo = new FileInfo(archivePath);
         if (!archiveInfo.Exists || archiveInfo.Length > _options.MaximumArchiveBytes)
         {
             throw new InvalidDataException("Skill archive is missing or exceeds its compressed-size limit.");
         }
 
+        // Own fresh quarantine storage through verification, publication, and unconditional cleanup.
         Directory.CreateDirectory(_quarantineRoot);
         Directory.CreateDirectory(_contentStoreRoot);
         var quarantine = Path.Combine(_quarantineRoot, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(quarantine);
         try
         {
+            // Extract inert bytes, then discover and verify exactly one trusted package.
             await ExtractAsync(archivePath, quarantine, cancellationToken);
             var catalog = new SkillCatalog(
                 [new SkillCatalogSource(scope, quarantine, source)],
@@ -415,6 +441,7 @@ public sealed class SkillPackageInstaller
                 throw new UnauthorizedAccessException("Imported skill package is not trusted for installation.");
             }
 
+            // Reuse an existing digest destination or atomically publish the verified package directory.
             var destination = Path.Combine(_contentStoreRoot, verified.Identity.Digest.Value);
             if (Directory.Exists(destination))
             {
@@ -446,6 +473,7 @@ public sealed class SkillPackageInstaller
             throw new UnauthorizedAccessException("Only user-scope packages may be uninstalled.");
         }
 
+        // Require the exact content-addressed user root before any recursive deletion.
         var packageRoot = Path.GetFullPath(candidate.Provenance.PackageRoot);
         var expectedRoot = Path.Combine(_contentStoreRoot, candidate.Identity.Digest.Value);
         if (!string.Equals(
@@ -456,6 +484,7 @@ public sealed class SkillPackageInstaller
             throw new InvalidDataException("User package is outside the content-addressed store.");
         }
 
+        // Treat absence as a no-op and reject a reparse-point root before removal.
         if (!Directory.Exists(packageRoot))
         {
             return Task.FromResult(false);
@@ -475,6 +504,7 @@ public sealed class SkillPackageInstaller
         string destination,
         CancellationToken cancellationToken)
     {
+        // Open the inert archive and reject empty or excessive entry inventories.
         await using var archiveStream = new FileStream(
             archivePath,
             FileMode.Open,
@@ -488,6 +518,7 @@ public sealed class SkillPackageInstaller
             throw new InvalidDataException("Skill archive entry count is outside its bound.");
         }
 
+        // Track one declared extracted-byte budget across admitted file entries.
         long extracted = 0;
         foreach (var entry in archive.Entries)
         {
@@ -497,6 +528,7 @@ public sealed class SkillPackageInstaller
                 continue;
             }
 
+            // Reject unsafe paths and symbolic-link metadata before admitting file payloads.
             SkillPathPolicy.ValidateRelativePath(entry.FullName);
             var unixFileType = (entry.ExternalAttributes >> 16) & 0xF000;
             if (unixFileType == 0xA000)
@@ -504,12 +536,14 @@ public sealed class SkillPackageInstaller
                 throw new InvalidDataException("Skill archives cannot contain symbolic links.");
             }
 
+            // Reject declared aggregate expansion beyond the configured extracted-byte ceiling.
             extracted = checked(extracted + entry.Length);
             if (extracted > _options.MaximumExtractedBytes)
             {
                 throw new InvalidDataException("Skill archive exceeds its extracted-size limit.");
             }
 
+            // Create each confined output once, retaining source/output stream ownership through the copy.
             SkillPathPolicy.ValidateRelativePath(entry.FullName, _catalogOptions.MaximumPathCharacters);
             var output = SkillPathPolicy.ResolveConfined(destination, entry.FullName);
             Directory.CreateDirectory(Path.GetDirectoryName(output)

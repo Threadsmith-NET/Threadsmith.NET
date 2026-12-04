@@ -102,6 +102,7 @@ internal sealed class AnthropicBoundedReadStream : Stream
 
     private void Observe(ReadOnlySpan<byte> bytes)
     {
+        // Admit each read against the total response ceiling before notifying accounting.
         if (_maximumBytes > 0 && bytes.Length > _maximumBytes - _bytes)
         {
             throw new ModelProviderException("Anthropic response exceeded its byte ceiling.");
@@ -114,6 +115,7 @@ internal sealed class AnthropicBoundedReadStream : Stream
             return;
         }
 
+        // Bound individual SSE frames and reset only at a blank logical line.
         foreach (var value in bytes)
         {
             if (++_frameBytes > _maximumSseFrameBytes)

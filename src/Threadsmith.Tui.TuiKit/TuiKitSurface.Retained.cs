@@ -191,6 +191,8 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
         },
             cancellationToken);
         _ = Interlocked.CompareExchange(ref _startupDwellStart, Stopwatch.GetTimestamp(), 0);
+
+        // Run host work after the first frame, retaining its outcome for final timing and presentation.
         var outcome = "Completed";
         try
         {
@@ -464,6 +466,7 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
                     break;
                 }
 
+                // Join or cancel each admitted action before processing another request or releasing input ownership.
                 var action = apply(await next, lifetime.Token);
                 if (await Task.WhenAny(action, completion) == completion)
                 {

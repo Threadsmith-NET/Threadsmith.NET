@@ -96,6 +96,7 @@ public sealed partial class SecurityPolicyConfigurationTests
                 throw new IOException("Fixture save failure.");
             }
 
+            // Pause before the inner update can publish or activate the change.
             if (_stage is "save" or "activation")
             {
                 Entered.SetResult();
@@ -103,6 +104,8 @@ public sealed partial class SecurityPolicyConfigurationTests
             }
 
             var receipt = await _inner.UpdateAsync(request, transform, cancellationToken);
+
+            // Pause after publication and activation, before returning the receipt.
             if (_stage is "committed" or "unrelated")
             {
                 Assert.True(receipt.DiskPublished);

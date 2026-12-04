@@ -169,6 +169,7 @@ public sealed class CapabilityProxy : ITool, IToolStatementReview
         using var boundary = _generation.SecretProtection.CreateScope(pinActiveValues: true);
         try
         {
+            // Bind admitted secret access to this dispatch and revoke it when the callback ends.
             var references = context.TakeSecretReferences(this, input);
             ExtensionToolResult result;
             if (references is not null && _generation.SecretResolver is { } resolver && context.Invocation.TrustLevel >= RepositoryTrustLevel.FullyTrustedAutomation)
@@ -187,6 +188,7 @@ public sealed class CapabilityProxy : ITool, IToolStatementReview
                 secrets?.Revoke();
             }
 
+            // Normalize host-owned results and reject protected values before returning output.
             object value = result.ResultJson is null
                 ? new { succeeded = result.Succeeded }
                 : JsonSerializer.Deserialize<JsonElement>(result.ResultJson);
@@ -239,6 +241,7 @@ public sealed class CapabilityProxy : ITool, IToolStatementReview
             return unavailable;
         }
 
+        // Keep preflight callbacks leased and protected through claim validation.
         using var claimLease = lease;
         using var boundary = _generation.SecretProtection.CreateScope(pinActiveValues: true);
         T claim;

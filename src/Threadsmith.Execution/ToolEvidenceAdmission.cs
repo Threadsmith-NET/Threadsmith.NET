@@ -118,6 +118,7 @@ internal static class ToolEvidenceAdmission
             read = null;
         }
 
+        // Attach read identities only to matching file sources, preserving explicit nested-read metadata.
         var range = read?.EndLine is { } end ? new SourceRange(read.StartLine, 1, end, 1) : null;
         var comparer = RepositoryPathPolicy.GetPathComparer(repositoryPath);
         return result.Sources.Where(item => item.Kind.Equals("file", StringComparison.OrdinalIgnoreCase))

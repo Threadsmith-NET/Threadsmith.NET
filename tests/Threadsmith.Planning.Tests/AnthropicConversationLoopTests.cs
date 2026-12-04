@@ -270,6 +270,8 @@ public static class AnthropicConversationLoopTests
         Assert.Contains(snapshot.Components, item => item.Category == "System prompt" && item.Tokens > 0);
         Assert.Contains(snapshot.Components, item => item.Category == "Tools" && item.Label == "deterministic_output");
         Assert.Equal(100, Assert.Single(snapshot.Components, item => item.Id == "retained-allowance").Tokens);
+
+        // Inspect the public usage projection independently of private replay and tool content.
         var serialized = JsonSerializer.Serialize(snapshot);
         Assert.DoesNotContain("signed-native-loop", serialized, StringComparison.Ordinal);
         Assert.DoesNotContain("private native reasoning", serialized, StringComparison.Ordinal);
@@ -429,6 +431,7 @@ public static class AnthropicConversationLoopTests
             index++;
         }
 
+        // Append tool blocks after reasoning and optional commentary, preserving their wire order.
         foreach (var call in calls)
         {
             stream.Append(Event("content_block_start", new { type = "content_block_start", index, content_block = new { type = "tool_use", id = call.Id, name = call.Name, input = new { } } }));
@@ -521,6 +524,8 @@ public static class AnthropicConversationLoopTests
                 OnEvent?.Invoke(domainEvent);
                 return Task.CompletedTask;
             });
+
+            // Compose tools, context assembly, and session execution over the same captured event stream.
             var sanitizer = new SecretOutputSanitizer();
             var registry = new ToolRegistry([new TestDeterministicOutputTool(ToolEvidence, onExecute: ExecutedSequences.Enqueue)]);
             var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new DenyApprovalPolicy(), Events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, UnboundedBudget.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
@@ -570,6 +575,8 @@ public static class AnthropicConversationLoopTests
                     }
                 }
             });
+
+            // Start session commands only after cancellation and goal-change observers are attached.
             SessionId = await dispatcher.DispatchAsync(new CreateSessionCommand("native loop integration"), cancellationToken);
             if (Goal is { } goal)
             {

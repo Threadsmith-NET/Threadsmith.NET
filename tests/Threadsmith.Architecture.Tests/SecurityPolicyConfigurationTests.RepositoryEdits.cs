@@ -47,6 +47,8 @@ public sealed partial class SecurityPolicyConfigurationTests
         var baseline = await lifecycle.HandleAsync(new RecordBaselineCommand(session, opened.WorkspaceId), token);
         Assert.Equal(["."], baseline.ApprovedRoots);
         await using var workspace = await TransactionalWorkspace.CreateAsync(baseline, events, mutationApprovalPolicy: approval, cancellationToken: token);
+
+        // Stage and commit ordinary edits beyond the legacy discovery roots.
         string[] ordinary = ["container/source/AI.Inference.Fusion/Example.cs", "tests/Example.cs", "docs/guide.md", ".inbox/plan.md"];
         workspace.ValidateEditPaths(ordinary);
         var set = new MutationSet
@@ -84,6 +86,8 @@ public sealed partial class SecurityPolicyConfigurationTests
         string[] protectedPaths = [".threadsmith/config.json", ".threadsmith/session.json", ".threadsmith/providers.json",
             ".threadsmith/extensions.json", ".threadsmith/secrets/config.json", "container/source/.threadsmith/config.json",
             "container/source/private.env", "tests/signing.snk", "docs/private.pem", ".git/config", "../escape.txt"];
+
+        // The same workspace must reject authority stores, prohibited files and repository escapes.
         foreach (var path in protectedPaths)
         {
             var rejected = set with

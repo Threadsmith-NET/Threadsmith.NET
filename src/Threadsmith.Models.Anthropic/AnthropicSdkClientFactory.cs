@@ -27,11 +27,14 @@ internal static class AnthropicSdkClientFactory
             throw new ArgumentOutOfRangeException(nameof(timeout));
         }
 
+        // Own the forwarding client and handler without transferring the host HTTP pool.
         var client = new HttpClient(new AnthropicBorrowedHttpHandler(sharedHttpClient, maximumResponseBytes, responseBytesObserved, submissionObserver, maximumSseFrameBytes, timeProvider), disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
             BaseAddress = ApiBaseUri,
         };
+
+        // Use explicit credentials and disable SDK retries in favor of host resilience.
         var options = new ClientOptions
         {
             ApiKey = apiKey,

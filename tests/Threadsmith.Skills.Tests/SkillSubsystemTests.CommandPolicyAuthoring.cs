@@ -34,6 +34,8 @@ public sealed partial class SkillSubsystemTests
         Assert.Equal("instructions", step.ResponseProperty);
         Assert.Null(step.SuccessProperty);
         Assert.Null(step.HostAction);
+
+        // Validate schema boundaries independently of package verification and workflow metadata.
         var validator = new BoundedJsonSchemaValidator();
         var input = validator.Compile(await SkillSchemaAssets.ReadAsync(candidate, step.InputSchemaAsset!, token));
         var output = validator.Compile(await SkillSchemaAssets.ReadAsync(candidate, step.OutputSchemaAsset!, token));
@@ -129,6 +131,8 @@ public sealed partial class SkillSubsystemTests
         var policy = new CommandPolicyAuthoringPolicy("""{"request":"x"}""", package.Root);
         var output = JsonNode.Parse(AuthoringOutput(request, observation))!.AsObject();
         policy.Observe(JsonSerializer.Serialize(request), new ToolInvocationResult { ToolInvocationId = ToolInvocationId.New(), ToolId = "validate_command_policy", Succeeded = true, ResultJson = JsonSerializer.Serialize(observation) });
+
+        // Alter one evidence dimension after recording the genuine validation result.
         switch (alteration)
         {
             case "fabricated":
@@ -438,6 +442,8 @@ public sealed partial class SkillSubsystemTests
         var toolResult = new ToolInvocationResult { ToolInvocationId = ToolInvocationId.New(), ToolId = "validate_command_policy", Succeeded = true, ResultJson = JsonSerializer.Serialize(observation) };
         policy.Observe(JsonSerializer.Serialize(request), toolResult);
         Assert.Throws<InvalidDataException>(() => policy.ValidateOutput(AuthoringOutput(request, observation)));
+
+        // Distinguish an explicit user revision from a declined answer before observing validation again.
         if (change is "user-revision" or "declined")
         {
             var schemaJson = await File.ReadAllTextAsync(Path.Combine(MaintainedRoot(), "command-policy-authoring", "schemas", "input.json"), TestContext.Current.CancellationToken);

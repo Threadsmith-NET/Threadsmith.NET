@@ -48,6 +48,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 continue;
             }
 
+            // Withhold incompatible vectors while preserving the row for lexical retrieval.
             var typeOffset = includesMemoryType ? 1 : 0;
             var dimensions = await reader.IsDBNullAsync(15 + typeOffset, cancellationToken) ? 0 : reader.GetInt32(15 + typeOffset);
             var vectorHash = NullableString(reader, 16 + typeOffset);
@@ -97,6 +98,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             });
         }
 
+        // Close the content reader before hydrating related concepts and supports in the same transaction.
         await reader.DisposeAsync();
         if (includesMemoryType)
         {
@@ -248,6 +250,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             return [];
         }
 
+        // Track matches by original query term so expansions cannot inflate qualification counts.
         var groups = terms.Select(term => new[] { term }
             .Concat(RepositoryMemoryLexicalTerms.IsCodeIdentifier(term) ? []
                 : expansions?.Where(match => match.Query == term).Select(match => match.Term) ?? [])

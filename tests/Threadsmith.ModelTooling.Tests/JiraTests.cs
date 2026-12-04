@@ -920,6 +920,7 @@ public sealed class JiraTests
                 return Task.FromResult(response);
             }
 
+            // Build the successful issue payload separately from transport and status failures.
             object? description = DescriptionIsNull
                 ? null
                 : new

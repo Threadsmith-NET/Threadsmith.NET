@@ -156,6 +156,8 @@ public sealed class SqliteSessionLifecycleStore : ISessionLifecycleStore
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+        // Publish the copied conversation, derived catalog metadata, and supplied usage in one transaction.
         await CopyConversationAsync(connection, transaction, sourceSessionId, destination.SessionId, cancellationToken);
         var enriched = await EnrichFromConversationAsync(connection, transaction, destination, cancellationToken);
         await UpsertAsync(connection, transaction, enriched, usage, insertOnly: true, cancellationToken);

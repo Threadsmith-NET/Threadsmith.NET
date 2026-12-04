@@ -111,6 +111,7 @@ public sealed partial class SecurityPolicyConfigurationTests
             Assert.Equal(store.GetPath(_paths.RepositoryRoot), store.GetPath(_paths.RepositoryRoot.ToUpperInvariant()));
         }
 
+        // Corrupt the persisted identity to verify reads reject a mismatched repository.
         var path = store.GetPath(_paths.RepositoryRoot);
         var root = JsonNode.Parse(await File.ReadAllTextAsync(path, ct))!.AsObject();
         root["repositoryIdentity"] = other;

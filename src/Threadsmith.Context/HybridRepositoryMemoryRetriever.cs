@@ -149,6 +149,7 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                 return earlyCached;
             }
 
+            // Capture candidates and standing preferences together before applying situational search limits.
             var terms = Tokenize(query).Where(term => !StopWords.Contains(term))
                 .OrderByDescending(RepositoryMemoryLexicalTerms.IsCodeIdentifier)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -190,6 +191,7 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                 return cached;
             }
 
+            // Reuse a compatible prepared query vector before attempting local inference.
             var queryCacheHit = _queryCache.TryGetValue(queryKey, out var embedding);
             if (!queryCacheHit && request.PreparedEmbedding is { } prepared
                 && request.PreparedEmbeddingSpaceId == model.SpaceId)
@@ -244,6 +246,7 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                 }
             }
 
+            // Rank lexical and semantic matches independently against the same admitted snapshot.
             var entryIds = snapshot.Entries.Select(entry => entry.Id).ToHashSet();
             var lexicalMatches = snapshot.LexicalMatches.Where(match => entryIds.Contains(match.Id))
                 .GroupBy(match => match.Id)
@@ -261,6 +264,8 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                     .OrderByDescending(match => match.Similarity).ThenBy(match => match.Id.Value)
                     .Select((match, index) => (match.Id, match.Similarity, Rank: index + 1))
                     .ToDictionary(match => match.Id, match => (match.Similarity, match.Rank));
+
+            // Resolve concepts within this snapshot's vocabulary, retaining exact and fuzzy results separately.
             var resolvedConcepts = new HashSet<string>(StringComparer.Ordinal);
             var vocabulary = snapshot.Entries.SelectMany(entry => entry.Concepts).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var pending = new List<string>();
@@ -338,6 +343,8 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                     };
                 })
                 .OrderByDescending(candidate => candidate.Score).ThenBy(candidate => candidate.Entry.Id.Value).ToArray();
+
+            // Retain discovery evidence before concept policy removes candidates from the comparison pool.
             var discovered = ranked;
             var policyDecisions = ranked.ToDictionary(candidate => candidate.Entry.Id, candidate =>
                 MemoryIntentPolicy.Decide(request, candidate.Entry));
@@ -362,6 +369,8 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                 : 0;
             var (selected, rerankerStatus, pairTruncated, inputFailure) = await RerankAsync(
                 ranked, query, request.RecallQuery, request.Options, crossEncoderModel, diagnostics, cancellationToken);
+
+            // Preserve pre-limit scores so candidate evidence can distinguish filtering, comparison, and delivery omissions.
             var qualifiedById = discovered.ToDictionary(candidate => candidate.Entry.Id);
             var scoredById = selected.ToDictionary(candidate => candidate.Entry.Id);
             var scoredQueryTokens = selected.FirstOrDefault()?.RerankerQueryTokens;
@@ -576,6 +585,8 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
         var recallInstruction = BoundRecallPart(current, request.Options.MaximumQueryCharacters);
         var remaining = request.Options.MaximumQueryCharacters - recallInstruction.Length;
         recallQuery = new(recallInstruction, includeTask && task is not null && remaining > 0 ? BoundRecallPart(task, remaining) : null);
+
+        // Build the prefix-bounded search query separately from the head-and-tail recall projection.
         var builder = new StringBuilder(Math.Min(current.Length, request.Options.MaximumQueryCharacters));
         builder.Append(current.AsSpan(0, Math.Min(current.Length, request.Options.MaximumQueryCharacters)));
         if (includeTask && task is not null && builder.Length < request.Options.MaximumQueryCharacters)

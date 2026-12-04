@@ -76,6 +76,8 @@ public sealed partial class SqliteEventStore
             """;
         local.Parameters.AddWithValue("$cutoff", cutoff.ToString("O", CultureInfo.InvariantCulture));
         await local.ExecuteNonQueryAsync(cancellationToken);
+
+        // Process foreign targets in bounded pages, deferring failed destinations for a later retry.
         var warnings = new List<string>();
         var failureCount = 0;
         var failedDestinations = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -124,6 +126,7 @@ public sealed partial class SqliteEventStore
                     continue;
                 }
 
+                // Retire only the successfully processed registration, preserving any concurrent replacement.
                 await using var remove = connection.CreateCommand();
                 remove.CommandText = """
                     DELETE FROM memory_inclusion_retention_targets WHERE run_id = $run

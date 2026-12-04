@@ -114,6 +114,7 @@ internal sealed class AgentHeader
             return full;
         }
 
+        // Reserve optional reasoning and usage before clipping provider and model names.
         const string prefix = "Using model: ";
         var reasoning = width >= 45 ? " " + Clip(state.Reasoning.Value, 3) : string.Empty;
         var usage = width >= 55 ? " | " + UsageText(state, true) : string.Empty;

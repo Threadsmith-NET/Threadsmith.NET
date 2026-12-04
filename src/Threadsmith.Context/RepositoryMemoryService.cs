@@ -126,6 +126,7 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
             return new RepositoryMemoryOperationResult("listed", null, null, snapshot.Entries, []);
         }
 
+        // Admit sanitized content and current revision before resolving duplicate and metadata semantics.
         var text = Normalize(_sanitizer.Sanitize(request.Text ?? string.Empty));
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         if (text.Length > request.Options.MaximumTextCharacters)
@@ -182,6 +183,8 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
             Kind = kind,
             Concepts = concepts,
         };
+
+        // Run inference only for changed content, completing vector validation before any write.
         RepositoryMemoryWriteResult result;
         RepositoryMemorySearchDetails? searchDetails = null;
         if (existing is not null && existing.Text == text)
@@ -209,6 +212,8 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
             {
                 var search = _search ?? throw new InvalidOperationException("Memory reconciliation search is unavailable. No memory was added.");
                 result = new RepositoryMemoryWriteResult(RepositoryMemoryWriteStatus.Conflict, null, []);
+
+                // Retry reconciliation against a fresh search revision if another writer wins admission.
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
                     var matches = await search.SearchAsync(
@@ -269,6 +274,7 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
             }
         }
 
+        // Merge changed supports through revision-checked update when a concurrent intelligence add becomes a duplicate.
         if (request.Action == "add" && result is { Status: RepositoryMemoryWriteStatus.Duplicate, Entry: { Ownership: RepositoryMemoryOwnership.Intelligence } concurrent }
             && request.Supports is not null && !concurrent.Supports.SequenceEqual(request.Supports))
         {

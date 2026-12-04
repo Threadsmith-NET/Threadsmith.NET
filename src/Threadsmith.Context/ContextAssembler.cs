@@ -195,6 +195,8 @@ public sealed class ContextAssembler : IContextAssembler
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // Compose host policy within the selected model's prompt scope before loading request context.
         var promptProfileId = request.PromptProfileId ?? request.DefaultModelProfileId;
         using var promptScope = _prompts.BeginModelScope(promptProfileId);
         var implementationValidation = _prompts.Get(PromptFileNames.SystemImplementationValidationWriteable);
@@ -225,6 +227,8 @@ public sealed class ContextAssembler : IContextAssembler
         activity?.SetTag("threadsmith.session.id", request.SessionId.Value.ToString("D"));
         activity?.SetTag("threadsmith.run.id", request.RunId.Value.ToString("D"));
         activity?.SetTag("threadsmith.context.phase", request.Phase.ToString());
+
+        // Refresh evidence validity and resolve repository instructions before selecting context.
         var invalidated = await _evidence.ApplyInvalidationsAsync(
             request.SessionId,
             cancellationToken);
@@ -246,6 +250,8 @@ public sealed class ContextAssembler : IContextAssembler
                 cancellationToken);
         const string conversationPromptFileName = PromptFileNames.SystemConversationGuidance;
         var conversationInstructions = _prompts.Get(conversationPromptFileName);
+
+        // Sanitize current task inputs and load bounded conversation and repository-memory state.
         var sanitizedTask = request.Task with
         {
             Intent = _sanitizer.Sanitize(request.Task.Intent),
@@ -289,6 +295,8 @@ public sealed class ContextAssembler : IContextAssembler
             ["CurrentTurnHostContext"] = currentTurnHostContext,
         };
         var governedState = JsonSerializer.Serialize(governedStateValues);
+
+        // Derive the canonical tool inventory, adding receipt recovery only for eligible retained receipts.
         var receiptRecoveryTool = request.ReceiptRecoveryTool is { } recovery
             && !request.ToolSchemas.Any(schema => schema.Id == recovery.Id) ? recovery : null;
         var receiptRecoveryIncluded = receiptRecoveryTool is not null
@@ -363,6 +371,7 @@ public sealed class ContextAssembler : IContextAssembler
                 + $"{tokenBudget}.");
         }
 
+        // Select evidence under policy and budget, rechecking retained payload identity before inclusion.
         var evidenceProjections = new List<ContextEvidenceProjection>();
         var reductions = new List<string>();
         var selected = new List<Evidence>();
@@ -472,6 +481,7 @@ public sealed class ContextAssembler : IContextAssembler
                 .Concat(request.ContinuationImages));
         tokensByCategory["recentTurns"] = TokenEstimator.Estimate(conversation.RecentTurnsContent);
 
+        // Resolve the model from admitted sensitivity and repeat assembly if its prompt assets differ.
         var constraints = request.ModelConstraints with
         {
             ContainsSensitiveData = request.ModelConstraints.ContainsSensitiveData
@@ -524,6 +534,8 @@ public sealed class ContextAssembler : IContextAssembler
             outputSchema,
             additionalMessageContent);
         var totalTokens = EstimateCompleteInputTokens(modelInput, evidenceContent);
+
+        // Reduce optional history and memory before dropping evidence, remeasuring prepared wire input each time.
         while (totalTokens > tokenBudget
             && (conversation.CanReduce || repositoryMemory.CanReduce || selected.Count > 0))
         {
@@ -766,6 +778,8 @@ public sealed class ContextAssembler : IContextAssembler
                 : message.GetModelVisibleContent();
             return new CanonicalMessage(message.Role, message.SectionId, message.ToolCallId, message.ToolName, content);
         }).ToArray();
+
+        // Bind canonical message and tool identities to the cache layout before final wire admission.
         var stablePrefixDigest = ComputeMessageDigest(
             canonicalMessages.Take(stablePrefixMessageCount),
             providerInstructions);
@@ -844,6 +858,8 @@ public sealed class ContextAssembler : IContextAssembler
             ProviderInstructionTokens = wireEstimate.ProviderInstructionTokens,
             ToolTransportMode = request.ToolTransportMode.ToString(),
         };
+
+        // Retain a bounded inspection snapshot before publishing assembly telemetry and the result.
         lock (_gate)
         {
             _inspections[request.RunId] = ContextInspectionSnapshots.Copy(inspection);
@@ -1064,6 +1080,7 @@ public sealed class ContextAssembler : IContextAssembler
             selectedIds.Add(current.Id);
         }
 
+        // Hydrate only selected message identities after determining the complete recent-turn window.
         var selected = _conversationStore is null || selectedIds.Count == 0
             ? []
             : (await _conversationStore.GetMessagesAsync(request.SessionId, selectedIds, cancellationToken))
@@ -1152,6 +1169,7 @@ public sealed class ContextAssembler : IContextAssembler
             assembly.AddStandingPreference(entry with { Text = _sanitizer.Sanitize(entry.Text) });
         }
 
+        // Budget situational memories separately from the standing preferences retained above.
         foreach (var candidate in retrieval.Selected)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1854,6 +1872,8 @@ public sealed class ContextAssembler : IContextAssembler
             var images = CurrentImages.Concat(additionalImages).Concat(historical.SelectMany(message => message.Images)).ToArray();
             var remainingCount = images.Length;
             var remainingBytes = images.Sum(image => (long)image.ByteLength);
+
+            // Omit oldest historical pixels first while preserving current images, text, and attachment metadata.
             foreach (var message in historical)
             {
                 var omitted = 0;

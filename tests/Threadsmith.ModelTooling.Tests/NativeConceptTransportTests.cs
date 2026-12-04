@@ -36,6 +36,8 @@ public static class NativeConceptTransportTests
         Assert.True(history.TryAdd(native, "{\"path\":\".\",\"concepts\":[\"cancellation\"]}"));
         Assert.False(history.TryAdd(native, "{\"path\":\".\",\"concepts\":[\"logging\"]}"));
         Assert.True(history.TryAdd(native, "{\"path\":\"src\",\"concepts\":[\"logging\"]}"));
+
+        // Contrast native hint normalization with external arguments that remain operational input.
         var external = native with { Id = "mcp_external", ConceptsAreHints = false };
         Assert.True(history.TryAdd(external, "{\"concepts\":[\"cancellation\"]}"));
         Assert.True(history.TryAdd(external, "{\"concepts\":[\"logging\"]}"));

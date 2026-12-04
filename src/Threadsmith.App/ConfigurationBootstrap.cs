@@ -17,11 +17,14 @@ internal static class ConfigurationBootstrap
     /// <summary>Resolves normalized machine, user, repository, session, secret, and provider paths.</summary>
     internal static ConfigurationPaths ResolvePaths(string? requestedRepository)
     {
+        // Normalize the repository root and shared user/repository configuration directories.
         var repositoryRoot = Path.GetFullPath(requestedRepository ?? Environment.CurrentDirectory);
         var userDirectory = Path.Combine(
             Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".threadsmith");
         var repositoryConfigurationDirectory = Path.Combine(repositoryRoot, ".threadsmith");
+
+        // Derive each startup input path from those normalized roots.
         return new ConfigurationPaths
         {
             RepositoryRoot = repositoryRoot,
@@ -132,12 +135,15 @@ internal static class ConfigurationBootstrap
     internal static async Task ScaffoldUserConfigurationIfMissingAsync(string userConfigurationPath, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userConfigurationPath);
+
+        // Serialize first-launch creation and tolerate another process winning the race.
         try
         {
             await RepositorySettingsCoordinator.UpdateAsync(
                 userConfigurationPath,
                 async token =>
                 {
+                    // Preserve any existing user configuration rather than replacing it.
                     if (File.Exists(userConfigurationPath))
                     {
                         return null;
@@ -148,6 +154,8 @@ internal static class ConfigurationBootstrap
                     var content = File.Exists(examplePath)
                         ? StripJsonComments(await File.ReadAllTextAsync(examplePath, token))
                         : "{}\n";
+
+                    // Strip permission properties before publishing the host-initialized document.
                     var root = JsonNode.Parse(content, new JsonNodeOptions { PropertyNameCaseInsensitive = true }, RepositorySettingsCoordinator.DocumentOptions) as JsonObject
                         ?? throw new InvalidDataException("The shipped configuration example must contain an object.");
                     ConfigurationDocument.RemovePermissionProperties(root);
@@ -232,15 +240,20 @@ internal static class ConfigurationBootstrap
     /// <summary>Removes comments from the shipped JSON-with-comments example while preserving strings.</summary>
     private static string StripJsonComments(string source)
     {
+        // Track string escapes and block-comment state independently during the scan.
         ArgumentNullException.ThrowIfNull(source);
         var builder = new StringBuilder(source.Length);
         var inString = false;
         var escape = false;
         var inBlockComment = false;
+
+        // Preserve string contents while removing comments outside JSON strings.
         for (var index = 0; index < source.Length; index++)
         {
             var character = source[index];
             var next = index + 1 < source.Length ? source[index + 1] : '\0';
+
+            // Consume an open block comment through its closing delimiter.
             if (inBlockComment)
             {
                 if (character == '*' && next == '/')
@@ -252,6 +265,7 @@ internal static class ConfigurationBootstrap
                 continue;
             }
 
+            // Copy quoted text verbatim and recognize escaped closing quotes.
             if (inString)
             {
                 builder.Append(character);
@@ -271,6 +285,7 @@ internal static class ConfigurationBootstrap
                 continue;
             }
 
+            // Outside strings, distinguish new strings, comment delimiters, and ordinary tokens.
             if (character == '"')
             {
                 inString = true;
@@ -344,6 +359,7 @@ internal sealed class NonSecretEnvironmentVariablesConfigurationProvider : Confi
     /// <inheritdoc />
     public override void Load()
     {
+        // Collect only string-valued variables from the configured environment prefix.
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
@@ -354,6 +370,7 @@ internal sealed class NonSecretEnvironmentVariablesConfigurationProvider : Confi
                 continue;
             }
 
+            // Normalize section separators while excluding the complete secret subtree.
             var key = name[_prefix.Length..].Replace("__", ":", StringComparison.Ordinal);
             if (string.Equals(key, "secrets", StringComparison.OrdinalIgnoreCase)
                 || key.StartsWith("secrets:", StringComparison.OrdinalIgnoreCase))
@@ -364,6 +381,7 @@ internal sealed class NonSecretEnvironmentVariablesConfigurationProvider : Confi
             values[key] = value;
         }
 
+        // Replace provider data only after the non-secret environment snapshot is complete.
         Data = values;
     }
 }

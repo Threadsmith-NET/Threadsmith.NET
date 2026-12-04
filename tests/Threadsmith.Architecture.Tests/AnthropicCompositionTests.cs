@@ -32,6 +32,8 @@ public sealed class AnthropicCompositionTests
             fixture.Paths.RepositoryProviderCatalog,
             $$"""{"providers":[{"id":"primary","models":[{"id":"{{id.Value:D}}","name":"Repository Claude","defaultReasoningLevel":"low"}]}]}""",
             TestContext.Current.CancellationToken);
+
+        // Materialize both policy views from the same trusted discovery.
         var (ordinary, trusted) = await fixture.LoadAsync();
         Assert.Equal(1, fixture.Handler.Calls);
         Assert.Single(fixture.Secrets.Requests);

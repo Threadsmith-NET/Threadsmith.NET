@@ -47,6 +47,7 @@ internal sealed class AnthropicStreamAdapter
     /// <summary>Provides the bounded native protocol operation or metadata for this adapter.</summary>
     internal IReadOnlyList<ModelChunk> Accept(RawMessageStreamEvent item)
     {
+        // Admit event shape and lifecycle before interpreting the SDK event union.
         var root = item.Json;
         if (root.ValueKind != JsonValueKind.Object)
         {
@@ -58,6 +59,7 @@ internal sealed class AnthropicStreamAdapter
             throw new MalformedModelOutputException("Anthropic emitted data after the terminal stream event.");
         }
 
+        // Establish a single empty assistant message before accepting content events.
         if (item.TryPickStart(out _))
         {
             var message = RequiredProperty(root, "message", JsonValueKind.Object);
@@ -81,6 +83,7 @@ internal sealed class AnthropicStreamAdapter
             throw new MalformedModelOutputException("Anthropic stream has no initial message event.");
         }
 
+        // Open blocks in ordinal order and validate advertised tool identity before retention.
         if (item.TryPickContentBlockStart(out _))
         {
             var index = Index(root);
@@ -120,6 +123,7 @@ internal sealed class AnthropicStreamAdapter
             };
         }
 
+        // Append only matching deltas and expose text without leaking private signatures or arguments.
         if (item.TryPickContentBlockDelta(out _))
         {
             var block = OpenBlock(root);
@@ -150,6 +154,7 @@ internal sealed class AnthropicStreamAdapter
             return [];
         }
 
+        // Retain terminal reason and usage before enforcing closed-block completion.
         if (item.TryPickDelta(out _))
         {
             var delta = RequiredProperty(root, "delta", JsonValueKind.Object);
@@ -182,6 +187,7 @@ internal sealed class AnthropicStreamAdapter
             return [];
         }
 
+        // Mark the stream terminal only after a reason and all block stops have arrived.
         if (item.TryPickStop(out _))
         {
             if (_stopReason is null || _openBlock is not null)
@@ -204,6 +210,7 @@ internal sealed class AnthropicStreamAdapter
             throw new TransientModelException("Anthropic stream ended without message_stop; no tools were released.");
         }
 
+        // Normalize the terminal outcome and enforce the admitted output-token ceiling.
         var finish = _stopReason switch
         {
             "end_turn" or "stop_sequence" => ModelFinishReason.Stop,
@@ -216,6 +223,7 @@ internal sealed class AnthropicStreamAdapter
             throw new ModelProviderException("Anthropic reported output exceeded the admitted response ceiling.");
         }
 
+        // Price completed accounting before rejecting truncated or unsupported outcomes.
         var usage = _usage.Snapshot(EstimatedOutput());
         if (finish == ModelFinishReason.Length)
         {
@@ -230,6 +238,7 @@ internal sealed class AnthropicStreamAdapter
             throw new ModelProviderException("Anthropic did not complete the request; it was refused, paused, or returned an unsupported terminal outcome.");
         }
 
+        // Validate tool-free completion independently of executable batch publication.
         if (finish != ModelFinishReason.ToolCalls)
         {
             if (finish == ModelFinishReason.Stop && _wireIds.Count > 0)
@@ -248,6 +257,7 @@ internal sealed class AnthropicStreamAdapter
             return [new ModelChunk { Usage = usage, FinishReason = finish }];
         }
 
+        // Require a nonempty batch within the host's single-call restriction.
         if (_request.AllowMultipleToolCalls == false && _wireIds.Count > 1)
         {
             throw new MalformedInvocationException("Anthropic returned multiple calls despite the host single-call policy.");
@@ -258,6 +268,7 @@ internal sealed class AnthropicStreamAdapter
             throw new MalformedModelOutputException("Anthropic tool-use outcome contained no calls.");
         }
 
+        // Complete every private block and collect canonical tools with their wire identities.
         var content = new JsonArray();
         var tools = new List<ModelChunk>();
         var ids = new List<string>();
@@ -273,6 +284,7 @@ internal sealed class AnthropicStreamAdapter
             }
         }
 
+        // Bind exact assistant content to its preceding history for private continuation replay.
         var payload = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
         {
             ["version"] = 1,
@@ -281,6 +293,8 @@ internal sealed class AnthropicStreamAdapter
             ["legacy_input_digest"] = _request.Messages.Count == 0 ? AnthropicRequestMapper.Hash(System.Text.Encoding.UTF8.GetBytes(_request.Input)) : null,
             ["assistant"] = new JsonObject { ["role"] = "assistant", ["content"] = content },
         });
+
+        // Offer the bounded replay envelope before its tools and clear temporary serialized bytes.
         try
         {
             var maximumReplay = _limits.MaximumReplayBytes;

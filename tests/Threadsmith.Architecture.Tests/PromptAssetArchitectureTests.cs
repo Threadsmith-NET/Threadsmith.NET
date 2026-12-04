@@ -175,6 +175,7 @@ public static partial class PromptAssetArchitectureTests
     [Fact]
     public static void PromptCatalog_IsAnExactSourceDeploymentDocumentationBijection()
     {
+        // Establish the code-owned filename and metadata catalog.
         var constants = PromptFileNames.All.ToArray();
         var reflectedConstants = typeof(PromptFileNames)
             .GetFields(BindingFlags.Public | BindingFlags.Static)
@@ -190,6 +191,7 @@ public static partial class PromptAssetArchitectureTests
             constants.Order(StringComparer.Ordinal),
             definitions.Select(definition => definition.FileName).Order(StringComparer.Ordinal));
 
+        // Match source assets to the catalog and validate each asset's token contract.
         var sourceFiles = PromptOwners
             .SelectMany(owner => Directory.GetFiles(
                 Path.Combine(RepositoryRoot, "src", owner, "Prompts"),
@@ -218,6 +220,7 @@ public static partial class PromptAssetArchitectureTests
                 tokens.Order(StringComparer.Ordinal));
         }
 
+        // Check that application deployment includes every prompt-owning project.
         var appProject = XDocument.Load(Path.Combine(
             RepositoryRoot,
             "src",
@@ -230,6 +233,7 @@ public static partial class PromptAssetArchitectureTests
             .ToArray();
         Assert.Equal(PromptOwners.Order(StringComparer.Ordinal), deployedOwners.Order(StringComparer.Ordinal));
 
+        // Match both documentation catalogs to the declared filenames and tokens.
         var documented = File.ReadLines(Path.Combine(RepositoryRoot, "docs", "operations", "prompts.md"))
             .Select(line => PromptDocumentationRowRegex().Match(line))
             .Where(match => match.Success)
@@ -359,6 +363,7 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Inspect governed constructor arguments in explicit and target-typed creations.
             foreach (var creation in root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
             {
                 var typeName = creation.Type.ToString();
@@ -401,6 +406,7 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Inspect message factories, prompt rendering, and model-visible builder calls.
             foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 var name = invocation.Expression switch
@@ -519,6 +525,7 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Inspect renderer results and tool-result fallback expressions.
             foreach (var returnStatement in root.DescendantNodes().OfType<ReturnStatementSyntax>())
             {
                 if (returnStatement.Expression is not null && IsGovernedRenderer(returnStatement))
@@ -566,6 +573,8 @@ public static partial class PromptAssetArchitectureTests
             violations.Count == 0,
             "Governed prompt sinks contain direct meaningful literals:" + Environment.NewLine
                 + string.Join(Environment.NewLine, violations));
+
+        // Reject stale exclusions as well as newly introduced literal violations.
         var declaredExclusions = GovernedLiteralExclusions
             .SelectMany(entry => entry.Value.Select(fragment => CreateExclusionKey(entry.Key, fragment)))
             .Order(StringComparer.Ordinal);
@@ -893,6 +902,7 @@ public static partial class PromptAssetArchitectureTests
 
                 yield break;
             case IdentifierNameSyntax identifier:
+                // Follow local initializers without revisiting the same identifier.
                 visitedLocals ??= new HashSet<string>(StringComparer.Ordinal);
                 if (!visitedLocals.Add(identifier.Identifier.ValueText))
                 {

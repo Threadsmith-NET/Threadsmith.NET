@@ -55,6 +55,7 @@ public static partial class RepositoryMemoryBindingTests
             await preparation.ContinueCoverageAsync("Investigation complete.", ct);
         }
 
+        // Change the supporting source after checkpointing to force resume-time revalidation.
         if (sourceState == "changed")
         {
             await File.WriteAllTextAsync(path, "Changed content.", ct);

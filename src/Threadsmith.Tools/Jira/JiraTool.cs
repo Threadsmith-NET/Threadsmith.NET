@@ -194,6 +194,7 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             return new OutputBoundaryResult(output, false);
         }
 
+        // Reserve the identity and coverage envelope, dropping the summary only if that envelope cannot fit.
         var limitations = new SortedSet<string>(output.Limitations, StringComparer.Ordinal)
         {
             "tool-output-limit",
@@ -221,6 +222,7 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
                 ToolErrorClassification.OutputLimitExceeded);
         }
 
+        // Fit a Unicode-safe body prefix, remeasuring JSON because escaping can expand its serialized size.
         var candidateBytes = Math.Max(0, maximumOutputBytes - emptySize);
         var body = JiraTextBounds.Utf8Prefix(output.Body, candidateBytes, out var bodyTruncated);
         bounded = bounded with
@@ -270,6 +272,7 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             throw new ToolArgumentValidationException("Provide a bounded Jira issue key or HTTPS /browse/{key} URL.");
         }
 
+        // Use the parsed browse host only to select a configured account, never as the request destination.
         var parsed = ParseIssue(input.Issue);
         var candidates = _options.Providers
             .Where(pair => pair.Value.Enabled

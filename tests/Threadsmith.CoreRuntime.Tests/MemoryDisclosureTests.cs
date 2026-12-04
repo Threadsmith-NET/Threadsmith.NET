@@ -56,6 +56,7 @@ public sealed class MemoryDisclosureTests
         Assert.Equal(transcript.Text, fullOutput);
         Assert.Contains(reconciliation ? "proposed note" : "recalled note", fullOutput, StringComparison.Ordinal);
 
+        // Expand through keyboard focus without changing the preserved tool header.
         Assert.True(view.HandleKey(KeyEvent.Special(KeyCode.Down, KeyModifiers.Ctrl)));
         Assert.True(view.HandleKey(KeyEvent.Special(KeyCode.Enter)));
         screen = Render(view);
@@ -81,6 +82,7 @@ public sealed class MemoryDisclosureTests
             }
         }
 
+        // Collapse, reflow, and reopen using the expander's new mouse coordinates.
         Assert.True(view.HandleKey(KeyEvent.Char(' ')));
         screen = Render(view, 80);
         Assert.DoesNotContain(reconciliation ? "proposed note" : "recalled note", screen, StringComparison.Ordinal);

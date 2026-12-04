@@ -45,6 +45,8 @@ internal sealed class ToggleModal : Modal
         _style = style;
         _cancel = cancel;
         _toggleMouse = toggleMouse;
+
+        // Build stable leaf and group identities before constructing the native tree.
         _options = request.Options.ToDictionary(option => "item:" + option.Id, StringComparer.Ordinal);
         foreach (var option in request.Options)
         {
@@ -388,6 +390,7 @@ internal sealed class ToggleModal : Modal
             }
         }
 
+        // Rebuild the filtered view, restoring expansion and selection without changing option authority.
         var groups = _groups.Keys.Where(GroupMatches).ToArray();
         _tree = CreateTree();
         foreach (var group in groups)

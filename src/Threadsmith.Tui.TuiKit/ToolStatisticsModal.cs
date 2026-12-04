@@ -206,6 +206,7 @@ internal sealed class ToolStatisticsModal : Modal
             return;
         }
 
+        // Replace acknowledged rows while preserving selection by tool identity rather than row position.
         var selectedId = _snapshot is not null && RowCount > 0 ? _snapshot.Rows[_table.SelectedIndex].ToolId : null;
         _busy = false;
         _error = error;

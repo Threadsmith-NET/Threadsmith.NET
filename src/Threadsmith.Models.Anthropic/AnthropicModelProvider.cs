@@ -47,7 +47,10 @@ internal sealed class AnthropicModelProvider : IModelProvider
         ModelStreamRequest request,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        // Track offered replay ownership across the shared request lifetime.
         var offeredEnvelopes = new List<ModelResponseReplayEnvelope>();
+
+        // Dispose every unretained envelope when streaming ends or is interrupted.
         try
         {
             using var totalDeadline = new CancellationTokenSource(_profile.Timeout > TimeSpan.Zero ? _profile.Timeout : Timeout.InfiniteTimeSpan, _timeProvider);
@@ -59,6 +62,7 @@ internal sealed class AnthropicModelProvider : IModelProvider
                 throw Classify(new OperationCanceledException(), deadline, cancellationToken);
             }
 
+            // Resolve images and prepare one native request under the total deadline.
             request = await ModelImages.ResolveAsync(request, _profile, deadline.Token);
             var parameters = AnthropicRequestMapper.Create(request, _profile, _compatibility);
             ModelUsage? interruptedUsage = null;
@@ -70,8 +74,11 @@ internal sealed class AnthropicModelProvider : IModelProvider
 
             async IAsyncEnumerable<ModelChunk> SendAttemptAsync([EnumeratorCancellation] CancellationToken token)
             {
+                // Own a fresh SDK stream and validation adapter for each host retry attempt.
                 var adapter = new AnthropicStreamAdapter(request, _profile, _compatibility, _providerId, _apiKey, _limits);
                 Exception? failure = null;
+
+                // Translate SDK events before publishing chunks, keeping tool interruption non-retryable.
                 using (var client = AnthropicSdkClientFactory.Create(_httpClient, _apiKey, Timeout.InfiniteTimeSpan, _profile.MaximumStreamedBytes, submissionObserver: request.SubmissionObserver, maximumSseFrameBytes: _limits.MaximumSseFrameBytes, timeProvider: _timeProvider))
                 await using (var events = client.Messages.CreateStreaming(parameters, token).GetAsyncEnumerator(token))
                 {
@@ -105,6 +112,7 @@ internal sealed class AnthropicModelProvider : IModelProvider
                             break;
                         }
 
+                        // Register offered envelopes and combine usage from earlier failed attempts.
                         foreach (var chunk in chunks)
                         {
                             if (chunk.ResponseEnvelope is { } envelope)
@@ -124,6 +132,7 @@ internal sealed class AnthropicModelProvider : IModelProvider
                     }
                 }
 
+                // Preserve valid partial accounting without replacing the authoritative terminal failure.
                 ModelUsage? partial = null;
                 try
                 {
@@ -161,6 +170,7 @@ internal sealed class AnthropicModelProvider : IModelProvider
 
     private Exception Classify(Exception exception, CancellationTokenSource deadline, CancellationToken caller)
     {
+        // Give explicit caller cancellation precedence over deadline and transport classification.
         if (caller.IsCancellationRequested)
         {
             return new OperationCanceledException(caller);
@@ -226,6 +236,7 @@ internal sealed class AnthropicModelProvider : IModelProvider
             }
         }
 
+        // Map remaining failures to safe host exceptions without retaining SDK payloads.
         return exception switch
         {
             HttpRequestException or IOException => new TransientModelException("Anthropic connection failed."),
@@ -248,6 +259,7 @@ internal sealed class AnthropicModelProvider : IModelProvider
     {
         try
         {
+            // Revalidate replay and bind current native projection to prior capacity admission.
             request = request with { ResolvedProfileId = request.ResolvedProfileId ?? _profile.Id };
             AnthropicReplayIdentity.Validate(request, _profile, _compatibility, _providerId, _apiKey);
             var preparation = AnthropicRequestPreparer.Prepare(request, _profile, _compatibility, _providerId);

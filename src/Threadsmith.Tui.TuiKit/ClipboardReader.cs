@@ -44,6 +44,8 @@ internal static partial class ClipboardReader
             : OperatingSystem.IsMacOS()
                 ? [("/usr/bin/pbpaste", Array.Empty<string>())]
                 : ResolveLinuxCommands();
+
+        // Try supported helpers in order under one shared deadline, stopping at the first available result.
         try
         {
             foreach (var (executable, arguments) in commands)

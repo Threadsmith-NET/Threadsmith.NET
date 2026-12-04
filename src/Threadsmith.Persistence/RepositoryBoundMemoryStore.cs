@@ -62,6 +62,7 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
         await _bindGate.WaitAsync(cancellationToken);
         try
         {
+            // Reuse a known binding only after applying the newly effective capacities.
             var current = Volatile.Read(ref _binding);
             var existing = current.RepositoryIdentity == identity ? current : _initialBinding.RepositoryIdentity == identity ? _initialBinding : null;
             if (existing is not null)
@@ -79,6 +80,7 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
                 throw new InvalidOperationException("Repository memory database must not be redirected through a linked path.");
             }
 
+            // Initialize and migrate the admitted database before exposing it to routed operations.
             Directory.CreateDirectory(directory);
             var connectionString = new SqliteConnectionStringBuilder { DataSource = path }.ToString();
             await new SqliteEventStore(connectionString).InitializeAsync(cancellationToken);

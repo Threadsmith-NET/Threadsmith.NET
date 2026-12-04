@@ -15,6 +15,7 @@ internal static class SkillAssetContent
             throw new InvalidDataException("Skill asset length is outside the supported bound.");
         }
 
+        // Recheck path confinement and link policy around opening the verified-length asset.
         var path = SkillPathPolicy.ResolveConfined(root, asset.Path);
         ScopedFilePaths.RejectLinks(path, root, allowMissing: false);
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -24,6 +25,7 @@ internal static class SkillAssetContent
             throw new InvalidDataException("Skill asset length changed after verification.");
         }
 
+        // Read exactly the declared payload, rejecting growth or digest changes at the point of use.
         var bytes = new byte[checked((int)asset.Bytes)];
         await stream.ReadExactlyAsync(bytes, cancellationToken);
         if (await stream.ReadAsync(new byte[1], cancellationToken) != 0

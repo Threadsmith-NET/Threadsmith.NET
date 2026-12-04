@@ -114,6 +114,7 @@ public sealed class AgentNameAllocator
                 return existing;
             }
 
+            // Prefer an unreserved configured name, adding a collision-free suffix only when exhausted.
             var names = _catalog.GetNames(role);
             var available = names.Where(name => !_reserved.Contains(name)).ToArray();
             var selected = available.Length > 0 ? available[_random.Next(available.Length)] : names[_random.Next(names.Count)];

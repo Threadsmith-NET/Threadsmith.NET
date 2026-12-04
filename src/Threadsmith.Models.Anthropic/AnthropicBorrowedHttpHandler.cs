@@ -45,6 +45,7 @@ internal sealed class AnthropicBorrowedHttpHandler : HttpMessageHandler
     /// <inheritdoc />
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        // Constrain SDK traffic to the compiled direct API authority and supported routes.
         var uri = request.RequestUri;
         if (uri?.IsAbsoluteUri != true || uri.Scheme != Uri.UriSchemeHttps
             || !string.Equals(uri.Host, AnthropicSdkClientFactory.ApiBaseUri.Host, StringComparison.OrdinalIgnoreCase)
@@ -77,9 +78,12 @@ internal sealed class AnthropicBorrowedHttpHandler : HttpMessageHandler
             }
         }
 
+        // Observe submission before the shared transport sends the independently owned request.
         cancellationToken.ThrowIfCancellationRequested();
         _submissionObserver?.Invoke();
         var response = await _sharedHttpClient.SendAsync(forwarded, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+        // Transfer only an admitted, bounded response; dispose it on any preparation failure.
         try
         {
             if (!response.IsSuccessStatusCode)
@@ -89,6 +93,7 @@ internal sealed class AnthropicBorrowedHttpHandler : HttpMessageHandler
                 throw new AnthropicHttpFailureException(response.StatusCode, ModelStreamRetry.ReadRetryAfter(response.Headers, DateTimeOffset.UtcNow), details);
             }
 
+            // Reject declared oversize bodies before installing the streaming byte ceiling.
             var original = response.Content;
             if (_maximumResponseBytes > 0 && original.Headers.ContentLength > _maximumResponseBytes)
             {

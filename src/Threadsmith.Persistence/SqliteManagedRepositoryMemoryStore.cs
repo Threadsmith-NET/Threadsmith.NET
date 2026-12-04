@@ -101,6 +101,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             snapshot = await ExpandLexicalSnapshotAsync(connection, transaction, snapshot, lexicalTerms, lexicalOptions, ownership, cancellationToken);
         }
 
+        // Restrict exact and expanded matches to the entries admitted by this snapshot's ownership scope.
         var ids = entries.Select(entry => entry.Id).ToHashSet();
         snapshot = snapshot with { LexicalMatches = snapshot.LexicalMatches.Where(match => ids.Contains(match.Id)).ToArray() };
 
@@ -142,6 +143,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             }
         }
 
+        // Reserve capacity within this ownership partition before inserting and committing the new memory.
         var evicted = await EvictAsync(connection, transaction, repositoryIdentity, [.. entries.Where(entry => entry.Ownership == write.Ownership)], Capacity(options, write.Ownership) - 1, now, cancellationToken);
         var entry = CreateEntry(repositoryIdentity, RepositoryMemoryId.New(), write, hash, now, now, 1, model, embedding);
         await InsertEntryAsync(connection, transaction, entry, cancellationToken: cancellationToken);
@@ -201,6 +203,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             return new RepositoryMemoryWriteResult(RepositoryMemoryWriteStatus.Unchanged, existing, []);
         }
 
+        // Reuse a compatible embedding for metadata-only changes; require a complete replacement for changed text.
         RepositoryMemoryEntry updated;
         if (sameText)
         {

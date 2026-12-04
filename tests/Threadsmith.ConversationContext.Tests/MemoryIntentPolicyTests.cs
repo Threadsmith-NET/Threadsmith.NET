@@ -19,10 +19,14 @@ public static class MemoryIntentPolicyTests
         var first = state.Capture(MemoryTestData.Repository, turn);
         Assert.Equal(["compiler"], first.Concepts);
         Assert.False(Assert.Single(first.Hints).Succeeded);
+
+        // Advance the live epoch without changing the previously captured evidence.
         state.Advance();
         Assert.False(state.Observe(epoch, 2, ToolInvocationId.New(), true, ["old"]));
         Assert.Empty(state.Capture(MemoryTestData.Repository, turn).Concepts);
         Assert.Single(first.Concepts);
+
+        // Overflow the current epoch to verify bounded, explicitly incomplete snapshots.
         for (var index = 0; index < 100; index++)
         {
             state.Observe(state.Epoch, index, ToolInvocationId.New(), true, [$"concept{index}"]);

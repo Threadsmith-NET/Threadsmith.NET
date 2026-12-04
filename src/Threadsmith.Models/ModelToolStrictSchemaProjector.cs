@@ -80,6 +80,7 @@ public static class ModelToolStrictSchemaProjector
             return null;
         }
 
+        // Project only supported shapes and require a closed object at the root.
         var projected = ProjectNode(schema, propertyWasOptional: false);
         return projected is JsonObject projectedSchema && IsRootObject(projectedSchema)
             ? projectedSchema.ToJsonString(JsonOptions)
@@ -103,6 +104,7 @@ public static class ModelToolStrictSchemaProjector
             return null;
         }
 
+        // Normalize supported keywords and recursively project definitions and properties.
         var result = new JsonObject();
         foreach ((var key, var value) in source.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
@@ -215,6 +217,7 @@ public static class ModelToolStrictSchemaProjector
             result[key] = projectedValue;
         }
 
+        // Close object schemas after their nested members have been projected.
         if (IsObjectSchema(result))
         {
             result["additionalProperties"] = false;
@@ -306,6 +309,7 @@ public static class ModelToolStrictSchemaProjector
             schema["anyOf"] = new JsonArray(schema.DeepClone(), new JsonObject { ["type"] = "null" });
         }
 
+        // Keep explicit enumerations consistent with the newly nullable type.
         if (schema["enum"] is JsonArray enumValues && !enumValues.Any(value => value is null))
         {
             enumValues.Add((JsonNode?)null);

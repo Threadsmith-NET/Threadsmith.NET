@@ -193,11 +193,15 @@ public static class ValidateCommandPolicyToolTests
         Assert.Throws<ToolArgumentValidationException>(() => ValidateCommandPolicyTool.Evaluate(request with { Examples = [new("one", new string('x', 8193), "Allow")] }));
         Assert.Throws<ToolArgumentValidationException>(() => ValidateCommandPolicyTool.Evaluate(request with { Examples = Enumerable.Range(0, 9).Select(index => new CommandPolicyValidationExample(index.ToString(), new string('é', 4096), "Allow")).ToArray() }));
         Assert.Throws<ToolArgumentValidationException>(() => ValidateCommandPolicyTool.Evaluate(request with { Examples = [new("one", "x", "Allow"), new("one", "y", "Allow")] }));
+
+        // Check bounded output separately from input rejection, including explicit coverage loss.
         var limited = ValidateCommandPolicyTool.Evaluate(request with { Examples = [new("one", fixture.Name + " " + new string('x', 7000), "Allow")] }, maximumOutputBytes: 4096);
         Assert.False(limited.IsValidated);
         Assert.Empty(limited.Results);
         Assert.Equal("OutputLimitExceeded", limited.CoverageStatus);
         Assert.True(JsonSerializer.SerializeToUtf8Bytes(limited).Length <= 4096);
+
+        // Exceed aggregate action coverage independently of the serialized output limit.
         var actions = ValidateCommandPolicyTool.Evaluate(request with { Examples = Enumerable.Range(0, 5).Select(index => new CommandPolicyValidationExample(index.ToString(), string.Join("; ", Enumerable.Repeat("x", 60)), "Allow")).ToArray() });
         Assert.Empty(actions.Results);
         Assert.False(actions.IsValidated);
@@ -232,6 +236,8 @@ public static class ValidateCommandPolicyToolTests
         var output = JsonSerializer.Deserialize<CommandPolicyValidationResult>(result.ResultJson!);
         Assert.NotNull(output);
         Assert.True(output.IsValidated);
+
+        // Exercise explicit cancellation independently of the successful pipeline invocation.
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
         Assert.Throws<OperationCanceledException>(() => ValidateCommandPolicyTool.Evaluate(fixture.Request(null, new("one", fixture.Name, "Allow")), cancellationToken: cancellation.Token));

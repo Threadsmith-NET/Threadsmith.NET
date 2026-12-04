@@ -50,6 +50,7 @@ public static class EvidenceArchiveStoreTests
         Assert.Equal(first.Content, page.Content + rest?.Page?.Content);
         Assert.Single(store.Snapshot(first.SessionId));
 
+        // Copy ownership before releasing the source run and session residency.
         var destination = SessionId.New();
         await store.CopySessionAsync(first.SessionId, destination, ct);
         await store.ReleaseRunAsync(first.SessionId, first.RunId!.Value, ct);
@@ -122,6 +123,7 @@ public static class EvidenceArchiveStoreTests
         archive.AfterStage = async _ =>
         {
             staged.SetResult();
+
             // Deliberately return the stage ID after cancellation to exercise caller-side cleanup.
             await resume.Task.WaitAsync(ct);
         };

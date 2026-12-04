@@ -31,6 +31,8 @@ public static partial class RepositoryMemoryBindingTests
         await intelligence.Monitor.WaitUntilReadyAsync(ct);
         await intelligence.Commits.Queue.Writer.WriteAsync(new RepositoryCommitCreation("first"), ct);
         Assert.Equal(oldSession, (await intelligence.Pending.Reader.ReadAsync(ct)).SessionId);
+
+        // Transfer pending refresh ownership without replacing the commit observer.
         var newSession = SessionId.New();
         operations.ActivateSession(newSession, intelligence.Identity);
         Assert.False(await intelligence.Automation.HandleAsync(new TakeRepositoryIntelligenceRefreshCommand(oldSession, fixture.InitialRoot), ct));

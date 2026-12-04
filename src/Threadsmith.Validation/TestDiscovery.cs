@@ -72,6 +72,7 @@ public sealed class TestDiscoverer
                 normalizedRelative,
                 "Test discovery project");
 
+            // Inspect admitted project metadata without evaluating MSBuild or resolving external XML.
             using var reader = XmlReader.Create(projectPath, new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit,
@@ -227,6 +228,7 @@ public sealed class TestDiscoverer
                     $"Test discovery failed for '{project.Name}' with exit code {process.ExitCode?.ToString() ?? "none"}.");
             }
 
+            // Preserve validated runner identities from the structured platform inventory.
             if (project.Framework == TestFramework.MicrosoftTestingPlatform)
             {
                 using var inventory = JsonDocument.Parse(process.StandardOutput);
@@ -245,6 +247,7 @@ public sealed class TestDiscoverer
                 continue;
             }
 
+            // Read only the text inventory section and derive project-scoped identities.
             var collecting = false;
             foreach (var configuredLine in string.Concat(
                     process.StandardOutput,
@@ -369,6 +372,7 @@ public sealed class TestSelector
             }
         }
 
+        // Explain symbol coverage without narrowing the conservative project-level selection.
         string[] symbolIds = [.. mutationSet.Mutations
             .Select(mutation => mutation.RelatedSymbolId)
             .Where(symbolId => !string.IsNullOrWhiteSpace(symbolId))

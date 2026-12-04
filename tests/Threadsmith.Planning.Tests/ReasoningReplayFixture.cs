@@ -27,6 +27,8 @@ internal static class ReasoningReplayFixture
                 ModelId = "fixture",
                 ReasoningCompatibility = new() { Mode = OpenAiReasoningControlMode.StandardEffort, SupportsReasoningReplay = replay, ResponseMode = OpenAiReasoningResponseMode.KnownFields, ReplayField = reasoningAlias ? OpenAiReasoningReplayField.Reasoning : OpenAiReasoningReplayField.ReasoningContent },
             };
+
+        // Apply shared capacity and capability settings after selecting the provider-specific model.
         model = model with
         {
             ContextWindow = 200000,

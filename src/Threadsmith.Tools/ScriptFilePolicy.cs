@@ -120,6 +120,7 @@ internal static class ScriptFilePolicy
             throw new ToolArgumentValidationException("Script source exceeds the byte limit.");
         }
 
+        // Capture bounded bytes from the held handle, detecting growth beyond the initial length check.
         await using var content = new MemoryStream();
         var buffer = new byte[Math.Min(4096, maximumBytes + 1)];
         while (true)
@@ -138,6 +139,7 @@ internal static class ScriptFilePolicy
             await content.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
         }
 
+        // Verify package integrity against raw captured bytes before removing an optional UTF-8 BOM.
         cancellationToken.ThrowIfCancellationRequested();
         var bytes = content.GetBuffer().AsSpan(0, (int)content.Length);
         if (context.ScriptSourceIntegrity.TryGetValue(normalized, out var expected)
@@ -153,6 +155,7 @@ internal static class ScriptFilePolicy
             throw new ToolArgumentValidationException("Script source exceeds the file-write byte limit.");
         }
 
+        // Decode strictly and enforce the character bound before exposing the executable snapshot.
         string code;
         try
         {

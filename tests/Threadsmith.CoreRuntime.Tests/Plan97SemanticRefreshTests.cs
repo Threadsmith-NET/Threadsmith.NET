@@ -28,6 +28,8 @@ public static class Plan97SemanticRefreshTests
         await presented.Task.WaitAsync(TestContext.Current.CancellationToken);
         Assert.False(submission.IsCompleted);
         Assert.Null(controller.ActiveRunId);
+
+        // Release admission only after observing progress without an active run identity.
         var run = RunId.New();
         dispatcher.Submission.SetResult(run);
         Assert.Equal(run, await submission);

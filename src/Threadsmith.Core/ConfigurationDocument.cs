@@ -80,6 +80,8 @@ public static class ConfigurationDocument
 
         using var document = JsonDocument.Parse(content, RepositorySettingsCoordinator.DocumentOptions);
         ValidateNames(document.RootElement, string.Empty);
+
+        // Retain detached values and descendant paths only after the complete name-validation pass succeeds.
         var result = ImmutableDictionary.CreateBuilder<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         Visit(document.RootElement, string.Empty);
         return result.ToImmutable();

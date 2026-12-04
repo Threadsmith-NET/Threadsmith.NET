@@ -17,11 +17,14 @@ internal sealed class NativeToolTextGuard
     internal string Append(string content)
     {
         ArgumentNullException.ThrowIfNull(content);
+
+        // Once ordinary text is confirmed, bypass buffering for every subsequent delta.
         if (_passThrough)
         {
             return content;
         }
 
+        // Hold a possible orphaned parameter tail until native response completion disambiguates it.
         _pending.Append(content);
         if (_parameterCandidate)
         {
@@ -50,6 +53,7 @@ internal sealed class NativeToolTextGuard
                 return string.Empty;
             }
 
+            // A prefix mismatch releases all buffered text and permanently enables pass-through.
             var pending = _pending.ToString();
             _pending.Clear();
             _passThrough = true;
@@ -91,6 +95,8 @@ internal sealed class NativeToolTextGuard
                 DtdProcessing = DtdProcessing.Prohibit,
                 XmlResolver = null,
             });
+
+            // Require one synthetic function parent before admitting orphaned parameter children.
             var root = XElement.Load(reader);
             var functions = root.Elements().ToArray();
             if (functions.Length != 1 || functions[0].Name != "function")
@@ -98,6 +104,7 @@ internal sealed class NativeToolTextGuard
                 return false;
             }
 
+            // Accept named parameter children with whitespace-only text outside those children.
             var parameters = functions[0].Elements().ToArray();
             return parameters.Length > 0
                 && parameters.All(parameter => parameter.Name == "parameter"

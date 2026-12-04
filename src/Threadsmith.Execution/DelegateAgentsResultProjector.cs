@@ -142,6 +142,7 @@ internal sealed class DelegateAgentsResultProjector
             projection.RetainAll();
         }
 
+        // Prefer the complete projection when its exact serialized envelope fits.
         var completeResult = CreateResult(
             plan,
             checkpoint.Phase,
@@ -156,6 +157,7 @@ internal sealed class DelegateAgentsResultProjector
                 projections.Any(projection => projection.HasOmittedContent));
         }
 
+        // Restart from status metadata and admit optional content in priority order.
         foreach (var projection in projections)
         {
             projection.ResetRetainedContent();
@@ -223,6 +225,7 @@ internal sealed class DelegateAgentsResultProjector
             }
         }
 
+        // Admit findings round-robin so earlier children do not consume the entire remaining envelope.
         var maximumFindings = projections.Max(projection => projection.Candidates.Count);
         for (var index = 0; index < maximumFindings; index++)
         {

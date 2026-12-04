@@ -72,6 +72,8 @@ public sealed class ModelPreferenceAggregator : IModelPreferenceAggregator
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workloadName);
         var all = new List<ExtensionModelPreferenceHint>();
+
+        // Collect protected advisory hints while isolating non-cancellation contributor failures.
         foreach (var registration in _registry.ModelPreferenceContributors)
         {
             using var boundary = registration.Protection.CreateScope(pinActiveValues: true);

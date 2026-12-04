@@ -562,6 +562,8 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
         lock (_gate)
         {
             PruneCore();
+
+            // Retire prior message and run authority before issuing routes for the fresh top-level message.
             var removed = _userReferences.RemoveWhere(item => item.Value.SessionId == sessionId);
             removed += _invocationGrants.RemoveWhere(item => item.Value.SessionId == sessionId);
             removed += _searchHostGrants.RemoveWhere(item => item.Key.SessionId == sessionId && item.Key.RunId != runId);
@@ -588,6 +590,8 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
             var now = _timeProvider.GetUtcNow();
             var expiresAt = now + options.ReferenceLifetime;
             var issued = new List<UserUrlReference>(candidates.Count);
+
+            // Bind each exact candidate to the captured policy, message, run, and lifecycle generation.
             foreach (var candidate in candidates)
             {
                 MakeReferenceCapacityCore();
@@ -791,6 +795,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
                     "DirectAuthorizationRequired: the exact model-proposed public URL requires inline approval or explicit pre-authorization.");
             }
 
+            // Consume the initial URL and every redirect grant in its group atomically.
             _directGrants.Remove(digest);
             string[] redirectGrantDigests = [.. _directGrants
                 .Where(item => string.Equals(item.Value.GroupId, grant.GroupId, StringComparison.Ordinal))
@@ -897,6 +902,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
             }
         }
 
+        // Persist user-duration approval outside the transient authority lock.
         await _userAllowedHosts.AddAsync(normalized.IdnHost, cancellationToken);
     }
 
@@ -1594,6 +1600,8 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
             invocation: context.Invocation,
             executionTimeout: context.ExecutionTimeout is null ? null : context.GetRemainingExecutionTimeout(Definition.Timeout),
             cancellationToken: cancellationToken);
+
+        // Keep the model-visible content projection separate from full transport and live-activity metadata.
         var modelResult = new WebFetchModelResult(
             response.Provenance.FinalUrl,
             response.Title,

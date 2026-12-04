@@ -306,6 +306,7 @@ public static partial class OpenAiCompatibleTimeoutTests
                 throw new HttpRequestException(HttpRequestError.ConnectionError, "private detail");
             }
 
+            // Follow the pre-header failure with an interrupted body under the same attempt budget.
             if (attempts == 2 || exhaustRetries)
             {
                 var prefix = partialOutput
@@ -546,6 +547,7 @@ public static partial class OpenAiCompatibleTimeoutTests
                 }
             }
 
+            // Invoke callbacks outside the clock lock after claiming the due timers.
             foreach (var timer in due)
             {
                 timer.Fire();

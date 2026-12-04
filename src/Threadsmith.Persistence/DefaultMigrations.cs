@@ -403,6 +403,7 @@ public sealed class SessionLifecycleSchemaMigration : IDatabaseMigration
             return;
         }
 
+        // Reconstruct missing session identities and repository bindings from readable historical events.
         var sessions = new Dictionary<SessionId, LegacySession>();
         await using var readEvents = connection.CreateCommand();
         readEvents.CommandText = """
@@ -435,6 +436,7 @@ public sealed class SessionLifecycleSchemaMigration : IDatabaseMigration
             sessions[sessionId] = current;
         }
 
+        // Close the event reader before writing catalog entries for repository-bound sessions.
         await reader.DisposeAsync();
         foreach (var session in sessions.Values.Where(item => !string.IsNullOrWhiteSpace(item.RepositoryPath)))
         {

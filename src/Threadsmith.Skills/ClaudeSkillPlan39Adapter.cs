@@ -75,6 +75,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
                 }
             }
 
+            // Merge native and compatibility metadata into one locked, deterministically ordered snapshot.
             SkillCatalogSnapshot next;
             lock (_gate)
             {
@@ -110,6 +111,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
             throw new ArgumentOutOfRangeException(nameof(query), "Skill search result limit must be 1-500.");
         }
 
+        // Apply bounded metadata-only filters against the latest combined immutable snapshot.
         var text = string.IsNullOrWhiteSpace(query.Text) ? null : query.Text.Trim();
         return Snapshot.Candidates
             .Where(item => query.SkillId is null
@@ -127,6 +129,8 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
     public SkillCatalogCandidate Resolve(string selector)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(selector);
+
+        // Normalize compatibility selectors before matching the shared metadata projection.
         var normalized = NormalizeClaudeSelector(selector);
         var parsed = SkillSelector.Parse(normalized);
         SkillCatalogCandidate[] matches =
@@ -142,6 +146,8 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
                 .Where(item => parsed.Digest is null
                     || string.Equals(item.Identity.Digest.Value, parsed.Digest, StringComparison.OrdinalIgnoreCase)),
         ];
+
+        // Fall back only on zero matches; never choose arbitrarily among shared catalog matches.
         if (matches.Length == 0)
         {
             return _native.Resolve(selector);
@@ -161,6 +167,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
         string selector,
         CancellationToken cancellationToken = default)
     {
+        // Delegate native selectors unchanged; compatibility names alone need source activation.
         var normalized = NormalizeClaudeSelector(selector);
         var parsed = SkillSelector.Parse(normalized);
         if (!parsed.SkillId.StartsWith("claude.", StringComparison.Ordinal))
@@ -170,6 +177,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
                 : _native.Resolve(selector);
         }
 
+        // Activate the selected source before admitting an exact digest or retaining its snapshot.
         var source = ResolveClaudeSource(parsed);
         ClaudeSkillSnapshot activated;
         try
@@ -190,6 +198,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
             };
         }
 
+        // Reject exact selections whose newly activated source digest no longer matches.
         var digest = activated.Candidate.Identity.Digest
             ?? throw new InvalidDataException("Claude skill activation did not produce an exact digest.");
         if (parsed.Digest is not null
@@ -198,6 +207,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
             throw new InvalidDataException("Claude skill source changed after exact selection.");
         }
 
+        // Retain an exact host projection alongside the immutable activated content snapshot.
         var candidate = ProjectSnapshot(activated);
         _snapshots[digest] = activated;
         _exactCandidates[digest] = candidate;
@@ -208,6 +218,8 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
     public SkillCatalogCandidate UpdateCandidate(SkillCatalogCandidate candidate)
     {
         ArgumentNullException.ThrowIfNull(candidate);
+
+        // Update format-specific state and the combined projection under one publication lock.
         lock (_gate)
         {
             var isClaude = IsClaude(candidate);
@@ -230,6 +242,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
                 candidate = updatable.UpdateCandidate(candidate);
             }
 
+            // Replace matching scope/source identities while retaining exact native digest matching.
             SkillCatalogCandidate[] updated =
             [
                 .. _snapshot.Candidates.Select(item =>
@@ -261,6 +274,8 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(candidate);
+
+        // Pending metadata selects by scoped name; activated candidates retain exact digest selection.
         var selector = string.Equals(
             candidate.Identity.Digest.Value,
             PendingDigest,
@@ -273,6 +288,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
             throw new InvalidDataException(exact.VerificationReason);
         }
 
+        // Return content from the exact snapshot retained by successful activation.
         var digest = exact.Identity.Digest.Value;
         var snapshot = _snapshots[digest];
         return (exact, snapshot);
@@ -304,6 +320,8 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
                 .Where(item => string.Equals(item.Identity.Name, name, StringComparison.Ordinal))
                 .Where(item => selector.Scope is null || item.Identity.Scope == selector.Scope),
         ];
+
+        // Require one source-scope match rather than guessing among configured roots.
         return matches.Length switch
         {
             0 => throw new KeyNotFoundException("Claude skill selector was not found."),
@@ -331,6 +349,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
         string packageRoot,
         IReadOnlyList<ClaudeSkillSnapshotFile> files)
     {
+        // Build format-neutral asset metadata without interpreting package runtime behavior.
         var skillId = $"claude.{source.Identity.Name}";
         SkillAssetMetadata[] assets =
         [
@@ -345,12 +364,16 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
                     : "reference",
             }),
         ];
+
+        // Adapt compatibility instructions into the existing single procedure-step workflow.
         var step = new SkillWorkflowStep
         {
             StepId = "invoke",
             Kind = SkillWorkflowStepKind.InvokeProcedure,
             InstructionAsset = "SKILL.md",
         };
+
+        // Preserve source provenance while leaving the projection unverified and disabled for external policy.
         return new SkillCatalogCandidate
         {
             Metadata = new SkillManifestMetadata
@@ -412,6 +435,7 @@ public sealed class CompatibleSkillCatalog : ISkillCatalog, IAsyncSkillCatalog, 
             return value;
         }
 
+        // Parse compatibility scope/name syntax without broadening native selector semantics.
         var parts = value.Split(':', 3, StringSplitOptions.TrimEntries);
         if (parts.Length != 3 || !Enum.TryParse(parts[1], ignoreCase: true, out SkillScope scope))
         {
@@ -454,6 +478,7 @@ public sealed class CompatibleSkillPackageVerifier : ISkillPackageVerifier
             return await _native.VerifyAsync(candidate, cancellationToken);
         }
 
+        // Reactivate exact bytes before evaluating unsupported behavior and external trust.
         try
         {
             (var exact, _) = await _catalog.RevalidateAsync(candidate, cancellationToken);
@@ -469,6 +494,7 @@ public sealed class CompatibleSkillPackageVerifier : ISkillPackageVerifier
                 };
             }
 
+            // Apply external identity/digest denials before considering an exact source allowlist.
             var allowlist = SkillPolicyIdentity.FormatAllowlistEntry(exact);
             var selector = SkillPolicyIdentity.FormatSelector(exact);
             if (policy.DeniedSkillIds.Contains(exact.Metadata.SkillId.Value)
@@ -483,6 +509,7 @@ public sealed class CompatibleSkillPackageVerifier : ISkillPackageVerifier
                 };
             }
 
+            // Require exact allowlisting for trust and preserve explicit disablement independently.
             var allowlisted = policy.AllowlistedDigests.Contains(allowlist);
             var enabled = allowlisted && !policy.DisabledSelectors.Contains(selector);
             return exact with
@@ -547,6 +574,7 @@ public sealed class CompatibleSkillContentLoader : ISkillContentLoader
             return await _native.LoadAsync(candidate, step, maximumTokens, cancellationToken);
         }
 
+        // Reject changed source identity before using compatibility instructions or resources.
         (var exact, var snapshot) = await _catalog.RevalidateAsync(
             candidate,
             cancellationToken);
@@ -558,6 +586,7 @@ public sealed class CompatibleSkillContentLoader : ISkillContentLoader
             throw new InvalidDataException("Claude skill source changed before content loading.");
         }
 
+        // Spend one budget on required instructions first, then ordered optional text resources.
         var segments = new List<SkillContextSegment>();
         var remaining = maximumTokens;
         AddSegment("SKILL.md", snapshot.Instructions, required: true);
@@ -570,6 +599,7 @@ public sealed class CompatibleSkillContentLoader : ISkillContentLoader
 
         void AddSegment(string path, string content, bool required)
         {
+            // Sanitize before charging context; required instructions fail rather than silently truncating.
             var sanitized = _sanitizer.Sanitize(content);
             var tokens = Math.Max(1, (sanitized.Length + 3) / 4);
             if (tokens > remaining)
@@ -582,6 +612,7 @@ public sealed class CompatibleSkillContentLoader : ISkillContentLoader
                 return;
             }
 
+            // Retain source integrity and invocation ownership only after content fits the budget.
             var file = snapshot.Files.Single(item =>
                 string.Equals(item.Path, path, StringComparison.Ordinal));
             segments.Add(new SkillContextSegment

@@ -53,6 +53,70 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         Assert.Equal(expectedGeneration, history.RewriteGeneration);
     }
 
+    /// <summary>Initial compaction preserves a user tail on the native Anthropic wire with thinking enabled.</summary>
+    [Fact]
+    public async Task History_InitialEvidence_CompactsBeforeFirstDelivery()
+    {
+        var task = HistoryMessage("fixed assignment", ModelMessageRole.User);
+        var initial = HistoryMessage(new string('e', 80_000), ModelMessageRole.User) with { SectionId = "child-initial-evidence" };
+        var messages = new List<ModelMessage> { task, initial };
+        var history = new ChildAgentHistory(messages, new ChildAgentCompactionOptions(), TestPromptLoader.Instance);
+        var evidenceId = EvidenceId.New();
+        history.RecordInitialEvidence([evidenceId]);
+        var catalog = CreateNativeChildCatalog(contextWindow: 20_000);
+        var profile = Assert.Single(catalog.ModelCatalog.Profiles);
+        var assignment = CreateAssignment(profile.Id, []);
+        var model = new AgentModelSelection(assignment.Policy.ModelProfileId, ReasoningLevel.Low, [])
+        {
+            ContextWindowTokens = 20_000,
+            MaximumOutputTokens = 4_096,
+            OutputReserveTokens = 4_096,
+        };
+
+        await history.CompactAsync(
+            assignment,
+            model,
+            ModelWireEstimator.EstimateTools([], ToolTransportMode.Native),
+            0,
+            new SuccessfulCompactor(),
+            new NoopCompactionObserver(),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, history.RewriteGeneration);
+        Assert.Contains(task, messages);
+        Assert.DoesNotContain(initial, messages);
+        Assert.Contains(messages, message => message.SectionId == "child-evidence-index");
+        Assert.True(ModelWireEstimator.Estimate(messages, [], ToolTransportMode.Native, 0, model.OutputReserveTokens).TotalCapacityTokens < model.ContextWindowTokens);
+
+        // Inspect the serialized request after native mapping, not just the host message roles.
+        using var handler = new NativeChildHandler("inspect");
+        using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var provider = new ConfiguredModelProvider(client, catalog, (_, _) => Task.FromResult<string?>("fixture-key"), timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var request = new ModelStreamRequest
+        {
+            RunId = assignment.ChildRunId,
+            Input = assignment.Objective,
+            ResolvedProfileId = profile.Id,
+            ReasoningLevel = model.ReasoningLevel,
+            Messages = messages,
+            HistoryRewriteGeneration = history.RewriteGeneration,
+            Tools = [new ModelToolDefinition { Name = "inspect", Description = "Inspect a path.", ArgumentsJsonSchema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}" }],
+        };
+        await foreach (var chunk in provider.StreamAsync(request, TestContext.Current.CancellationToken))
+        {
+            chunk.ResponseEnvelope?.Dispose();
+        }
+
+        var wire = Assert.Single(handler.Requests);
+        Assert.Equal("adaptive", wire.GetProperty("thinking").GetProperty("type").GetString());
+        var wireMessages = wire.GetProperty("messages").EnumerateArray().ToArray();
+        Assert.Equal("user", wireMessages[^1].GetProperty("role").GetString());
+        var wireContent = wire.GetProperty("messages").GetRawText();
+        Assert.Contains("fixed assignment", wireContent, StringComparison.Ordinal);
+        Assert.Contains("Working notes about completed inspections.", wireContent, StringComparison.Ordinal);
+        Assert.Contains(evidenceId.Value.ToString("D"), wireContent, StringComparison.Ordinal);
+    }
+
     /// <summary>Off switches avoid auxiliary calls; rejected replacements keep exact history and back off.</summary>
     [Theory]
     [InlineData(false, false, 0, 0)]
@@ -120,6 +184,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => tool.ExecuteAsync(new ChildAgentEvidenceInput(Guid.NewGuid()), context));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => tool.ExecuteAsync(new ChildAgentEvidenceInput(id.Value), context with { RunId = RunId.New() }));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => tool.ExecuteAsync(new ChildAgentEvidenceInput(id.Value), context with { SessionId = SessionId.New() }));
+
+        // Invalidate previously accessible evidence independently of identity-based rejection.
         store.QueueInvalidation(plan.Provenance.SessionId, "repository", "changed");
         await store.ApplyInvalidationsAsync(plan.Provenance.SessionId);
         await Assert.ThrowsAsync<InvalidOperationException>(() => tool.ExecuteAsync(new ChildAgentEvidenceInput(id.Value), context));
@@ -162,6 +228,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         };
         var tools = ModelWireEstimator.EstimateTools([], ToolTransportMode.Native);
         await history.CompactAsync(assignment, model, tools, 2, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
+
+        // Add recent work before checking compaction backoff and the later replacement summary.
         AddExchange(3);
         await history.CompactAsync(assignment, model, tools, 3, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
         Assert.Equal(1, history.RewriteGeneration);

@@ -319,6 +319,8 @@ internal sealed class TuiKitComposer : IWidget, IFocusable, IFocusAware, IMouseA
         var caret = _positions[Array.BinarySearch(Buffer.Boundaries, Buffer.Caret)];
         _top = Math.Clamp(_top, Math.Max(0, caret.Row - _height + 1), caret.Row);
         surface.Fill(new Rect(0, 0, _width, _height), Cell.Blank(Style));
+
+        // Draw only viewport glyphs, applying selection and caret styling to both wide-character cells.
         foreach (var glyph in _glyphs)
         {
             if (glyph.Row < _top)
@@ -341,6 +343,7 @@ internal sealed class TuiKitComposer : IWidget, IFocusable, IFocusAware, IMouseA
             }
         }
 
+        // Draw a blank caret cell where no rendered glyph can carry the focus highlight.
         if (IsFocused && (Buffer.Caret == Text.Length || Text[Buffer.Caret] == '\n'))
         {
             surface.Set(
@@ -385,6 +388,8 @@ internal sealed class TuiKitComposer : IWidget, IFocusable, IFocusAware, IMouseA
         _positions.Clear();
         var row = 0;
         var column = Math.Min(_firstRowOffset, Math.Max(0, width - 1));
+
+        // Project grapheme offsets into wrapped caret positions and display-only glyphs.
         for (var index = 0; index < Buffer.Boundaries.Length - 1; index++)
         {
             var offset = Buffer.Boundaries[index];
@@ -465,6 +470,7 @@ internal sealed class TuiKitComposer : IWidget, IFocusable, IFocusAware, IMouseA
             }
         }
 
+        // Scan only the located row to choose the nearest editable column.
         Position? closest = null;
         var distance = int.MaxValue;
         for (var index = low; index < _positions.Count && _positions[index].Row == row; index++)

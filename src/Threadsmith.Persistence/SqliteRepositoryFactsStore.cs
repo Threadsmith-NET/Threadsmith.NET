@@ -67,6 +67,7 @@ public sealed class SqliteRepositoryFactsStore : IRepositoryFactsStore
             return null;
         }
 
+        // Verify canonical path identity independently of the legacy SQLite lookup key.
         if (!string.Equals(
             RepositoryPermissionStore.GetRepositoryIdentity(reader.GetString(4)),
             RepositoryPermissionStore.GetRepositoryIdentity(repositoryPath),

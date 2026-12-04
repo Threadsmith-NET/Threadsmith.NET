@@ -34,6 +34,8 @@ public static class PolicyEvaluationPlanTests
         var fallback = PolicyCompiler.Compile(baseline, machine, user, "linux", "unsupported");
         Assert.Equal(revision, fallback.ConfigurationRevision);
         Assert.Empty(fallback.Rules);
+
+        // Change the source document before checking revision refresh across every profile.
         var changed = user with { Common = user.Common with { AlwaysAllow = [] } };
         var recompiled = PolicyCompiler.CompileAll(baseline, machine, changed);
         Assert.All(recompiled.Values, snapshot => Assert.NotEqual(revision, snapshot.ConfigurationRevision));

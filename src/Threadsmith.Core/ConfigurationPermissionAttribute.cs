@@ -122,6 +122,7 @@ public static class ConfigurationPermissionCatalog
                         permission.Sources));
                 }
 
+                // Descend into configuration objects, excluding strings, collections, and framework-owned types.
                 var nestedType = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
                 if (nestedType.IsClass && nestedType != typeof(string)
                     && !typeof(System.Collections.IEnumerable).IsAssignableFrom(nestedType)

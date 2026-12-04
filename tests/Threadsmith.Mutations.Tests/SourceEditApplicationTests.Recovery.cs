@@ -47,6 +47,7 @@ public sealed partial class SourceEditApplicationTests
             Assert.Equal(timestamp, File.GetLastWriteTimeUtc(Path.Combine(fixture.Repository, path)));
         }
 
+        // Replay the original effect without rewriting the recovered creation or exposing its payload.
         var createdAt = File.GetLastWriteTimeUtc(Path.Combine(fixture.Repository, "Recovered.cs"));
         var replay = await fixture.Application.HandleAsync(command, ct);
         Assert.Equal(record.EffectId, replay.EffectId);
@@ -73,6 +74,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.False(pending.DurableOutcomeRecorded);
         Assert.Empty(await File.ReadAllBytesAsync(Path.Combine(fixture.Repository, "Recovered.cs"), ct));
         await Assert.ThrowsAsync<InvalidOperationException>(() => application.HandleAsync(fixture.Replace("Changed", "Following", false), ct));
+
+        // Restart after receipt persistence fails and recognize already-final files without publication.
         var preserved = await CaptureFinalFilesAsync(fixture, ct);
         var timestamp = File.GetLastWriteTimeUtc(Path.Combine(fixture.Repository, "Recovered.cs"));
         await fixture.ReopenAsync(ct);
@@ -387,6 +390,7 @@ public sealed partial class SourceEditApplicationTests
             creations.Add(new(secondId, "Second.cs", 6, Hash("second"), Encoding.UTF8.GetBytes("broken")));
         }
 
+        // Journal the complete effect before simulating only its already-published file changes.
         var snapshot = new MutationEffectSnapshot(MutationSetId.New(), applied, endpoints);
         var artifact = await fixture.Artifacts.PublishAsync(fixture.SessionId, "mutationEffectSnapshot", JsonSerializer.Serialize(snapshot), ct);
         var record = new MutationEffectRecord

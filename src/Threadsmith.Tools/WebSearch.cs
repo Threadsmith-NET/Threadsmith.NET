@@ -258,6 +258,7 @@ public sealed class BraveWebSearchClient : IWebSearchClient
                 continue;
             }
 
+            // Normalize only a successful response whose complete body fits the configured byte bound.
             response.EnsureSuccessStatusCode();
             var payload = await ReadBoundedAsync(response.Content, deadline.Token);
             return Normalize(payload, request);
@@ -482,6 +483,8 @@ public sealed class WebSearchTool : Tool<WebSearchRequest, WebSearchResponse>, I
                 ExecutionTimeout = context.ExecutionTimeout is null ? null : context.GetRemainingExecutionTimeout(Definition.Timeout),
             },
             cancellationToken);
+
+        // Issue optional fetch references from actual returned results under the producing invocation's scope.
         if (_fetchAuthorization is not null)
         {
             response = response with

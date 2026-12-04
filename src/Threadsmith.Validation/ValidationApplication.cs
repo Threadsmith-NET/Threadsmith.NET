@@ -34,6 +34,8 @@ public sealed class ValidationApplication :
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(command.Request);
+
+        // Revalidate repository authority across the before-hook before capturing either baseline kind.
         _policyBinding?.ValidateBaseline(command.Request.Baseline, RepositoryTrustLevel.TrustedRead);
         await InvokeBeforeAsync(command.Request, "baseline", cancellationToken);
         _policyBinding?.ValidateBaseline(command.Request.Baseline, RepositoryTrustLevel.TrustedRead);
@@ -65,6 +67,8 @@ public sealed class ValidationApplication :
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(command.Request);
         ArgumentNullException.ThrowIfNull(command.MutationSet);
+
+        // Revalidate repository authority across the before-hook before entering mutation validation.
         _policyBinding?.ValidateBaseline(command.Request.Baseline, RepositoryTrustLevel.TrustedRead);
         await InvokeBeforeAsync(command.Request, "mutation", cancellationToken);
         _policyBinding?.ValidateBaseline(command.Request.Baseline, RepositoryTrustLevel.TrustedRead);

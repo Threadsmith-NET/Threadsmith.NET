@@ -70,6 +70,8 @@ public sealed class ConfigurableResourceLimitsTests
         Assert.Equal(2000000, first.Tool.Definition.MaximumOutputBytes);
         Assert.Equal(20, first.Tool.Definition.Scheduling.MaximumSourceConcurrency);
         Assert.Equal(source, first.Source);
+
+        // Replace the implementation while retaining identity-based removal checks.
         registry.RegisterOrReplace(replacement, source, original);
         Assert.NotSame(first.Tool, registry.Get("read_file"));
         Assert.False(registry.Remove("read_file", original));
@@ -118,6 +120,7 @@ public sealed class ConfigurableResourceLimitsTests
             Assert.Equal(2100, result.Value.Lines.Count);
             Assert.False(result.Value.IsTruncated);
 
+            // Apply the runtime output ceiling through the shared invocation pipeline.
             await using var events = new DomainEventStream();
             var registry = new ToolRegistry([tool], runtimeOptions: new()
             {

@@ -99,6 +99,7 @@ public sealed partial class GitQueryService : IGitQueryService
             };
         }
 
+        // Resolve commit comparisons against the first parent, handling root commits separately.
         var comparison = BuildComparison(request, mode);
         var rootCommit = false;
         if (mode == GitComparisonMode.Commit)
@@ -139,6 +140,8 @@ public sealed partial class GitQueryService : IGitQueryService
             root,
             [.. common, "--unified=" + request.ContextLines.ToString(CultureInfo.InvariantCulture), "--binary", .. comparison, .. pathspec],
             cancellationToken) : new BoundedText(string.Empty, false);
+
+        // Combine name and binary metadata, then bound entries and patch delivery independently.
         var binaryPaths = ParseBinaryPaths(numstat.Text);
         IReadOnlyList<GitDiffEntry> allEntries = ParseNameStatus(names.Text)
             .Select(entry => entry with { IsBinary = binaryPaths.Contains(entry.Path) })
@@ -326,6 +329,7 @@ public sealed partial class GitQueryService : IGitQueryService
             throw new InvalidDataException("Git returned invalid ahead/behind counts.");
         }
 
+        // Report target-side changes since the shared ancestor, separately from ahead/behind counts.
         var changedPathsOutput = await RunAsync(
             root,
             ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", mergeBase, request.TargetRevision],
@@ -712,6 +716,7 @@ public sealed partial class GitQueryService : IGitQueryService
             truncated |= read > remaining;
         }
 
+        // Finalize classification against the complete stream before repairing a retained UTF-8 prefix.
         if (!binary)
         {
             try

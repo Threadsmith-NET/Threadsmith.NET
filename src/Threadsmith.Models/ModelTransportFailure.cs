@@ -13,6 +13,8 @@ public static class ModelTransportFailure
     public static ModelTransportFailureDetails Inspect(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
+
+        // Reuse host-owned classification already captured at a provider boundary.
         var retained = exception switch
         {
             TransientModelException transientFailure => transientFailure.FailureDetails,
@@ -24,6 +26,7 @@ public static class ModelTransportFailure
             return retained;
         }
 
+        // Inspect a bounded cause chain, retaining only scalar diagnostics and known categories.
         var causes = new List<ModelTransportExceptionDetails>();
         var transient = exception.GetType() == typeof(IOException) || exception is EndOfStreamException or TransientModelException;
         var prohibited = false;
@@ -50,6 +53,7 @@ public static class ModelTransportFailure
                 NativeErrorCode = socket?.NativeErrorCode,
             });
 
+            // A permanent or unrecognized cause prevents retry even when another cause is transient.
             if (httpError is { } error)
             {
                 if (error != HttpRequestError.Unknown)
@@ -108,6 +112,7 @@ public static class ModelTransportFailure
             current = current.InnerException;
         }
 
+        // Withhold transient classification when any deeper cause remains uninspected.
         return new ModelTransportFailureDetails
         {
             Category = permanentCategory ?? category,

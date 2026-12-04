@@ -44,9 +44,11 @@ public static class Plan33ConversationArchiveTests
         await store.ArchiveMessageAsync(receipt, cancellationToken);
         await catalog.CreateAsync(entry, new SessionDurableUsage(0, 0, false, false, false), cancellationToken);
 
+        // Upgrade the historical catalog and rebuild its preview from visible archived content.
         await new MigrationRunner(connectionString, DefaultMigrations.All).RunAsync(cancellationToken);
         Assert.Equal(first.Content, await GetListedPreviewAsync());
 
+        // Append out of timestamp order to distinguish sequence-based previews from age-based retention.
         var retained = CreateMessage(session, RunId.New(), ConversationRole.User, "retained preview") with { OccurredAt = origin.AddDays(2) };
         var expired = CreateMessage(session, RunId.New(), ConversationRole.User, "latest by sequence") with { OccurredAt = origin.AddDays(1) };
         await store.ArchiveMessageAsync(retained, cancellationToken);
@@ -72,6 +74,7 @@ public static class Plan33ConversationArchiveTests
         await store.ArchiveMessageAsync(otherReceipt, cancellationToken);
         await catalog.CreateAsync(other, new SessionDurableUsage(0, 0, false, false, false), cancellationToken);
 
+        // Prune bodies in stages while preserving the unrelated receipt-only catalog entry.
         Assert.Equal(5, await store.RemoveMessageBodiesOlderThanAsync(origin.AddDays(2), cancellationToken));
         Assert.Equal(retained.Content, await GetListedPreviewAsync());
         Assert.Equal(other.Preview, (await catalog.GetAsync(other.SessionId, cancellationToken))?.Preview);
@@ -199,6 +202,7 @@ internal sealed class ConversationFixture : IAsyncDisposable
             command.Parameters.AddWithValue("$schema", item.SchemaVersion);
             await command.ExecuteNonQueryAsync();
 
+            // Persist each provenance category with its own source ordering.
             (string Kind, IEnumerable<string> Ids)[] sources =
             [
                 ("message", item.SourceMessageIds.Select(id => id.Value.ToString("D"))),
@@ -226,6 +230,7 @@ internal sealed class ConversationFixture : IAsyncDisposable
             }
         }
 
+        // Seed the summary index in the same transaction as its historical memory rows.
         await using var summaryCommand = connection.CreateCommand();
         summaryCommand.Transaction = transaction;
         summaryCommand.CommandText = """

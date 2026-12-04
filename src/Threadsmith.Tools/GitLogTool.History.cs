@@ -16,6 +16,7 @@ public sealed partial class GitLogTool
             throw new UnauthorizedAccessException("Only host onboarding can advance chronological history.");
         }
 
+        // Reuse the operation-owned cursor, filtering changed paths before delivering the page.
         var state = scope.GetOrCreate(this, () => new HistoryState(_service, context.RepositoryPath, scope.CancellationToken));
         var result = await state.ReadAsync(input, page, context.IntelligenceRun.HistoryDepth, context.IntelligenceRun.ResumeHistoryRevision, cancellationToken);
         return result with

@@ -20,6 +20,7 @@ internal static class ExtensionStatementPreview
             throw new InvalidOperationException("Statement review unavailable.");
         }
 
+        // Render the immutable target and admitted statement through the shared display checks.
         var result = new StringBuilder();
         Add("Extension", extension);
         Add("Tool", tool);
@@ -27,6 +28,8 @@ internal static class ExtensionStatementPreview
         Add("Destination", review.Destination);
         Add("Database", review.Database);
         Add("Statement", statement.GetString() ?? string.Empty);
+
+        // Reject unexpected arguments and display parameter names and types without their values.
         result.AppendLine("Parameters (names and JSON types only):");
         foreach (var field in root.EnumerateObject())
         {

@@ -99,6 +99,7 @@ internal sealed class PrFetchCache : IAsyncDisposable
                 {
                     if (entry.CompletedOutput is null)
                     {
+                        // Admit the canonical completed envelope before replacing retained provider pages.
                         var diff = new StringBuilder();
                         foreach (var item in entry.Pages)
                         {
@@ -159,6 +160,7 @@ internal sealed class PrFetchCache : IAsyncDisposable
             entry.Changed.TrySetResult();
         }
 
+        // Join every active and superseded producer before releasing its retained pages and cancellation source.
         await Task.WhenAll(entries.Select(entry => entry.Work ?? Task.CompletedTask));
         foreach (var entry in entries)
         {
@@ -229,6 +231,7 @@ internal sealed class PrFetchCache : IAsyncDisposable
                 _bytes += metadataBytes;
             }
 
+            // For scoped diff requests, inspect the complete inventory before requesting patch content.
             var files = 0;
             var scopedDiff = kind == PrFetchKind.Diff && isFileAllowed is not null;
             var bufferedPages = new List<PullRequestPage>();
@@ -257,6 +260,7 @@ internal sealed class PrFetchCache : IAsyncDisposable
                 Publish(page);
             }
 
+            // Verify revision stability and reported inventory size before admitting buffered inventory pages.
             var after = await provider.GetMetadataAsync(target, account, token);
             if (metadata.Revision != after.Revision)
             {
@@ -279,6 +283,7 @@ internal sealed class PrFetchCache : IAsyncDisposable
                     "PR diff content cannot be fetched because one or more changed files are outside the caller's approved repository path scope.");
             }
 
+            // Buffer admitted diff content until its second inventory and metadata checks succeed.
             if (scopedDiff)
             {
                 var diffPages = new List<PullRequestPage>();

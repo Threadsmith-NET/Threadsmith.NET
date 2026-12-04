@@ -77,6 +77,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(SourceEditStatus.Applied, receipt.Status);
         Assert.Null(receipt.Analysis);
         Assert.Equal("class Changed { }", await fixture.Workspace.ReadBaselineTextAsync("Example.cs", ct));
+
+        // Roll back the published edit and verify both disk and transactional baseline are restored.
         var rollback = await application.HandleAsync(new RollbackMutationSetCommand(fixture.SessionId, receipt.MutationSetId), ct);
 
         Assert.False(rollback.Conflicts.HasConflicts);

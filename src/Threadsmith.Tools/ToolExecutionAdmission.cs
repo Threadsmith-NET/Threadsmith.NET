@@ -49,6 +49,7 @@ internal sealed class ToolExecutionAdmission : IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            // Transfer source admission to the unfinished operation so cancellation cannot release its slot early.
             var retainedLease = _lease;
             _lease = null;
             _ = operation.ContinueWith(

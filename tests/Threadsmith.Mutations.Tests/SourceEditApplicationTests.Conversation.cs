@@ -53,6 +53,8 @@ public sealed partial class SourceEditApplicationTests
 
                 return Task.CompletedTask;
             });
+
+            // Admit without an immediate wait, then capture completion through the correlated event subscription.
             var admitted = await _inner.AnalyzeCandidateAsync(command, repositoryPath, snapshot, TimeSpan.Zero, cancellationToken);
             if (admitted is not null)
             {

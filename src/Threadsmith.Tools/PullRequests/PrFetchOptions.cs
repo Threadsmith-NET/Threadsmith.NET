@@ -57,6 +57,8 @@ public sealed record PrFetchOptions
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Take account bindings from trusted configuration; effective configuration may only disable them.
         var providers = new Dictionary<string, PullRequestProviderOptions>(StringComparer.OrdinalIgnoreCase);
         foreach (var section in trustedConfiguration.GetSection("tools:prFetch:providers").GetChildren())
         {

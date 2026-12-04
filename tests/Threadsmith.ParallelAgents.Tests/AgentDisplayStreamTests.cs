@@ -21,6 +21,8 @@ public static class AgentDisplayStreamTests
         var output = string.Concat(stream.Drain(out _).Select(item => item.Text));
         Assert.DoesNotContain("secret-canary", output, StringComparison.Ordinal);
         Assert.Contains("[redacted]", output, StringComparison.Ordinal);
+
+        // Exercise oversized-line omission separately from split-credential sanitization.
         writer.Append(new string('x', 16385));
         writer.Flush(true);
         Assert.Contains("Oversized sensitive display suffix omitted", string.Concat(stream.Drain(out _).Select(item => item.Text)), StringComparison.Ordinal);
@@ -34,6 +36,8 @@ public static class AgentDisplayStreamTests
         var item = new AgentDisplayText(SessionId.New(), RunId.New(), "text", false);
         stream.Publish(item);
         Assert.Empty(stream.Drain(out _));
+
+        // Attach a consumer before filling the queue beyond its retained capacity.
         stream.Attach();
         for (var index = 0; index < 257; index++)
         {

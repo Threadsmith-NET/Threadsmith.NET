@@ -34,6 +34,7 @@ internal static class IntegrationComposition
         Func<SessionId, CancellationToken, Task<RepositoryTrustLevel>>? repositoryTrust = null,
         CancellationToken cancellationToken = default)
     {
+        // Construct the repository-bound host without loading extension code.
         var extensionHost = new ExtensionHost(
             events,
             loggerFactory.CreateLogger<ExtensionHost>(),
@@ -47,6 +48,8 @@ internal static class IntegrationComposition
             policyBinding: policyBinding,
             secrets: secrets,
             repositoryTrust: repositoryTrust);
+
+        // Apply discovery selection without treating repository autoload requests as authority.
         var selectionPath = Path.Combine(repositoryRoot, ".threadsmith", "extensions.json");
         var selection = ExtensionSelectionConfig.LoadOrDefault(selectionPath);
         extensionHost.SetDiscoveryDirectory(
@@ -56,6 +59,7 @@ internal static class IntegrationComposition
             return extensionHost;
         }
 
+        // Report skipped autoload before any discovery or extension construction can occur.
         cancellationToken.ThrowIfCancellationRequested();
         var startupLogger = loggerFactory.CreateLogger("Threadsmith.Startup.Extensions");
         const string diagnostic = "ExtensionAutoloadNotAuthorized: repository extension selection does not authorize code execution. Autoload was skipped before discovery or construction. Use explicit manual extension loading only after reviewing the code; moving the selection file does not grant authority.";
@@ -89,6 +93,7 @@ internal static class IntegrationComposition
         SemanticStartupProgress? startupProgress = null,
         CancellationToken cancellationToken = default)
     {
+        // Validate the shared services required by the single MCP lifecycle manager.
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
         ArgumentNullException.ThrowIfNull(secretResolver);
         ArgumentNullException.ThrowIfNull(sanitizer);
@@ -99,6 +104,7 @@ internal static class IntegrationComposition
         ArgumentNullException.ThrowIfNull(loggerFactory);
         ArgumentNullException.ThrowIfNull(prompts);
 
+        // Load trusted limits and select interactive or console OAuth surfaces.
         using var startup = startupProgress?.Begin("mcp", "MCP initialization and connections", cancellationToken: cancellationToken);
         var resourceLimits = trustedConfiguration.GetSection("mcp:limits").Get<McpResourceLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         resourceLimits.Validate();
@@ -112,6 +118,8 @@ internal static class IntegrationComposition
             secretResolver,
             "mcp:oauth-token-cache",
             SecretProviderTrust.UserOwned);
+
+        // Bind OAuth credential ownership to the resolver-backed lifecycle store.
         var tokenStore = new McpOAuthSecretStore(
             lifecycleSecretStore,
             logger: loggerFactory.CreateLogger<McpOAuthSecretStore>());
@@ -135,6 +143,8 @@ internal static class IntegrationComposition
             prompts,
             toolRegistry,
             limits: resourceLimits);
+
+        // Load trusted profiles and connect successful connections to the shared hook boundary.
         var identityManager = new McpIdentityManager(tokenStore, secretResolver, limits: resourceLimits);
         var profiles = McpProfileConfigurationLoader.Load(trustedConfiguration);
         Func<McpConnectionResult, CancellationToken, Task>? connectedCallback = null;
@@ -146,6 +156,7 @@ internal static class IntegrationComposition
                 token);
         }
 
+        // Compose lifecycle management and explicit-read admission over ordinary host services.
         var manager = new McpManager(
             profiles,
             adapter,
@@ -157,8 +168,11 @@ internal static class IntegrationComposition
             connectedCallback: connectedCallback,
             explicitReadAuthorizer: async (profile, capability, token) =>
             {
+                // Capture current repository authority for this exact capability read.
                 var capturedPolicy = policyBinding?.Current;
                 var policyTool = new McpExplicitReadPolicyTool(profile, capability, prompts);
+
+                // Reuse the ordinary tool pipeline to determine whether the read is admitted.
                 var decision = await toolPipeline.InvokeAsync(
                     new ToolInvocationRequest
                     {
@@ -194,6 +208,8 @@ internal static class IntegrationComposition
             limits: resourceLimits,
             policyBinding: policyBinding,
             startupProgress: startupProgress);
+
+        // Transfer ownership only after autoconnection succeeds; otherwise dispose the manager.
         try
         {
             await manager.AutoConnectAsync(cancellationToken);
@@ -243,6 +259,7 @@ internal static class IntegrationComposition
         IHookCoordinator? hookCoordinator = null,
         CancellationToken cancellationToken = default)
     {
+        // Load trusted limits and construct the selected OAuth surfaces and transport adapter.
         var resourceLimits = trustedConfiguration.GetSection("mcp:limits").Get<McpResourceLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         resourceLimits.Validate();
         IBrowserLauncher browserLauncher = useInteractiveTerminal
@@ -277,6 +294,8 @@ internal static class IntegrationComposition
             prompts,
             toolRegistry,
             limits: resourceLimits);
+
+        // Load configured profiles and report only their count during startup.
         var profiles = McpProfileConfigurationLoader.Load(trustedConfiguration);
         var startupLogger = loggerFactory.CreateLogger("Threadsmith.Startup.Mcp");
         if (profiles.Count > 0 && startupLogger.IsEnabled(LogLevel.Information))
@@ -284,10 +303,12 @@ internal static class IntegrationComposition
             startupLogger.LogInformation("Loaded {Count} MCP connection profile(s).", profiles.Count);
         }
 
+        // Retain adapter ownership across best-effort profile connections and fatal cleanup.
         try
         {
             foreach (var profile in profiles.Where(profile => profile.AutoConnect))
             {
+                // Keep each connection attempt, failure report, and connected hook in one boundary.
                 try
                 {
                     var result = await adapter.ConnectAsync(profile, cancellationToken);

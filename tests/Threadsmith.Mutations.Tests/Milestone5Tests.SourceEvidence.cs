@@ -145,6 +145,8 @@ public static partial class Milestone5Tests
             CollectedAt = DateTimeOffset.UtcNow,
         };
         await store.AddAsync(original, token);
+
+        // Copy the original dependencies before replacing only the source session's evidence.
         var copiedSession = SessionId.New();
         await store.CopySessionAsync(repository.SessionId, copiedSession, token);
         var replaced = original with { FileDependencies = [new("b.txt", "v1")] };
@@ -159,6 +161,7 @@ public static partial class Milestone5Tests
         await store.AddAsync(next with { SessionId = copiedSession }, token);
         Assert.True((await store.FindAsync(copiedSession, original.EvidenceId, token))!.IsStale);
 
+        // Keep complementary ranges current while rejecting an older version of the same file.
         var complement = next with { EvidenceId = EvidenceId.New(), FileDependencies = [new("a.txt", "v2", new SourceRange(2, 1, 2, 2))] };
         await store.AddAsync(complement, token);
         await store.AddAsync(original with { EvidenceId = EvidenceId.New(), FileDependencies = [new("a.txt", "v0")] }, token);
@@ -214,6 +217,8 @@ public static partial class Milestone5Tests
         await store.ApplyInvalidationsAsync(repository.SessionId, token);
         Assert.False((await store.FindAsync(repository.SessionId, current.EvidenceId, token))!.IsStale);
         Assert.False((await store.FindAsync(repository.SessionId, complement.EvidenceId, token))!.IsStale);
+
+        // A newer rollback invalidates the ranges that survived the older mutation notification.
         await observer.ObserveAsync(new MutationSetRolledBack(repository.SessionId, before.AddSeconds(2), MutationSetId.New(), ["a.txt"]), token);
         await store.ApplyInvalidationsAsync(repository.SessionId, token);
         Assert.True((await store.FindAsync(repository.SessionId, current.EvidenceId, token))!.IsStale);

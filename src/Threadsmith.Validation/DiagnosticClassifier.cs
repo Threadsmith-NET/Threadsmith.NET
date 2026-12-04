@@ -26,6 +26,7 @@ public sealed class DiagnosticClassifier
             }).ToArray();
         }
 
+        // Compare against the baseline using the weaker capture's semantic confidence.
         var effectiveConfidence = (SemanticConfidenceLevel)Math.Min(
             (int)baseline.Confidence,
             (int)currentConfidence);
@@ -168,6 +169,7 @@ public sealed class AcceptanceGate
             return new AcceptanceGateResult(AcceptanceGateStatus.Failed, reasons);
         }
 
+        // Escalate uncertain new errors only after definitive validation failures are ruled out.
         Diagnostic[] degradedErrors = [.. request.Diagnostics
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error
                 && diagnostic.Classification == DiagnosticClassification.ConfidenceDegraded

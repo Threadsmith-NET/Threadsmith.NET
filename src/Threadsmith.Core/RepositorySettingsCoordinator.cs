@@ -45,6 +45,7 @@ public static class RepositorySettingsCoordinator
                 return false;
             }
 
+            // Admit authority-setting changes before creating any temporary output.
             cancellationToken.ThrowIfCancellationRequested();
             if (isMixedConfiguration && !(update.IsHostInitialization && !existed && !update.Overwrite))
             {
@@ -52,6 +53,7 @@ public static class RepositorySettingsCoordinator
                 AuthoritySettingsChangeGuard.Validate(previous, update.Content, update.AuthorizedPolicyKeys);
             }
 
+            // Stage complete bytes beside the destination before the final replacement checks.
             var directory = Path.GetDirectoryName(path)
                 ?? throw new InvalidOperationException("Repository configuration has no parent directory.");
             EnsureUnlinkedRepositorySettingsPath(path);

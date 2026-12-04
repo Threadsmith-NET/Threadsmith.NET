@@ -89,6 +89,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         HttpClient? prHttpClient,
         CSharpScriptEngine scriptEngine)
     {
+        // Retain shared events, limits, durable stores, and hook coordination.
         Events = events;
         Projections = projections;
         ExecutionLimits = executionLimits;
@@ -106,21 +107,29 @@ internal sealed class HostFoundation : IAsyncDisposable
         SkillStateStore = skillStateStore;
         HookStore = hookStore;
         HookCoordinator = hookCoordinator;
+
+        // Own integration transports and the scripting engine for the foundation's lifetime.
         _hookHttpClient = hookHttpClient;
         _jiraHttpClient = jiraHttpClient;
         _prHttpClient = prHttpClient;
         _scriptEngine = scriptEngine;
+
+        // Share evidence, prompts, execution budgets, and privileged secret resolution.
         EvidenceStore = evidenceStore;
         PromptLoader = promptLoader;
         PromptAppendLoader = promptAppendLoader;
         Budget = budget;
         SecretResolver = secretResolver;
         RepositorySecretProvider = repositorySecretProvider;
+
+        // Keep workspace observation, refresh publication, and semantic mutation on one lifecycle.
         SemanticEngines = semanticEngines;
         SemanticRefreshCoordinator = semanticRefreshCoordinator;
         RepositoryFileObserver = repositoryFileObserver;
         SemanticRefreshPublicationGate = semanticRefreshPublicationGate;
         SemanticMutations = semanticMutations;
+
+        // Retain the ordinary process, tool, fetch-authorization, and extension execution services.
         ProcessManager = processManager;
         ToolStateManager = toolStateManager;
         ToolRegistry = toolRegistry;
@@ -130,6 +139,8 @@ internal sealed class HostFoundation : IAsyncDisposable
         ExtensionLeaseAuthority = extensionLeaseAuthority;
         ExtensionCapabilityRegistry = extensionCapabilityRegistry;
         ToolPipeline = toolPipeline;
+
+        // Keep all event subscriptions available for ordered shutdown.
         _projectionSubscription = projectionSubscription;
         _persistenceSubscription = persistenceSubscription;
         _telemetrySubscription = telemetrySubscription;
@@ -149,12 +160,18 @@ internal sealed class HostFoundation : IAsyncDisposable
         await _hookSubscription.DisposeAsync();
         await _hookObserver.DisposeAsync();
         await HookCoordinator.DisposeAsync();
+
+        // Stop scripting and statistics producers before releasing repository memory state.
         await _scriptEngine.DisposeAsync();
         await ToolStatistics.DisposeAsync();
         RepositoryMemoryStore.Dispose();
+
+        // Revoke transient fetch grants and detach their lifecycle and approval projections.
         WebFetchAuthorization.RevokeAll();
         await _webFetchLifecycleSubscription.DisposeAsync();
         DirectFetchApprovalPrompt.Dispose();
+
+        // Join semantic observation and refresh before releasing transport and workspace resources.
         await _semanticSubscription.DisposeAsync();
         await SemanticLifecycleObserver.DisposeAsync();
         await SemanticRefreshCoordinator.DisposeAsync();
@@ -164,6 +181,8 @@ internal sealed class HostFoundation : IAsyncDisposable
         _prHttpClient?.Dispose();
         await SemanticEngines.DisposeAsync();
         await _contextLifecycleSubscription.DisposeAsync();
+
+        // Release evidence while telemetry, persistence, and projections still observe the event stream.
         await EvidenceStore.ReleaseAllAsync(CancellationToken.None);
         await _telemetrySubscription.DisposeAsync();
         await _persistenceSubscription.DisposeAsync();
@@ -329,6 +348,7 @@ internal sealed class HostFoundation : IAsyncDisposable
     /// <summary>Binds and validates resource settings, rejecting misspelled or unsupported keys.</summary>
     internal static OperationalLimits LoadOperationalLimits(IConfiguration configuration, IConfiguration? trustedConfiguration = null)
     {
+        // Bind ordinary operational limits while keeping policy-store ceilings trusted.
         ArgumentNullException.ThrowIfNull(configuration);
         var limitsSection = configuration.GetSection("limits");
         var limits = limitsSection.Get<OperationalLimits>(options => options.ErrorOnUnknownConfiguration = true)
@@ -338,6 +358,8 @@ internal sealed class HostFoundation : IAsyncDisposable
             PolicyStores = (trustedConfiguration ?? configuration).GetSection("limits:policyStores")
                 .Get<PolicyStoreResourceLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new(),
         };
+
+        // Capture explicitly supplied diagnostic lists rather than merging them with defaults.
         var editSection = limitsSection.GetSection("semantic:editAnalysis");
         var editOptions = limits.Semantic.EditAnalysis;
         foreach (var child in editSection.GetChildren())
@@ -359,8 +381,11 @@ internal sealed class HostFoundation : IAsyncDisposable
             editOptions = editOptions with { Analyzers = editOptions.Analyzers with { DiagnosticIds = analyzerIds.Get<string[]>() ?? [] } };
         }
 
+        // Freeze edit-analysis options before validating the complete operational configuration.
         limits = limits with { Semantic = limits.Semantic with { EditAnalysis = editOptions.Capture() } };
         limits.Validate();
+
+        // Repository diff preferences can only narrow trusted workspace memory ceilings.
         var trustedDiffLines = (trustedConfiguration ?? configuration).GetValue(
             "limits:workspace:maximumDiffLinesForLcs", new WorkspaceResourceLimits().MaximumDiffLinesForLcs);
         var trustedFinalDiffCharacters = (trustedConfiguration ?? configuration).GetValue(
@@ -384,9 +409,13 @@ internal sealed class HostFoundation : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Read trusted prompt-append ceilings and the effective repository preferences.
         const string section = "context:promptAppends:limits";
         var trusted = trustedConfiguration.GetSection(section).Get<PromptAppendLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         var effective = configuration.GetSection(section).Get<PromptAppendLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? trusted;
+
+        // Reject invalid bounds before intersecting per-file and total byte limits.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(trusted.MaximumFileBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(trusted.MaximumTotalBytes);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(trusted.MaximumFileBytes, trusted.MaximumTotalBytes);
@@ -424,6 +453,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(loggerFactory);
         ArgumentNullException.ThrowIfNull(promptLoader);
 
+        // Capture startup progress and validate execution and tool resource limits.
         var progress = startupProgress ?? new SemanticStartupProgress();
         using var composition = progress.Begin("host", "Host services", cancellationToken: cancellationToken);
         var operationalLimits = LoadOperationalLimits(configuration, trustedConfiguration);
@@ -453,6 +483,8 @@ internal sealed class HostFoundation : IAsyncDisposable
         };
         var toolLimits = CreateToolLimits(configuration);
         executionLimits.Validate();
+
+        // Configure source exploration and the bounded ordered event/projection stream.
         var codeExploreOutputOptions = CodeExploreOutputOptions.FromConfiguration(configuration);
         var codeExploreOptions = CodeExploreConfiguration.FromConfiguration(configuration);
         var committedDeliveryTimeout = trustedConfiguration.GetValue("events:committedDeliveryTimeoutMilliseconds", 5000);
@@ -466,6 +498,8 @@ internal sealed class HostFoundation : IAsyncDisposable
                 ? Task.CompletedTask
                 : projections.ApplyAsync(domainEvent, cancellationToken),
             subscriberCapacity);
+
+        // Track partial ownership so failed startup can unwind only resources already created.
         IDomainEventSubscription? persistenceSubscription = null;
         IDomainEventSubscription? telemetrySubscription = null;
         IDomainEventSubscription? contextSubscription = null;
@@ -512,12 +546,15 @@ internal sealed class HostFoundation : IAsyncDisposable
                     : eventStore.AppendAsync(domainEvent, cancellationToken),
                 subscriberCapacity);
 
+            // Subscribe telemetry only after durable event persistence is ready.
             var telemetry = new DomainEventTelemetry(loggerFactory.CreateLogger<DomainEventTelemetry>());
             telemetrySubscription = events.Subscribe(
                 (domainEvent, cancellationToken) => domainEvent is ModelReasoningObserved
                     ? Task.CompletedTask
                     : telemetry.ObserveAsync(domainEvent, cancellationToken),
                 subscriberCapacity);
+
+            // Bind evidence and prompt-append cleanup to the shared context lifecycle.
             var evidenceStore = new EvidenceStore(
                 events,
                 sanitizer,
@@ -532,6 +569,8 @@ internal sealed class HostFoundation : IAsyncDisposable
                     ? Task.CompletedTask
                     : contextLifecycle.ObserveAsync(domainEvent, cancellationToken),
                 subscriberCapacity);
+
+            // Compose per-run budget accounting and just-in-time secret providers.
             var budget = CreateExecutionBudget(configuration);
             var secretLimits = trustedConfiguration.GetSection("secretResolution:limits").Get<SecretResourceLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
             secretLimits.Validate();
@@ -543,6 +582,8 @@ internal sealed class HostFoundation : IAsyncDisposable
                     new UserFileSecretProvider(paths.UserSecretsConfiguration, secretLimits),
                 ],
                 secretLimits);
+
+            // Share semantic engines, file observation, and refresh publication across consumers.
             semanticEngines = new SemanticEngineRegistry(
                 events,
                 loggerFactory,
@@ -570,6 +611,8 @@ internal sealed class HostFoundation : IAsyncDisposable
                 events,
                 loggerFactory.CreateLogger<SemanticLifecycleObserver>());
             semanticSubscription = events.Subscribe(semanticObserver.ObserveAsync, subscriberCapacity);
+
+            // Build tracked process and hook execution services before registering their observers.
             var processManager = new ProcessManager(
                 sanitizer,
                 loggerFactory.CreateLogger<ProcessManager>(),
@@ -616,6 +659,8 @@ internal sealed class HostFoundation : IAsyncDisposable
                 secretResolver,
                 advisorySources,
                 operationalLimits.Validation);
+
+            // Compose optional remote-read tools with caller-owned transports and trusted accounts.
             var prFetchTool = PrFetchComposition.Create(configuration, trustedConfiguration, secretResolver, promptLoader, out prHttpClient);
             if (prFetchTool is null)
             {
@@ -628,6 +673,7 @@ internal sealed class HostFoundation : IAsyncDisposable
                 loggerFactory.CreateLogger<HostFoundation>().LogDebug("Jira is unavailable: no enabled tools.jira.providers accounts are configured in trusted user/machine configuration.");
             }
 
+            // Register ordinary tools, warm scripting, and scope fetch grants to run completion.
             (var toolStateManager, var toolRegistry, var webFetchAuthorization, var approvalPrompt, var createdScriptEngine) = CreateTools(
                 configuration,
                 trustedConfiguration,
@@ -666,12 +712,16 @@ internal sealed class HostFoundation : IAsyncDisposable
                     return Task.CompletedTask;
                 },
                 subscriberCapacity);
+
+            // Publish extension capabilities into the same ordinary tool registry.
             var leaseAuthority = new InvocationLeaseAuthority(
                 loggerFactory.CreateLogger<InvocationLeaseAuthority>());
             var capabilityRegistry = new CapabilityRegistry(
                 leaseAuthority,
                 loggerFactory.CreateLogger<CapabilityRegistry>(),
                 toolRegistry);
+
+            // Compose the single governed tool pipeline and its live authority invalidation hook.
             var parallelOptions = CreateToolParallelOptions(
                 policyBinding is null ? configuration : trustedConfiguration,
                 trustedConfiguration);
@@ -692,6 +742,7 @@ internal sealed class HostFoundation : IAsyncDisposable
                 storageBindings: persistence.RepositoryMemoryStore);
             policyBinding?.AuthorityInvalidated += toolPipeline.CommandPolicies.InvalidateAuthority;
 
+            // Transfer all completed resource and subscription ownership to the foundation result.
             composition?.Complete();
             return new HostFoundation(
                 events,
@@ -799,12 +850,16 @@ internal sealed class HostFoundation : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Validate trusted concurrency ceilings and effective repository preferences independently.
         var hostEnabled = trustedConfiguration.GetValue("tools:parallel:enabled", true);
         var hostMaximum = trustedConfiguration.GetValue("tools:parallel:maximumConcurrency", 4);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(hostMaximum);
         var effectiveEnabled = configuration.GetValue("tools:parallel:enabled", hostEnabled);
         var effectiveMaximum = configuration.GetValue("tools:parallel:maximumConcurrency", hostMaximum);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(effectiveMaximum);
+
+        // Narrow concurrency and retain the configured batch-failure behavior.
         return new ToolParallelOptions
         {
             Enabled = hostEnabled && effectiveEnabled,
@@ -824,6 +879,8 @@ internal sealed class HostFoundation : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(configuration);
         var defaultShellExecutable = OperatingSystem.IsWindows() ? "powershell" : "bash";
         const string sectionPath = "tools:allowedExecutables";
+
+        // Select one highest-precedence provider's complete executable list.
         if (configuration is IConfigurationRoot root)
         {
             foreach (var provider in root.Providers.Reverse())
@@ -846,6 +903,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             }
         }
 
+        // Preserve direct section binding and platform defaults when no provider list is present.
         return configuration.GetSection(sectionPath).Get<string[]>()
             ?? [defaultShellExecutable, "dotnet", "git"];
     }
@@ -853,6 +911,7 @@ internal sealed class HostFoundation : IAsyncDisposable
     /// <summary>Creates bounded tool limits from the effective configuration.</summary>
     internal static ToolLimits CreateToolLimits(IConfiguration configuration)
     {
+        // Resolve dependent read-file defaults before binding the full tool resource snapshot.
         var readFileMaxLines = configuration.GetValue(
             "tools:readFile:maxLines",
             ToolLimits.DefaultReadFileLineLimit);
@@ -886,6 +945,8 @@ internal sealed class HostFoundation : IAsyncDisposable
             RunProcessDefaultTimeoutSeconds = configuration.GetValue("tools:runProcess:defaultTimeoutSeconds", 30),
             RunProcessMaxTimeoutSeconds = configuration.GetValue("tools:runProcess:maxTimeoutSeconds", 60),
         };
+
+        // Validate the complete snapshot before any tool consumes it.
         limits.Validate();
         return limits;
     }
@@ -900,6 +961,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         SemanticStartupProgress progress,
         CancellationToken cancellationToken)
     {
+        // Establish durable store paths and complete schema initialization and migrations first.
         var memoryOptions = new RepositoryMemoryConfiguration(configuration, configuration, paths.RepositoryRoot).CaptureCurrent();
         var (databasePath, artifactDirectory) = ConfigurationBootstrap.ResolvePersistencePaths(configuration, paths);
         Directory.CreateDirectory(Path.GetDirectoryName(databasePath)
@@ -918,6 +980,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             }
         }
 
+        // Initialize artifact storage before constructing stores that archive sanitized content.
         var artifactStore = new ArtifactStore(
             $"Data Source={databasePath}",
             artifactDirectory,
@@ -941,6 +1004,8 @@ internal sealed class HostFoundation : IAsyncDisposable
             loggerFactory.CreateLogger<SessionRestorer>(),
             conversationStore,
             sanitizer);
+
+        // Capture retention policy and run maintenance against the initialized shared stores.
         var retentionOptions = new RetentionOptions
         {
             Enabled = configuration.GetValue("persistence:retention:enabled", true),
@@ -972,6 +1037,8 @@ internal sealed class HostFoundation : IAsyncDisposable
             skillStateStore,
             executionStore).RunAsync(token),
             cancellationToken);
+
+        // Return the common store set only after migrations and retention have completed.
         return new PersistenceServices(
             eventStore,
             conversationStore,
@@ -1004,6 +1071,7 @@ internal sealed class HostFoundation : IAsyncDisposable
     {
         foreach (var child in section.GetChildren())
         {
+            // Parse each handler's identity, adapter, and requested hook/data scopes.
             var id = child["id"] ?? throw new InvalidOperationException("A hook handler id is required.");
             var version = child["version"] ?? throw new InvalidOperationException($"Hook handler '{id}' requires a version.");
             var target = child["target"] ?? throw new InvalidOperationException($"Hook handler '{id}' requires a target.");
@@ -1013,6 +1081,8 @@ internal sealed class HostFoundation : IAsyncDisposable
             var dataScope = child.GetSection("dataScope").GetChildren()
                 .Select(value => Enum.Parse<HookDataScope>(value.Value ?? string.Empty, ignoreCase: true))
                 .Aggregate(HookDataScope.Metadata, (current, value) => current | value);
+
+            // Retain requested authority and limits as a descriptor for later policy validation.
             yield return new HookHandlerDescriptor
             {
                 Identity = new HookHandlerIdentity(
@@ -1048,9 +1118,12 @@ internal sealed class HostFoundation : IAsyncDisposable
         var grants = new List<HookManagedPolicyGrant>();
         foreach (var child in trustedConfiguration.GetSection("hooks:managedGrants").GetChildren())
         {
+            // Require the immutable handler identity before reading the managed grant's permissions.
             var id = child["handlerId"] ?? throw new InvalidOperationException("A managed hook grant handlerId is required.");
             var version = child["version"] ?? throw new InvalidOperationException($"Managed hook grant '{id}' requires a version.");
             var digest = child["configurationDigest"] ?? throw new InvalidOperationException($"Managed hook grant '{id}' requires a configurationDigest.");
+
+            // Capture only the hook points, data, failures, and secrets granted by trusted configuration.
             grants.Add(new HookManagedPolicyGrant
             {
                 HandlerIdentity = new HookHandlerIdentity(new HookHandlerId(id), version, new HookConfigurationDigest(digest)),
@@ -1074,6 +1147,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         IConfiguration trustedConfiguration,
         ValidationResourceLimits limits)
     {
+        // Bound the trusted advisory-source list before parsing individual endpoint descriptors.
         IConfigurationSection[] configured = [.. trustedConfiguration
             .GetSection("nuget:advisorySources")
             .GetChildren()];
@@ -1082,6 +1156,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             throw new InvalidDataException($"At most {limits.MaximumAdvisorySources} trusted NuGet advisory sources may be configured.");
         }
 
+        // Parse each source URI and retain its optional privileged credential reference.
         var sources = new List<NuGetAdvisorySourceOptions>(configured.Length);
         for (var index = 0; index < configured.Length; index++)
         {
@@ -1129,6 +1204,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         PrFetchTool? prFetchTool,
         SessionPolicyBinding? policyBinding)
     {
+        // Resolve shipped scripting and search executables with platform-appropriate fallbacks.
         var workerExecutableName = OperatingSystem.IsWindows()
             ? "Threadsmith.Scripting.Worker.exe"
             : "Threadsmith.Scripting.Worker";
@@ -1141,6 +1217,8 @@ internal sealed class HostFoundation : IAsyncDisposable
         var ripgrepExecutable = File.Exists(bundledRipgrepPath)
             ? bundledRipgrepPath
             : ripgrepExecutableName;
+
+        // Configure the bounded scripting worker pool against trusted execution settings.
         var scriptEngine = new CSharpScriptEngine(
             processManager,
             new ToolConfig(trustedConfiguration),
@@ -1151,6 +1229,8 @@ internal sealed class HostFoundation : IAsyncDisposable
                 NumberOfWarmWorkersInPool = configuration.GetValue("tools:config:csharp_script:NumberOfWarmWorkersInPool", 1),
                 WorkerCreationTimeOut = configuration.GetValue("tools:config:csharp_script:WorkerCreationTimeOut", 3000),
             });
+
+        // Share restricted web transports, transient fetch authority, and direct approval routing.
         var webSearchOptions = WebSearchOptions.FromConfiguration(trustedConfiguration);
         var webFetchOptions = new WebFetchOptionsState(configuration, trustedConfiguration, policyBinding);
         var webFetchAuthorization = new WebFetchAuthorizationAuthority(
@@ -1178,6 +1258,8 @@ internal sealed class HostFoundation : IAsyncDisposable
             true);
         var shellExecutable = trustedConfiguration["tools:runProcess:shellExecutable"]
             ?? defaultShellExecutable;
+
+        // Build the ordinary catalog once so all surfaces and extensions share these registrations.
         ITool[] tools =
         [
             .. jiraTool is null ? Array.Empty<ITool>() : [jiraTool],
@@ -1236,6 +1318,8 @@ internal sealed class HostFoundation : IAsyncDisposable
                 promptLoader,
                 directFetchApprovalPrompt),
         ];
+
+        // Bind persisted availability and live policy to the completed built-in tool catalog.
         var mcpApprovalPath = Path.Combine(
             Path.GetDirectoryName(paths.UserConfiguration)
                 ?? throw new InvalidOperationException("User configuration must have a parent directory."),

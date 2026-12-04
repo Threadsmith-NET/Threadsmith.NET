@@ -91,6 +91,8 @@ public sealed class Plan81CodeExploreToolTests
                         section.Source.Completeness,
                         true,
                         null)).ToArray()));
+
+            // Apply a small model budget to the oversized service result at the tool boundary.
             var context = new ToolExecutionContext(
                 ToolInvocationId.New(),
                 SessionId.New(),
@@ -115,6 +117,8 @@ public sealed class Plan81CodeExploreToolTests
             var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(execution.Value);
             Assert.InRange(jsonBytes.Length, 0, 600 * 3);
             Assert.Contains(execution.Value.Omissions, omission => omission.Contains("effective output budget", StringComparison.Ordinal));
+
+            // Check that trimming also repairs source references and allocation metadata.
             var retainedSectionCount = execution.Value.FileSections.Count;
             Assert.All(execution.Value.Flow?.Nodes ?? [], node =>
                 Assert.True(node.SourceSectionIndex is null || node.SourceSectionIndex < retainedSectionCount));
@@ -567,6 +571,8 @@ public sealed class Plan81CodeExploreToolTests
             WriteLinkedProject(repositoryPath, "LinkedOne");
             WriteLinkedProject(repositoryPath, "LinkedTwo");
             WriteLinkedProject(repositoryPath, "LinkedThree");
+
+            // Load the completed fixture, including all three consumers of the shared source.
             var events = new DomainEventStream();
             var registry = new SemanticEngineRegistry(events, NullLoggerFactory.Instance, TestPromptLoader.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
             var workspaceId = WorkspaceId.New();

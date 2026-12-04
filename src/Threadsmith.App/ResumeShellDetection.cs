@@ -9,9 +9,11 @@ internal static class ResumeShellDetection
     /// <summary>Captures the launch shell before a short-lived parent can exit.</summary>
     internal static (ResumeShell Shell, string Label) Capture()
     {
+        // Inspect a bounded ancestor chain while tolerating parents that have already exited.
         var parent = GetParentProcessId();
         for (var depth = 0; depth < 3 && parent > 0; depth++)
         {
+            // Read the observed process name without assuming the parent is still alive.
             string name;
             try
             {
@@ -31,6 +33,7 @@ internal static class ResumeShellDetection
                 break;
             }
 
+            // Return recognized or explicitly unsupported shells before crossing a launcher.
             var shell = Identify(name, OperatingSystem.IsWindows());
             if (shell.Shell != ResumeShell.Unknown || shell.Label.Length > 0)
             {
@@ -67,6 +70,7 @@ internal static class ResumeShellDetection
 
     private static int GetParentProcessId(int processId = 0)
     {
+        // Enumerate the Windows process snapshot with guaranteed handle cleanup.
         if (OperatingSystem.IsWindows())
         {
             var snapshot = CreateToolhelp32Snapshot(2, 0);
@@ -98,6 +102,7 @@ internal static class ResumeShellDetection
             return 0;
         }
 
+        // The current process has a direct Unix parent lookup.
         if (processId == 0)
         {
             return GetPpid();

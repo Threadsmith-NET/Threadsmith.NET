@@ -48,6 +48,8 @@ public sealed class AnthropicTransportTests
         var profile = TestAnthropic.Profile() with { Timeout = TimeSpan.FromSeconds(2), RetryPolicy = new ModelRetryPolicy { MaxAttempts = 3, Delay = TimeSpan.FromSeconds(10) } };
         var clock = new ObservedTimeProvider();
         var pending = TestAnthropic.CollectAsync(new AnthropicModelProvider(client, profile, "key", TestAnthropic.Compatibility(), timeProvider: clock), TestAnthropic.Request(), TestContext.Current.CancellationToken);
+
+        // Wait for retry-delay admission before advancing the total request deadline.
         await clock.WaitForTimerAsync(profile.RetryPolicy.Delay, TestContext.Current.CancellationToken);
         clock.Advance(profile.Timeout);
         await Assert.ThrowsAsync<ModelProviderTimeoutException>(() => pending.WaitAsync(TestContext.Current.CancellationToken));
@@ -104,6 +106,8 @@ public sealed class AnthropicTransportTests
         using var cancellation = new CancellationTokenSource();
         var chunks = new List<ModelChunk>();
         var task = CollectAsync();
+
+        // Cancel only after the fixture has delivered its visible prefix and entered the blocked read.
         await waiting.Task.WaitAsync(TestContext.Current.CancellationToken);
         await cancellation.CancelAsync();
         var error = await Assert.ThrowsAsync<OperationCanceledException>(() => task.WaitAsync(TestContext.Current.CancellationToken));

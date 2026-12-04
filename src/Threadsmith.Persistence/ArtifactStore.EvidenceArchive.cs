@@ -36,6 +36,8 @@ public sealed partial class ArtifactStore
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+        // Admit aggregate staging capacity before reserving ownership for this batch.
         var stageCount = await EvidenceScalarAsync(connection, transaction, "SELECT COUNT(*) FROM evidence_archive_stages;", cancellationToken);
         var stagedItems = await EvidenceScalarAsync(connection, transaction, "SELECT COUNT(*) FROM evidence_archive WHERE stage_id <> '';", cancellationToken);
         var stagedBytes = await EvidenceScalarAsync(connection, transaction, "SELECT COALESCE(SUM(length + metadata_length), 0) FROM evidence_archive WHERE stage_id <> '';", cancellationToken);
@@ -212,6 +214,8 @@ public sealed partial class ArtifactStore
     public async Task<TextEvidenceReadResult?> ReadEvidencePageAsync(EvidenceArchiveRecord record, int startLine, int? endLine, int startColumn, int maximumCharacters = CapturedTextDocument.MaximumReadCharacters, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+
+        // Require the same live descriptor before and after reading its indexed body.
         var current = await FindEvidenceAsync(record.SessionId, record.EvidenceId, cancellationToken);
         if (current != record)
         {

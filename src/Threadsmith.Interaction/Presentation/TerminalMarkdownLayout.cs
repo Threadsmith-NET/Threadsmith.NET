@@ -195,6 +195,7 @@ internal static class TerminalMarkdownLayout<TMetrics>
             return;
         }
 
+        // Normalize ragged cells and measure rendered content before choosing a table layout.
         var columns = table.Rows.Max(row => row.Cells.Length);
         ImmutableArray<MarkdownSpan>[][] cellRows =
         [
@@ -238,6 +239,7 @@ internal static class TerminalMarkdownLayout<TMetrics>
             return;
         }
 
+        // Fall back to wrapped labeled values when the aligned table exceeds the available width.
         var headers = textRows[0];
         if (table.Rows.Length == 1 && table.Rows[0].IsHeader)
         {
@@ -349,6 +351,7 @@ internal static class TerminalMarkdownLayout<TMetrics>
                     pendingWhitespace.Clear();
                 }
 
+                // Split an oversized token at complete graphemes after trying whole-word wrapping.
                 while (token.Length > 0 && column + GetWidth(token) > width)
                 {
                     var available = width - column;

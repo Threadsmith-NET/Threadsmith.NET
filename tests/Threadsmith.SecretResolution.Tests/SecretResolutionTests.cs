@@ -27,6 +27,8 @@ public sealed class SecretResolutionTests
             new UTF8Encoding(false));
         var defaults = await new UserFileSecretProvider(fixture.UserStorePath).TryResolveAsync(fixture.CreateRequest());
         Assert.NotEqual(SecretResolutionFailure.None, defaults.Failure);
+
+        // Admit the same value under explicit limits without weakening default value validation.
         var configured = await new UserFileSecretProvider(fixture.UserStorePath, new()
         {
             MaximumStoreBytes = maximumStoreBytes,
@@ -416,6 +418,8 @@ public sealed class SecretResolutionTests
 
         var resolving = resolver.ResolveAsync(request, TestContext.Current.CancellationToken);
         await provider.Started.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        // Expire the provider deadline only after its cancellable work has started.
         clock.Advance(request.ProviderTimeout);
         var result = await resolving;
         await provider.CancellationObserved.WaitAsync(TestContext.Current.CancellationToken);
@@ -646,6 +650,7 @@ public sealed class SecretResolutionTests
                 throw new InvalidOperationException("Refusing to delete an unowned secret-test directory.");
             }
 
+            // Clear fixture read-only attributes only after proving exact directory ownership.
             foreach (var path in Directory.EnumerateFileSystemEntries(
                          normalizedRoot,
                          "*",

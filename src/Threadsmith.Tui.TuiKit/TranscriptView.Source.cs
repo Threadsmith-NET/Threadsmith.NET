@@ -111,6 +111,7 @@ internal sealed partial class TranscriptView
                 }
             }
 
+            // Render the admitted preview or omission header while retaining the full-source action.
             if (headerPrefix.Length > 0)
             {
                 AppendContent(new(headerPrefix, PresentationTextRole.Muted));
@@ -161,6 +162,7 @@ internal sealed partial class TranscriptView
             offset -= _lines[index].Text.Length + (index > first && !_lines[index].Continued ? 1 : 0);
         }
 
+        // Intersect cached highlight spans with surviving logical lines using recovered display offsets.
         var segmentIndex = 0;
         for (var index = first; index < _lines.Count; index++)
         {

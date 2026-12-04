@@ -24,6 +24,7 @@ public static class PolicyEvaluator
                 return Denied(PolicyReasons.ProfileMismatch);
             }
 
+            // Match validated facts against ordinary rules and machine constraints, checking argument denials first.
             _ = PolicyMatcherCatalog.ValidateFacts(facts);
             var plan = PolicyEvaluationPlan.For(snapshot);
             var matching = plan.Ordinary(facts).Where(rule => MatchesValidated(matcher, rule.Matchers, facts)).ToArray();
@@ -42,6 +43,7 @@ public static class PolicyEvaluator
                     []);
             }
 
+            // Apply explicit overrides before checking ordinary-rule agreement and required machine matches.
             var remaining = matching;
             if (matching.Any(rule => !rule.Overrides.IsEmpty))
             {
@@ -64,6 +66,7 @@ public static class PolicyEvaluator
                 return Denied(PolicyReasons.ClosedSet);
             }
 
+            // Tighten the agreed outcome with machine constraints before deriving identity and approval choices.
             var outcome = remaining[0].Policy;
             foreach (var constraint in constraints)
             {

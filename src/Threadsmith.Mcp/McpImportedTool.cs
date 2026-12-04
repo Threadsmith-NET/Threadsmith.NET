@@ -123,6 +123,8 @@ public sealed class McpImportedTool : ITool
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(context);
         var argumentsJson = ((McpArguments)input).Json;
+
+        // Hold the connection generation through transport execution and bound it by the remaining deadline.
         using var invocation = _acquireInvocation?.Invoke();
         using var deadlineCancellation = new CancellationTokenSource(context.GetRemainingExecutionTimeout(_profile.RequestTimeout), context.TimeProvider);
         using var timeoutCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineCancellation.Token);

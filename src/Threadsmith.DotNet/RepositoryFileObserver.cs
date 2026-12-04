@@ -130,6 +130,7 @@ public sealed class RepositoryFileObserver : IRepositoryFileObserver
                 throw;
             }
 
+            // Transfer every subscriber only after the replacement watcher starts successfully.
             replacement.Subscriptions.AddRange(previous.Subscriptions);
             foreach (var subscriber in replacement.Subscriptions)
             {
@@ -142,6 +143,7 @@ public sealed class RepositoryFileObserver : IRepositoryFileObserver
             others = [.. replacement.Subscriptions.Where(subscriber => subscriber != caller)];
         }
 
+        // Notify other consumers outside the lock so they can reconcile the shared observation gap.
         foreach (var subscriber in others)
         {
             Deliver(subscriber, new(caller.Path, SemanticFileChangeKind.Uncertain) { ObservationRestarted = true });

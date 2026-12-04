@@ -326,6 +326,7 @@ public sealed partial class SessionApplication :
             return AdmitRun(command, default, cancellationToken);
         }
 
+        // Serialize run registration with semantic publication, retrying if the refreshed workspace changes.
         var admissionStarted = Stopwatch.GetTimestamp();
         try
         {
@@ -717,6 +718,7 @@ public sealed partial class SessionApplication :
                     command.SessionId, registration.Cancellation.Token);
             }
 
+            // Publish admitted intent and criteria before entering the conversation loop.
             await _events.PublishAsync(
                 new TaskIntentRecorded(
                     command.SessionId,
@@ -941,6 +943,7 @@ public sealed partial class SessionApplication :
                     }
                 }
 
+                // Render the cumulative receipt after optional evidence capture, preserving unavailable-evidence status.
                 var rendered = ConversationReceiptRenderer.RenderReceipt(
                     provenance, status == ExecutionCheckpointPhase.Completed && (editEvidenceUnavailable || outcome is { Status: not ExecutionCheckpointPhase.Completed }) ? ExecutionCheckpointPhase.Failed : status, outcome, checks, _prompts, _sanitizer, _sourceEdits?.GetReceiptBaseline(registration?.ReceiptWorkspaceId), editEvidenceUnavailable);
                 await ArchiveVisibleMessageAsync(sessionId, runId, ConversationRole.Assistant, rendered.Content, CancellationToken.None, receipt: rendered.Provenance);
@@ -1052,6 +1055,7 @@ public sealed partial class SessionApplication :
                 continue;
             }
 
+            // Recover the largest fitting preview after establishing that the minimal result fits.
             var best = smallest;
             while (low <= high)
             {

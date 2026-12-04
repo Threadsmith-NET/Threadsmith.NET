@@ -71,6 +71,7 @@ public static class SessionGoalAcceptanceTests
                 Assert.Fail("Work ended before assessment.");
             }
 
+            // Admit steering while the original assessment remains blocked.
             var pause = await dispatcher.DispatchAsync(new RequestRunSteeringPauseCommand(session, run), cancellationToken);
             Assert.Equal(RunSteeringPauseRequestStatus.Accepted, pause.Status);
             var ready = await dispatcher.DispatchAsync(new WaitForRunSteeringPauseCommand(session, run, pause.PauseId), cancellationToken);
@@ -299,6 +300,8 @@ public static class SessionGoalAcceptanceTests
             Assert.Same(hook.Entered.Task, await Task.WhenAny(done, hook.Entered.Task).WaitAsync(cancellationToken));
             Assert.False(done.IsCompleted);
             Assert.False(hook.ModelSucceeded);
+
+            // Release settlement before observing the original provider failure and terminal event order.
             hook.Release.TrySetResult();
             Assert.Same(assessor.AssessmentFailure, await Assert.ThrowsAsync<IOException>(() => done.WaitAsync(cancellationToken)));
         }
@@ -503,6 +506,7 @@ public static class SessionGoalAcceptanceTests
             Assert.Equal(next.AttemptId, b.Attempt);
             Assert.Equal(a.Attempt, await removed.Reader.ReadAsync(ct));
 
+            // Deliver the obsolete end event before ending the replacement assessment indicator.
             await events.PublishAsync(original with { Started = false }, ct);
             await events.PublishAsync(new RunSteeringSubmitted(next.SessionId, clock.GetUtcNow(), next.RunId, SteeringPauseId.New(), null, false), ct);
             await marker.Task.WaitAsync(ct);
@@ -557,6 +561,7 @@ public static class SessionGoalAcceptanceTests
             await app.StopRunsAsync(ct);
         }
 
+        // Inspect final charges only after the detached provider has settled during shutdown.
         var used = actual.Check(new BudgetDimensions(0, 0, TimeSpan.Zero)).Used;
         Assert.Equal(2, used.Calls);
         Assert.Equal(15, used.Tokens);
@@ -1105,6 +1110,7 @@ public static class SessionGoalAcceptanceTests
         public BudgetStatus Accrue(BudgetDimensions delta)
         {
             var status = _budget.Accrue(delta);
+
             // Deterministically model exhaustion on settlement rather than depending on runner speed.
             return HookCompleted && delta is { Calls: 0, Tokens: 0 }
                 ? new BudgetStatus(true, status.Used, "Wall-clock budget exhausted.") { ExhaustedDimensions = BudgetExhaustionDimension.WallClock }

@@ -85,6 +85,7 @@ public static class ListFilesTraversalTests
             Assert.False(new DefaultPolicyEngine().Evaluate(tool, request, fixture.Context.Invocation).IsAllowed);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => tool.ExecuteAsync(request, fixture.Context, TestContext.Current.CancellationToken));
 
+            // Grant the same external path explicitly before checking directory and single-file listings.
             var invocation = fixture.Context.Invocation with
             {
                 SecurityPolicy = new EffectiveSessionPolicy

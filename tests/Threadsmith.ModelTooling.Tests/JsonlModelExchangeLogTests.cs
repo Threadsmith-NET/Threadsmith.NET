@@ -97,6 +97,7 @@ public sealed class JsonlModelExchangeLogTests : IDisposable
         Assert.Equal("original\n", await File.ReadAllTextAsync(Path.Combine(_directory, firstArchive)));
         Assert.False(File.Exists(path));
 
+        // Reuse the active path between rotations without overwriting either archive.
         await log.AppendCompletionAsync(RunId.New(), 0, 1);
         var secondContents = await File.ReadAllTextAsync(path);
         await log.RotateAsync();
@@ -170,6 +171,7 @@ public sealed class JsonlModelExchangeLogTests : IDisposable
         start.Release(writes.Length + rotations.Length);
         await Task.WhenAll(writes.Concat(rotations));
 
+        // Reconcile entries across the active log and archives after all competing operations finish.
         var sequences = new List<int>();
         foreach (var path in Directory.EnumerateFiles(_directory))
         {

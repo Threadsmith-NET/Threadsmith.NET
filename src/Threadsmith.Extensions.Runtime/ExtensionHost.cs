@@ -217,6 +217,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
             return BuildSummary(extensionId, GetDiscoveredPackage(extensionId)?.Summary.Directory ?? string.Empty, activeGeneration);
         }
 
+        // Resolve the selected package, refreshing discovery only when necessary.
         var selectedPackage = GetDiscoveredPackage(extensionId);
         if (selectedPackage is null)
         {
@@ -229,6 +230,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
             }
         }
 
+        // Load the selected package into a fresh staging location.
         var dir = selectedPackage.Summary.Directory;
         var stagingRoot = Path.Combine(Path.GetTempPath(), "threadsmith-extensions", Guid.NewGuid().ToString("N"));
         var generation = await LoadAsync(
@@ -575,6 +577,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
                 await PublishDiscoveredAsync(request.SessionId, selectedId, cancellationToken);
             }
 
+            // Stage the package before reading its authoritative manifest.
             stagingPath = await _shadowCopier.StageAsync(
                 request.ExtensionDirectory,
                 request.ShadowStagingRoot,
@@ -606,6 +609,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
                 await PublishDiscoveredAsync(request.SessionId, extensionId, cancellationToken);
             }
 
+            // Admit contract compatibility and package trust before loading extension code.
             ValidateCompatibility(package);
             ValidateCompatibility(request.Manifest);
             ValidateNoBundledContract(stagingPath);
@@ -645,6 +649,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
                 };
             }
 
+            // Bind the instance to host-owned generation metadata and permitted services.
             generation = new(
                 extensionId,
                 generationId,
@@ -666,6 +671,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
                 RepositoryPath = repositoryPath,
             };
 
+            // Activate privately, then recheck cancellation and repository authority.
             lifecycle.TransitionTo(ExtensionLifecycleState.Activating);
             generation.State = lifecycle.State;
             await ActivateExtensionAsync(instance, generation, request, cancellationToken);
@@ -681,6 +687,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
                 _policyBinding?.Validate(repositoryPolicy);
             }
 
+            // Commit capability registration and active-generation publication with the event batch.
             try
             {
                 await _events.PublishCommittedBatchAsync(
@@ -715,6 +722,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
         }
         catch (Exception exception)
         {
+            // Revoke registrations and retire any activated instance before reporting load failure.
             _capabilities.RemoveGeneration(generationId);
             _leaseAuthority.RemoveBook(generationId);
             if (activationCompleted && generation is not null)
@@ -807,6 +815,7 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
             throw new ExtensionLoadException("Failed to load extension types.", loader);
         }
 
+        // Select a concrete contract implementation, requiring an explicit choice when ambiguous.
         List<Type> candidates = [.. types
             .Where(t => t is { IsClass: true, IsAbstract: false, IsGenericType: false }
                 && typeof(IThreadsmithExtension).IsAssignableFrom(t))];
@@ -1020,6 +1029,8 @@ public sealed class ExtensionHost : IExtensionHost, IExtensionManager
             logger,
             collector,
             generation.Lifetime.Token);
+
+        // Invoke extension activation and translate failures at the host boundary.
         try
         {
             await instance.ActivateAsync(context, cancellationToken);

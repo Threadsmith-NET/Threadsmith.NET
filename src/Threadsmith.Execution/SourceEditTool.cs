@@ -149,6 +149,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
     private static SourceEditReceipt BoundReceipt(SourceEditReceipt receipt, int maximumOutputBytes, string truncationDetail)
     {
         var serialization = new SourceEditReceiptSerialization(maximumOutputBytes);
+
+        // Reduce optional receipt content in priority order while preserving the disk-outcome envelope.
         while (serialization.TrySerialize(receipt) is null
             || Encoding.UTF8.GetByteCount(CreateModelResult(receipt)) > maximumOutputBytes)
         {

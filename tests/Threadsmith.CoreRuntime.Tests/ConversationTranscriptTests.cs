@@ -90,6 +90,8 @@ public static class ConversationTranscriptTests
         Assert.False(transcript.Apply(new MutationApplied(sessionId, now, MutationId.New(), second, "src/File.cs")));
         Assert.Empty(transcript.Text);
         Assert.False(transcript.Apply(new ApprovalGranted(sessionId, now, ApprovalId.New())));
+
+        // Publish only the completed approval batch, preserving exact-path grouping.
         var granted = new ApprovalGranted(sessionId, now, firstApproval);
         Assert.True(transcript.Apply(granted));
         Assert.Contains("3 mutations successfully applied to src/File.cs", transcript.Text, StringComparison.Ordinal);
@@ -102,6 +104,7 @@ public static class ConversationTranscriptTests
         Assert.Equal(3, segments.Count(segment => segment.Role == PresentationTextRole.Success));
         Assert.Equal(transcript.Text, string.Concat(segments.Select(segment => segment.Text)));
 
+        // Release the other batch independently and reject duplicate approval delivery.
         var length = transcript.Length;
         Assert.True(transcript.Apply(new ApprovalGranted(sessionId, now, secondApproval)));
         Assert.Contains("Mutation applied: src/File.cs", transcript.GetTextSince(length), StringComparison.Ordinal);
@@ -193,6 +196,7 @@ public static class ConversationTranscriptTests
         transcript.Apply(output);
         _ = transcript.GetTextSince(transcript.Length - output.Text.Length);
 
+        // Measure incremental reads only after warming the append and delta paths.
         var before = GC.GetAllocatedBytesForCurrentThread();
         var appendedCharacters = 0;
         for (var index = 0; index < 4096; index++)

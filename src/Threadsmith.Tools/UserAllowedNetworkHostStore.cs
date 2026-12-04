@@ -94,6 +94,7 @@ public sealed class UserAllowedNetworkHostStore
                     return Task.FromResult<RepositorySettingsUpdate?>(null);
                 }
 
+                // Bound the complete updated document while authorizing only the exact host-list setting.
                 hosts.Add(normalized);
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(root, JsonOptions);
                 if (bytes.Length > _maximumConfigurationBytes)

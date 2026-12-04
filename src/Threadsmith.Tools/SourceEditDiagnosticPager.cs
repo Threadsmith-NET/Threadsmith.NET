@@ -21,6 +21,8 @@ internal static class SourceEditDiagnosticPager
         var positions = new List<int>();
         var cursor = Math.Min(input.DiagnosticOffset, analysis.Diagnostics.Count);
         var end = cursor + Math.Min(_maximumScannedDiagnostics, analysis.Diagnostics.Count - cursor);
+
+        // Filter one snapshot window, caching path admission only within this request.
         while (cursor < end)
         {
             cancellationToken.ThrowIfCancellationRequested();

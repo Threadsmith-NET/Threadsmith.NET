@@ -39,6 +39,7 @@ internal sealed class DelegateAgentsResultRenderer
                         ("Status", $"{child.Status}"))));
         }
 
+        // Render child detail only after every child's terminal status has been shown.
         foreach (var child in result.Children)
         {
             var summaryBlock = _prompts.Render(
@@ -64,6 +65,7 @@ internal sealed class DelegateAgentsResultRenderer
             }
         }
 
+        // Interleave findings across children before rendering omissions and disagreements.
         var maximumFindings = result.Children.Max(child => child.Findings.Count);
         for (var index = 0; index < maximumFindings; index++)
         {

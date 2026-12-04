@@ -21,6 +21,8 @@ public static partial class RepositoryMemoryBindingTests
         var revision = new string('a', 40);
         var model = new TextEmbeddingModelDescriptor("fixture", 1, 256);
         var embedding = new TextEmbeddingResult(new float[] { 1f }, 5, false);
+
+        // Persist detached preparation without publishing it to the live snapshot.
         RepositoryMemoryEntry prepared;
         await using (var operations = intelligence.CreateOperations())
         await using (var run = await operations.BeginAsync(SessionId.New(), RunId.New(), fixture.InitialRoot, RepositoryIntelligenceOperation.Onboard, ct))
@@ -66,6 +68,7 @@ public static partial class RepositoryMemoryBindingTests
             await intelligence.Store.AddAsync(intelligence.Identity, new RepositoryMemoryWrite { Text = "New published guidance", Origin = RepositoryMemoryOrigin.Model, Ownership = RepositoryMemoryOwnership.Intelligence }, model, embedding, intelligence.Options.CaptureCurrent(), ct);
         }
 
+        // Resume against the selected history scope and publication baseline.
         int? depth = change == "depth" ? 10 : null;
         await using var resumedOperations = intelligence.CreateOperations();
         await using var resumed = await resumedOperations.BeginAsync(SessionId.New(), RunId.New(), fixture.InitialRoot, RepositoryIntelligenceOperation.Onboard, depth, ct);

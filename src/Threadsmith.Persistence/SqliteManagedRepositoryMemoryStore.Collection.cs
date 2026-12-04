@@ -38,6 +38,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 throw new InvalidOperationException(fault);
             }
 
+            // Verify the baseline and current capacity before replacing any published intelligence.
             var existing = await ReadEntriesAsync(connection, transaction, identity, [], cancellationToken: cancellationToken);
             var versions = existing.Select(entry => (entry.Id, entry.Revision)).ToHashSet();
             if (!versions.SetEquals(collection.Baseline.Entries.Select(entry => (entry.Id, entry.Revision))))
@@ -111,6 +112,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             return;
         }
 
+        // Capture prepared results before rollback, retaining only intelligence in the transient collection.
         var entries = mutated
             ? await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], cancellationToken: cancellationToken)
             : null;
@@ -166,6 +168,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             replacements.Add(entry);
         }
 
+        // Insert replacements only after all superseded rows have been removed.
         foreach (var entry in replacements)
         {
             await InsertEntryAsync(connection, transaction, entry, cancellationToken: cancellationToken);

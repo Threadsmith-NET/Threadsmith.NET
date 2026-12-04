@@ -58,6 +58,7 @@ public static class Program
             await Console.Out.FlushAsync();
         }
 
+        // Open the framed exchange and capture the single bounded invocation request.
         await using var input = Console.OpenStandardInput();
         await using var outputPipe = Console.OpenStandardOutput();
         var start = await ScriptWorkerProtocol.ReadAsync(input, 0, kind => kind == ScriptFrameKind.Start ? 64 * 1024 * 1024 : -1, CancellationToken.None);
@@ -69,6 +70,7 @@ public static class Program
         var stopwatch = Stopwatch.StartNew();
         try
         {
+            // Deserialize the request and reject unsupported shapes or resource bounds.
             var request = JsonSerializer.Deserialize<ScriptWorkerRequest>(
                 requestJson,
                 RequestJsonOptions)
@@ -83,6 +85,7 @@ public static class Program
                 throw new InvalidOperationException("The scripting request exceeded a worker boundary.");
             }
 
+            // Bind file and tool globals to the supplied scope and invocation deadline.
             var scope = request.FileScope ?? throw new InvalidOperationException("Scratchpad file authority is required.");
             using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(request.TimeoutMilliseconds));
             deadlineToken = deadline.Token;
@@ -98,6 +101,7 @@ public static class Program
                 Environment.SetEnvironmentVariable(variable, temporaryPath);
             }
 
+            // Construct the configured compilation and reject directives before semantic admission.
             var options = CreateOptions(request.AllowedAssemblies, request.MaximumAssemblyNameCharacters);
             var script = CSharpScript.Create(request.Code, options, typeof(ScriptGlobals));
             var compilation = script.GetCompilation();
@@ -109,6 +113,7 @@ public static class Program
                     "Script directives are prohibited. Use the session-configured scripting APIs without directives.");
             }
 
+            // Reject constructs that bypass the supported statically bound script surface.
             var prohibitedToken = syntaxRoot.DescendantTokens()
                 .FirstOrDefault(token => token.ValueText is "dynamic" or "unsafe" or "stackalloc");
             if (prohibitedToken.RawKind != 0)
@@ -116,12 +121,14 @@ public static class Program
                 throw new InvalidOperationException($"The '{prohibitedToken.ValueText}' construct is prohibited in scripts.");
             }
 
+            // Stop on compilation errors before resolving symbols for API admission.
             var diagnostics = compilation.GetDiagnostics();
             if (diagnostics.Any(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
             {
                 throw new CompilationErrorException("Script compilation failed.", diagnostics);
             }
 
+            // Inspect resolved and candidate symbols rather than relying on source spellings.
             var semanticModel = compilation.GetSemanticModel(syntaxTree);
             foreach (var nameSyntax in syntaxRoot.DescendantNodes().OfType<SimpleNameSyntax>())
             {
@@ -131,12 +138,15 @@ public static class Program
                     : [symbolInfo.Symbol];
                 foreach (var originalSymbol in symbols)
                 {
+                    // Resolve aliases and classify the symbol's actual namespace and containing type.
                     var symbol = originalSymbol is IAliasSymbol alias ? alias.Target : originalSymbol;
                     var namespaceName = symbol is INamespaceSymbol namespaceSymbol
                         ? namespaceSymbol.ToDisplayString()
                         : symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
                     var typeName = (symbol as INamedTypeSymbol ?? symbol.ContainingType)
                         ?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+
+                    // Host implementation access is limited to the supplied scratchpad and tool APIs.
                     if (namespaceName.StartsWith("Threadsmith", StringComparison.Ordinal)
                         && !(symbol is IPropertySymbol { Name: "Scratchpad" or "Tools", ContainingType.Name: "ScriptGlobals" }
                             || symbol is IPropertySymbol { Name: "Available", ContainingType.Name: "ScriptTools" }
@@ -150,6 +160,7 @@ public static class Program
                         throw new InvalidOperationException("Scripts may use only the supplied Scratchpad and Tools APIs, not host implementation types.");
                     }
 
+                    // Keep output on the result protocol and reject privileged platform APIs.
                     if (typeName == "System.Console")
                     {
                         throw new InvalidOperationException(
@@ -173,6 +184,7 @@ public static class Program
                             $"Access to '{typeName ?? namespaceName}' is prohibited in scripts. Only SHA256.HashData(byte[]) is permitted for cryptography.");
                     }
 
+                    // Configured namespace grants remain required even for otherwise permitted APIs.
                     if (namespaceName.StartsWith("System.", StringComparison.Ordinal)
                         && !request.AllowedAssemblies.Any(allowed => namespaceName.Equals(allowed, StringComparison.Ordinal)
                             || (allowed != _textNamespace && namespaceName.StartsWith(allowed + ".", StringComparison.Ordinal))
@@ -184,6 +196,7 @@ public static class Program
                 }
             }
 
+            // Execute only after admission and bound returned text without splitting UTF-8 characters.
             var state = await script.RunAsync(globals, cancellationToken: deadline.Token);
             var output = state.ReturnValue?.ToString() ?? string.Empty;
             var outputBytes = Encoding.UTF8.GetBytes(output);
@@ -209,6 +222,7 @@ public static class Program
                 }
             }
 
+            // Capture successful output, elapsed execution time, and any truncation for the host.
             result = new ScriptWorkerResult(
                 true,
                 output,
@@ -242,6 +256,7 @@ public static class Program
                 false);
         }
 
+        // Close tool admission and enforce the serialized final-frame budget before writing it.
         var finalSequence = tools?.Close() ?? 1;
         var finalJson = JsonSerializer.Serialize(result);
         if (Encoding.UTF8.GetByteCount(finalJson) > maximumFinalBytes)
@@ -282,12 +297,15 @@ public static class Program
 
     private static ScriptOptions CreateOptions(IReadOnlyList<string> allowedAssemblies, int maximumAssemblyNameCharacters)
     {
+        // Index available platform assemblies and seed the minimal host-provided script references.
         var trustedPlatformAssemblies = (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string)
             ?.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) ?? [];
         var platformAssemblies = trustedPlatformAssemblies
             .GroupBy(path => Path.GetFileNameWithoutExtension(path), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var references = new List<Assembly> { typeof(object).Assembly, typeof(ScriptGlobals).Assembly, typeof(ScriptToolReply).Assembly };
+
+        // Validate each configured namespace reference before resolving it to a platform assembly.
         foreach (var assemblyName in allowedAssemblies.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(assemblyName)
@@ -303,6 +321,7 @@ public static class Program
                 continue;
             }
 
+            // Resolve namespace-qualified imports through their nearest available assembly name.
             var referenceName = assemblyName;
             string? assemblyPath;
             while (!platformAssemblies.TryGetValue(referenceName, out assemblyPath))
@@ -319,6 +338,7 @@ public static class Program
             references.Add(Assembly.LoadFrom(assemblyPath));
         }
 
+        // Bind only the resolved distinct references and the explicitly configured namespace imports.
         return ScriptOptions.Default.WithReferences(references.Distinct()).WithImports(allowedAssemblies.Prepend("System"));
     }
 

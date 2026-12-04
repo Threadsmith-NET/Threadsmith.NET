@@ -62,6 +62,7 @@ public sealed partial class SemanticEngine
             return null;
         }
 
+        // Publish verified membership and option changes together with existing-source text updates.
         var changedOptions = resolved.Solution.GetChanges(solution).GetProjectChanges()
             .Where(change => !Equals(change.OldProject.ParseOptions, change.NewProject.ParseOptions)
                 || !Equals(change.OldProject.CompilationOptions, change.NewProject.CompilationOptions))
@@ -134,6 +135,7 @@ public sealed partial class SemanticEngine
             }
         }
 
+        // Follow literal repository-local imports from the captured conventional and restore declarations.
         while (pending.TryPop(out var path))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -443,6 +445,7 @@ public sealed partial class SemanticEngine
             checks.Add(new(projectPath, directory, inputs, generated));
         }
 
+        // Load selected owners and reconcile their configuration into an unpublished replacement solution.
         var replacement = solution;
         var matched = new HashSet<string>(comparer);
         ProjectInfo?[]? ownerConfigurations = null;
@@ -478,6 +481,7 @@ public sealed partial class SemanticEngine
             replacement = updated;
         }
 
+        // Recheck input identities after design-time loads before admitting the replacement and updated baseline.
         identities.Clear();
         if (!RestoreInputsMatch(importBaseline, identities, request, cancellationToken))
         {

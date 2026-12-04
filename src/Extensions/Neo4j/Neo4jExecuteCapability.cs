@@ -33,6 +33,8 @@ internal sealed class Neo4jExecuteCapability : IToolCapability
         ArgumentNullException.ThrowIfNull(sessions);
         _settings = settings;
         _sessions = sessions;
+
+        // Register the capability's identity and required privileged access independently of tool policy.
         Descriptor = new CapabilityDescriptor
         {
             Id = "neo4j_execute",
@@ -40,6 +42,8 @@ internal sealed class Neo4jExecuteCapability : IToolCapability
             DisplayName = "Neo4j Execute",
             RequiredPermissions = ["network-access", "secret-access"],
         };
+
+        // Derive approval, side effects, and replay policy only from the captured deployment mode.
         Definition = new ExtensionToolDefinition
         {
             Id = "neo4j_execute",
@@ -91,6 +95,8 @@ internal sealed class Neo4jExecuteCapability : IToolCapability
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        // Reject invalid executable input before entering the shared credential/session lifecycle.
         GraphStatement statement;
         try
         {
@@ -102,6 +108,7 @@ internal sealed class Neo4jExecuteCapability : IToolCapability
                 Neo4jResults.NotStarted(_settings, GraphFailureKind.InvalidArguments, exception.Message));
         }
 
+        // Execute the validated statement through the ordinary invocation-scoped transaction path.
         return Neo4jExecution.RunAsync(
             _settings,
             _sessions,

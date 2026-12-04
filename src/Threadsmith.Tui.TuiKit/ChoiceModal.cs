@@ -303,6 +303,7 @@ internal sealed class ChoiceModal : Modal
             return;
         }
 
+        // Reserve prompt and navigation rows before choosing the list or review viewport.
         var area = new Rect(0, 0, frame.Size.Width, frame.Size.Height);
         var view = frame.CreateView(area);
         var hint = _details ? "PgUp/PgDn scroll; F2 back; Esc cancels" : _filterHint;

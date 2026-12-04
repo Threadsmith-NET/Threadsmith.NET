@@ -66,6 +66,8 @@ public sealed partial class SourceEditApplicationTests
         var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new UnexpectedApproval(), fixture.Events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var evidence = new EvidenceStore(fixture.Events, sanitizer);
         var assembler = new ContextAssembler(evidence, new TokenEstimator(), new ContextPolicy(), new PromptAppendLoader(sanitizer), sanitizer, fixture.Events, TestPromptLoader.Instance);
+
+        // Complete pending analysis at the feedback wait while asserting validation has not started.
         var waits = 0;
         var validationStarted = false;
         await using var subscription = fixture.Events.Subscribe((item, _) =>
@@ -196,6 +198,7 @@ public sealed partial class SourceEditApplicationTests
                 }
             }
 
+            // Request validation alongside the initial mixed batch or after both edit-feedback rounds.
             if (round is 0 or 3)
             {
                 var arguments = ValidationTool == "run_process" ? JsonSerializer.Serialize(new { command = _validation })

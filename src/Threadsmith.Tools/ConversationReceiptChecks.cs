@@ -33,6 +33,7 @@ internal sealed class ConversationReceiptChecks
                 return;
             }
 
+            // Reclaim bounded evidence capacity without displacing a higher-priority retained check.
             var incomingPriority = GetEvidencePriority(id);
             while (_evidence.Count >= 8 || _evidenceBytes + bytes > 4 * 1024 * 1024)
             {
@@ -101,6 +102,7 @@ internal sealed class ConversationReceiptChecks
             throw;
         }
 
+        // Record typed completion facts separately from cancellation and infrastructure failures.
         switch (result)
         {
             case ValidationToolResult validation:
@@ -140,6 +142,7 @@ internal sealed class ConversationReceiptChecks
                     return;
                 }
 
+                // Count every distinct attempt, evicting only successful observations when retention is full.
                 owner._total++;
                 if (owner._checks.Count == 8)
                 {

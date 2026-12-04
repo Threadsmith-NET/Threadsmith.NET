@@ -35,6 +35,7 @@ public static class TransientModelResponseTests
             Assert.DoesNotContain("CREDENTIAL_CANARY", projection, StringComparison.Ordinal);
         }
 
+        // End replay ownership explicitly before inspecting payload cleanup.
         state.Dispose();
         Assert.Equal(0, envelope.ByteCount);
         Assert.False(state.HasResponses);
@@ -103,6 +104,8 @@ public static class TransientModelResponseTests
         Assert.Equal(cost.CalculateAdmission(600, 25), cost.CalculateUsage(usage with { Cache = null }));
         Assert.Throws<ModelProviderException>(() => (cost with { PricesAvailable = false }).CalculateAdmission(600, 25));
         Assert.Throws<ModelProviderException>(() => (cost with { PricesAvailable = false }).CalculateUsage(usage with { Cache = null }));
+
+        // Apply cold-admission pricing to capability selection independently of actual usage.
         var profile = new ModelProfile
         {
             Id = ModelProfileId.New(),

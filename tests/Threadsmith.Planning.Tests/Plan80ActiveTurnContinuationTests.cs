@@ -334,6 +334,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 NullLogger<ToolInvocationPipeline>.Instance,
                 budget,
                 timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+            // Size continuation capacity from the assembled envelope before adding result payloads.
             var measurementProfile = CreateProfile() with { ContextWindow = 65_536 };
             var envelopeTokens = await CompactionFixtureSizing.MeasureEnvelopeAsync(
                 CreateAssembler(
@@ -834,6 +836,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 _preparedRequest.SubmissionObserver?.Invoke();
                 _owner._timeProvider?.Advance(_owner._elapsed);
 
+                // Extend prior coverage and file tracking with the newly eligible prefix.
                 _owner.Requests.Add(_request);
                 var covered = (_request.PriorSummary?.CoveredGroupSequences ?? [])
                     .Concat(_request.EligiblePrefix.Select(group => group.Sequence))

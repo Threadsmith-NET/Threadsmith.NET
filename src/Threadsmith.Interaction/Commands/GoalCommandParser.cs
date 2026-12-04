@@ -33,6 +33,7 @@ internal static class GoalCommandParser
             return null;
         }
 
+        // Decode supported escapes while requiring the closing quote to end the entire argument.
         var text = new StringBuilder();
         for (var i = 1; i < quoted.Length; i++)
         {

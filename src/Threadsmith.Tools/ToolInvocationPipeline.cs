@@ -244,6 +244,7 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
             };
         }
 
+        // Prepare every sibling before admitting the batch, reporting failures in original model order.
         var planner = new ToolConflictPlanner(_registry, CaptureParallelOptions(requests));
         var waves = planner.Plan(requests);
         foreach (var planned in waves.SelectMany(static wave => wave).OrderBy(item => item.Request.Ordinal))
@@ -388,6 +389,7 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
             previousWave = Task.WhenAll(prerequisite, Task.WhenAll(waveTasks));
         }
 
+        // Join all admitted work before returning ordered results or transferring them through cancellation.
         var results = await Task.WhenAll(tasks);
         var ordered = results.OrderBy(result => result.Ordinal).ToArray();
         if (cancellationToken.IsCancellationRequested)
@@ -637,6 +639,7 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
                 startedAt);
         }
 
+        // Capture invocation bounds and publish start before evaluating policy or requesting consent.
         var executionContext = new ToolExecutionContext(invocationId, request.SessionId, request.RunId, request.Context)
         {
             Phase = request.Phase,
@@ -684,6 +687,8 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
         }
 
         activity?.SetTag("threadsmith.tool.policy_allowed", true);
+
+        // Bind command consent to the prepared action identity and current grant epoch.
         Threadsmith.Policies.Contracts.PolicyApprovalRequest? commandApproval = null;
         long? rememberedCommandEpoch = null;
         if (policyDecision.PreparedRun is { } preparedRun && policyDecision.CommandDecision is { } commandDecision
@@ -976,6 +981,7 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
                 CancellationToken.None);
         }
 
+        // Charge the admitted call after approval, then start its active execution budget.
         var budgetStatus = _budget?.Accrue(budgetDelta);
         if (budgetStatus?.IsExhausted == true)
         {
@@ -1024,6 +1030,7 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
                 }
             }
 
+            // Acquire source capacity within the remaining admission window, then recheck authority before dispatch.
             using var admission = new ToolExecutionAdmission(
                 _sourceConcurrencyLimiter,
                 ToolConcurrencyScope.Create(source, tool.Definition.Id),
@@ -1135,6 +1142,7 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
                 };
             }
 
+            // Bound and sanitize completed output without discarding an external write's terminal evidence on cancellation.
             var serializationCancellationToken = externalWrite || execution.Failure?.Classification == ToolErrorClassification.Cancelled
                 ? CancellationToken.None
                 : timeoutCancellation.Token;
@@ -1228,6 +1236,7 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
                 }
             }
 
+            // Publish the admitted terminal output and hooks before returning its attributable result.
             var duration = authoritativeElapsedMilliseconds is { } measured
                 ? TimeSpan.FromMilliseconds(measured)
                 : TimeSpan.Zero;

@@ -61,6 +61,7 @@ internal static class AnthropicStrictSchema
             return true;
         }
 
+        // Normalize nested schema positions before considering this node's nullable enum.
         foreach (var property in schema)
         {
             var normalized = property.Key switch
@@ -80,6 +81,7 @@ internal static class AnthropicStrictSchema
             return true;
         }
 
+        // Accept only a scalar/null union whose choices match the scalar alternative.
         var names = types.Select(type => type is JsonValue value && value.TryGetValue<string>(out var name) ? name : null).ToArray();
         var scalarType = names.FirstOrDefault(name => name != "null");
         if (names.Length != 2 || !names.Contains("null", StringComparer.Ordinal) || scalarType is null
@@ -128,6 +130,7 @@ internal static class AnthropicStrictSchema
             return false;
         }
 
+        // Validate nested grammar positions and resolve only bounded local definition references.
         foreach (var property in schema)
         {
             switch (property.Key)

@@ -250,6 +250,7 @@ public static partial class AgentWorkspaceTests
                 output += await backend.ReadOutputAsync(token);
             }
 
+            // Cancel the running leaf action without dismissing its parent list.
             backend.FeedInput("\r");
             await started.Task.WaitAsync(token);
             backend.FeedInput("\u001b[27u");
@@ -431,6 +432,8 @@ public static partial class AgentWorkspaceTests
         await projection.ObserveAsync(lifecycle with { Status = AgentRunStatus.Failed, Reason = "bounded failure", Revision = 2 }, timeout.Token);
         var retired = sink.Order.LastIndexOf("retire");
         Assert.Equal("main", sink.Order[retired - 1]);
+
+        // Replay late output and stale lifecycle metadata after the child has retired.
         var count = sink.Output.Count;
         var snapshots = sink.Agents.Count;
         stream.Publish(new AgentDisplayText(session, target.RunId, "late", false));
@@ -491,6 +494,7 @@ public static partial class AgentWorkspaceTests
             Assert.True(await projection.ObserveAsync(new ToolInvocationStarted(session, DateTimeOffset.UtcNow, invocations[index], "tool-" + index, target.RunId), timeout.Token));
         }
 
+        // Complete in reverse order to distinguish invocation ownership from arrival order.
         sink.Output.Clear();
         for (var index = 1; index >= 0; index--)
         {
@@ -625,6 +629,8 @@ public static partial class AgentWorkspaceTests
                 await surface.PresentAsync(Text(string.Empty), token);
                 backend.FeedInput("draft\u0016");
                 await requested.Task.WaitAsync(token);
+
+                // Change selection while the clipboard request is still pending.
                 backend.FeedInput("\u001b[18~\u001b[1;5C");
                 await surface.PresentAsync(Text(string.Empty), token);
                 clipboard.SetResult("stale paste");
@@ -684,6 +690,7 @@ public static partial class AgentWorkspaceTests
             await projection.ObserveAsync(new DelegationCheckpointWritten(session, DateTimeOffset.UtcNow, target.DelegationId, RunId.New(), phase, 1, "joined"), timeout.Token);
         }
 
+        // Retry a retained delegation and verify its corrected outcome still reaches MAIN.
         var retry = targets[0] with { RunId = RunId.New(), Generation = 2 };
         await projection.ObserveAsync(new DelegationCheckpointWritten(session, DateTimeOffset.UtcNow, retry.DelegationId, RunId.New(), DelegationCheckpointPhase.Accepted, 2, "retry"), timeout.Token);
         var completed = new AgentRunLifecycleObserved(session, DateTimeOffset.UtcNow, retry.DelegationId, retry.AssignmentId, retry.RunId, AgentRole.Explorer, AgentRunStatus.Completed, 2, string.Empty);
@@ -730,6 +737,7 @@ public static partial class AgentWorkspaceTests
             Assert.True(await projection.ObserveAsync(new ToolInvocationStarted(session, now, sources[index].ToolInvocationId, "csharp_script", target.RunId), token));
         }
 
+        // Complete in reverse order and follow each rendered link back to its exact source.
         for (var index = targets.Length - 1; index >= 0; index--)
         {
             var target = targets[index];

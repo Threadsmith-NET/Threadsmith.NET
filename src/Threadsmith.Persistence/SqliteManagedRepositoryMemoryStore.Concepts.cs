@@ -39,6 +39,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IRepositoryMemo
                 throw new ArgumentOutOfRangeException(nameof(snapshot));
             }
 
+            // Retire all derived vocabularies when repository or revision identity changes.
             if (_vocabularies.Values.Any(current => current.RepositoryIdentity != snapshot.RepositoryIdentity || current.Revision != snapshot.Revision))
             {
                 DiscardConceptVocabulary();
@@ -53,6 +54,8 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IRepositoryMemo
             }
 
             var table = $"vocabulary_{(int)snapshot.Kind}_{(snapshot.Ownership is { } partition ? (int)partition + 1 : 0)}_{(snapshot.IncludeStandingPreferences ? 1 : 0)}";
+
+            // Verify the shipped native asset before loading it into a private in-memory connection.
             if (_conceptConnection is null)
             {
                 var suffix = OperatingSystem.IsWindows() ? ".dll" : OperatingSystem.IsMacOS() ? ".dylib" : ".so";
@@ -71,6 +74,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IRepositoryMemo
                 _conceptConnection.EnableExtensions(false);
             }
 
+            // Rebuild only the requested vocabulary scope, then retain its immutable cache identity.
             if (!cacheHit)
             {
                 await using var populate = _conceptConnection.CreateCommand();

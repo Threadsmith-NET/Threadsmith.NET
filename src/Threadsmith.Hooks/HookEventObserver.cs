@@ -40,11 +40,14 @@ public sealed class HookEventObserver : IAsyncDisposable
     public async Task ObserveAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(domainEvent);
+
+        // Track repository identity before projecting later events from the same session.
         if (domainEvent is RepositoryOpened repositoryOpened)
         {
             _repositories[domainEvent.SessionId] = repositoryOpened.Path;
         }
 
+        // Prefer a completed mutation transaction; otherwise map supported durable lifecycle events.
         var mutationTransaction =
             ObserveMutationTransaction(domainEvent);
         var mapped = mutationTransaction
@@ -68,6 +71,7 @@ public sealed class HookEventObserver : IAsyncDisposable
             return;
         }
 
+        // Capture repository storage binding at enqueue time for the serialized invocation worker.
         _repositories.TryGetValue(domainEvent.SessionId, out var repositoryIdentity);
         await _invocations.Writer.WriteAsync(
             new PendingHookInvocation(
@@ -104,26 +108,33 @@ public sealed class HookEventObserver : IAsyncDisposable
         switch (domainEvent)
         {
             case MutationSetProposed proposed when proposed.MutationSetId != default && proposed.ApprovalId != default:
+                // Correlate approval identity before collecting this mutation set's applied paths.
                 _mutationApprovals[proposed.ApprovalId] = proposed.MutationSetId;
                 _mutationTransactions.GetOrAdd(
                     proposed.MutationSetId,
                     _ => new PendingMutationTransaction(proposed.ApprovalId));
                 break;
+
             case MutationApplied applied when applied.MutationSetId != default:
+                // Record applied paths only for a pending mutation transaction.
                 if (_mutationTransactions.TryGetValue(applied.MutationSetId, out var transaction))
                 {
                     transaction.AppliedMutations[applied.MutationId] = applied.RelativePath ?? string.Empty;
                 }
 
                 break;
+
             case MutationSetRolledBack rolledBack when rolledBack.MutationSetId != default:
+                // Retire rolled-back transactions and their approval correlation together.
                 if (_mutationTransactions.TryRemove(rolledBack.MutationSetId, out var rolledBackTransaction))
                 {
                     _mutationApprovals.TryRemove(rolledBackTransaction.ApprovalId, out _);
                 }
 
                 break;
+
             case ApprovalGranted granted when _mutationApprovals.TryRemove(granted.ApprovalId, out var mutationSetId):
+                // Retire approval correlation and project the completed mutation set's aggregate metadata.
                 if (_mutationTransactions.TryRemove(mutationSetId, out var completed))
                 {
                     return (

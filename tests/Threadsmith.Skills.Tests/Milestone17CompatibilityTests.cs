@@ -184,6 +184,8 @@ public sealed class Milestone17CompatibilityTests
             "claude:Repository:portable-review");
         var initiallyVerified = await verifier.VerifyAsync(selected);
         await policy.SetEnabledAsync(initiallyVerified, enabled: true);
+
+        // Compose the ordinary workflow only after granting exact external-package enablement.
         var runner = new CapturingProcedureRunner();
         var state = new TestSkillStateStore();
         await using var events = new DomainEventStream();

@@ -49,6 +49,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(hostContext);
         ArgumentNullException.ThrowIfNull(events);
+
+        // Bind shared workflow boundaries and validate effective runtime/disposal limits.
         _catalog = catalog;
         _verifier = verifier;
         _compatibility = compatibility;
@@ -71,18 +73,22 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         CancellationToken cancellationToken = default)
     {
         ValidateRequest(request);
+
+        // Resolve current host identity before accepting workspace or borrowed caller authority.
         var host = await _hostContext(request.SessionId, cancellationToken);
         if (request.WorkspaceId is { } requestedWorkspace && requestedWorkspace != host.WorkspaceId)
         {
             throw new InvalidOperationException("Skill invocation workspace does not match the current session.");
         }
 
+        // Borrow invoking-model authority only when it still belongs to the current workspace.
         var callerContext = ResolveCallerContext(request.CallerToolSnapshotId, request.SessionId, request.RunId);
         if (callerContext is not null && callerContext.WorkspaceId != host.WorkspaceId)
         {
             throw new InvalidOperationException("The invoking tool workspace does not match the current session.");
         }
 
+        // Derive effective model, trust, sensitivity, phase, and budget from host/caller restrictions.
         host = host with
         {
             ModelProfileId = callerContext?.ModelProfileId ?? host.ModelProfileId,
@@ -98,6 +104,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             Phase = host.Phase,
             HostBudget = request.UseDefaultBudget ? host.DefaultBudget : request.HostBudget,
         };
+
+        // Resolve pinned/exact identity and require current compatibility plus selected-model eligibility.
         var candidate = await ResolveInvocationCandidateAsync(
             request.Selector,
             request.SessionId,
@@ -115,6 +123,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             throw new InvalidOperationException("The selected session model is incompatible with this skill.");
         }
 
+        // Validate canonical input under capped budgets before freezing the invocation plan.
         var budget = SkillCompatibilityEvaluator.CapBudget(
             candidate.Metadata.Budget,
             request.HostBudget);
@@ -135,6 +144,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             AvailableToolIds = ResolveAvailableTools(candidate, compatibility, request),
             EffectiveBudget = budget,
         };
+
+        // Persist exact package, authority, input, and resource envelope before executing any step.
         var checkpoint = new SkillWorkflowCheckpoint
         {
             WorkflowId = SkillWorkflowId.New(),
@@ -168,12 +179,14 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillInvocationId invocationId,
         CancellationToken cancellationToken = default)
     {
+        // Load authoritative state and reject completed or already-running resume attempts.
         var checkpoint = await GetRequiredCheckpointAsync(invocationId, cancellationToken);
         if (checkpoint.Status is SkillInvocationStatus.Completed or SkillInvocationStatus.Running)
         {
             throw new InvalidOperationException("Completed or already-running skill invocations cannot resume.");
         }
 
+        // Revalidate the exact package and current host policy before considering safe continuation.
         (var candidate, var plan) = await RestorePlanAsync(
             checkpoint,
             cancellationToken);
@@ -182,12 +195,14 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             throw new InvalidOperationException("A waiting invocation requires ContinueSkillCommand with host result JSON.");
         }
 
+        // Never repeat an incomplete step that already recorded side effects.
         if (checkpoint.Steps.Any(static item => !item.Succeeded && item.SideEffects.Count > 0))
         {
             throw new InvalidOperationException(
                 "Skill invocation cannot resume because an incomplete step already produced side effects. Inspect the recorded side effects before starting a replacement workflow.");
         }
 
+        // Retain the successful prefix and advance attempt/generation under checkpoint concurrency.
         var resumed = checkpoint with
         {
             Steps = checkpoint.Steps.TakeWhile(item => item.Succeeded).ToArray(),
@@ -211,6 +226,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostResultJson);
+
+        // Accept host-action JSON only for an authoritative waiting checkpoint.
         var checkpoint = await GetRequiredCheckpointAsync(invocationId, cancellationToken);
         if (checkpoint.Status != SkillInvocationStatus.AwaitingHost)
         {
@@ -220,6 +237,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         (var candidate, var plan) = await RestorePlanAsync(
             checkpoint,
             cancellationToken);
+
+        // Identify the pending proposal and validate supplied JSON against that step's output schema.
         var waiting = checkpoint.Steps.LastOrDefault(item => item.HostAction is not null)
             ?? throw new InvalidDataException("Waiting skill checkpoint has no pending host action.");
         var definition = candidate.Metadata.Workflow.Steps.Single(item =>
@@ -229,6 +248,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             definition.OutputSchemaAsset,
             hostResultJson,
             cancellationToken);
+
+        // Replace only the waiting result and publish accepted state before executing further steps.
         SkillWorkflowStepResult[] steps =
         [
             .. checkpoint.Steps.Select(item => item == waiting
@@ -253,11 +274,13 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        // Request cancellation of active workflows before entering the bounded drain wait.
         foreach (var source in _active.Values)
         {
             await source.CancelAsync();
         }
 
+        // Bound drain waiting; each running workflow still owns its cancellation-source lifetime.
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(_limits.WorkflowDisposeTimeoutSeconds);
         while (!_active.IsEmpty && DateTimeOffset.UtcNow < deadline)
         {
@@ -271,6 +294,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Cancel live execution cooperatively or transition only an eligible persisted checkpoint.
         if (!_active.TryGetValue(invocationId, out var source))
         {
             var checkpoint = await _state.GetCheckpointAsync(invocationId, cancellationToken);
@@ -282,6 +307,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 return false;
             }
 
+            // Persist cancellation against the existing version without inventing a running operation.
             var cancelled = checkpoint with
             {
                 Status = SkillInvocationStatus.Cancelled,
@@ -303,6 +329,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillWorkflowCheckpoint checkpoint,
         CancellationToken cancellationToken)
     {
+        // Own one bounded active execution and reject duplicate invocation IDs before checkpoint mutation.
         using var budget = new ActiveExecutionBudget(plan.EffectiveBudget.WallTime, cancellationToken, _timeProvider);
         using var source = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
         if (!_active.TryAdd(checkpoint.InvocationId, source))
@@ -310,12 +337,16 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             throw new InvalidOperationException("The skill invocation is already active.");
         }
 
+        // Track published state plus any in-flight result/effects needed for interruption recovery.
         var latest = checkpoint;
         SkillWorkflowStep? interruptedStep = null;
         var interruptedIteration = 0;
         SkillWorkflowStepResult? interruptedResult = null;
+
+        // Keep status publication and active-source cleanup inside one connected execution lifecycle.
         try
         {
+            // Publish running state with optimistic checkpoint ownership before admitting the first step.
             var running = checkpoint with
             {
                 Status = SkillInvocationStatus.Running,
@@ -325,6 +356,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             await SaveAsync(running, VersionOf(checkpoint), source.Token);
             latest = running;
             var current = running;
+
+            // Execute declared iterations within aggregate workflow and procedure resource ceilings.
             var totalDeclaredIterations = candidate.Metadata.Workflow.Steps.Sum(item => item.MaximumIterations);
             while (current.Steps.Count < totalDeclaredIterations)
             {
@@ -334,6 +367,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                     throw new InvalidOperationException("Skill workflow step budget is exhausted.");
                 }
 
+                // Select a dependency-ready iteration and compute remaining content/model/tool capacity.
                 var step = FindNextStep(candidate.Metadata.Workflow, current.Steps);
                 var iteration = current.Steps.Count(item => string.Equals(
                     item.StepId,
@@ -346,6 +380,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 var remainingToolCalls = plan.EffectiveBudget.ToolCalls
                     - current.Steps.Sum(item => item.ToolCalls);
                 var input = ResolveStepInput(step, current);
+
+                // Retain in-flight identity before dispatch so interruption can preserve produced effects.
                 interruptedStep = step;
                 interruptedIteration = iteration;
                 interruptedResult = null;
@@ -360,6 +396,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                     remainingToolCalls,
                     source.Token);
                 interruptedResult = result;
+
+                // Checkpoint the returned result before clearing its interruption-recovery state.
                 current = current with
                 {
                     Steps = [.. current.Steps, result],
@@ -381,6 +419,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 interruptedStep = null;
                 interruptedIteration = 0;
                 interruptedResult = null;
+
+                // Pause only after a host proposal is durable; failed procedures stop further steps.
                 if (result.HostAction is not null)
                 {
                     return CreateResult(current, "workflow is waiting for a governed host action");
@@ -392,6 +432,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 }
             }
 
+            // Persist authoritative terminal status independently of caller cancellation, then notify observers.
             var succeeded = current.Steps.All(item => item.Succeeded);
             var reason = succeeded ? "workflow completed" : "procedure reported failure";
             var completed = current with
@@ -406,6 +447,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         }
         catch (OperationCanceledException exception) when (source.IsCancellationRequested)
         {
+            // Preserve interrupted effects before recording cancellation with non-cancellable cleanup.
             var interruptedSideEffects = SkillProcedureInterruption.GetSideEffects(exception);
             var cancelledSteps = AppendInterruptedStepState(
                 latest.Steps,
@@ -429,10 +471,12 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         }
         catch (SkillCheckpointConflictException)
         {
+            // Never overwrite another checkpoint owner after an optimistic-concurrency conflict.
             throw;
         }
         catch (Exception exception)
         {
+            // Persist failure with partial effects, then rethrow the original workflow exception.
             var failedSideEffects = SkillProcedureInterruption.GetSideEffects(exception);
             var failed = latest with
             {
@@ -466,6 +510,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillWorkflowStepResult? interruptedResult,
         IReadOnlyList<SkillSideEffectRecord> sideEffects)
     {
+        // Avoid duplicating a step already present in durable checkpoint state.
         if (interruptedStep is null
             || steps.Any(item => string.Equals(item.StepId, interruptedStep.StepId, StringComparison.Ordinal)
                 && item.Iteration == interruptedIteration))
@@ -473,11 +518,13 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             return steps;
         }
 
+        // Prefer the full returned result when interruption occurred during checkpoint publication.
         if (interruptedResult is not null)
         {
             return [.. steps, interruptedResult];
         }
 
+        // Synthesize an incomplete step only when observed effects make replay unsafe.
         if (sideEffects.Count == 0)
         {
             return steps;
@@ -521,6 +568,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         int remainingToolCalls,
         CancellationToken cancellationToken)
     {
+        // Model procedures consume remaining budgets; other kinds only propose governed host work.
         if (step.Kind is SkillWorkflowStepKind.InvokeProcedure
             or SkillWorkflowStepKind.CollectEvidence
             or SkillWorkflowStepKind.Summarize)
@@ -531,6 +579,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 throw new InvalidOperationException("Skill model/content/tool aggregate budget is exhausted.");
             }
 
+            // Load verified content under remaining capacity and bind declared script source metadata.
             var content = await _content.LoadAsync(
                 candidate,
                 step,
@@ -549,6 +598,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                     ToolCalls = remainingToolCalls,
                 },
             };
+
+            // Use the existing procedure runner and retain observed effects before validating its report.
             var procedure = await _runner.RunAsync(
                 boundedPlan,
                 step,
@@ -557,6 +608,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 input,
                 cancellationToken);
             var sideEffects = procedure.SideEffects ?? [];
+
+            // Preserve effects if usage, schema, or artifact-claim validation fails after execution.
             try
             {
                 if (procedure.ModelTurns is < 1
@@ -567,6 +620,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                     throw new InvalidDataException("Skill procedure reported invalid or excessive resource usage.");
                 }
 
+                // Admit declared-schema output and match artifact claims to observed write receipts.
                 var validatedOutput = await ValidateAgainstAssetAsync(
                     candidate,
                     step.OutputSchemaAsset,
@@ -596,6 +650,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             }
         }
 
+        // Propose host work without executing delegation, validation, or clarification inline.
         var actionKind = step.HostAction ?? MapAction(step.Kind);
         if (actionKind is null)
         {
@@ -609,6 +664,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             };
         }
 
+        // Leave fulfillment to the caller's governed host-action boundary.
         return new SkillWorkflowStepResult
         {
             StepId = step.StepId,
@@ -640,6 +696,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillWorkflowCheckpoint checkpoint,
         CancellationToken cancellationToken)
     {
+        // Rebind resume to the current host workspace before trusting persisted package/authority state.
         var current = await _hostContext(
             checkpoint.SessionId,
             cancellationToken);
@@ -648,6 +705,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             throw new InvalidOperationException("Skill resume workspace no longer matches the checkpoint.");
         }
 
+        // Reverify the exact checkpoint package and reconstruct request authority from current host state.
         var selector = FormatSelector(checkpoint.Scope, checkpoint.Package);
         var candidate = await ResolveVerifiedAsync(
             selector,
@@ -667,6 +725,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             ModelUsesTrustedCatalog = checkpoint.ModelUsesTrustedCatalog,
             HostBudget = checkpoint.EffectiveBudget,
         };
+
+        // Recheck compatibility while retaining the checkpoint's chosen model and effective budget.
         var compatibility = _compatibility.Evaluate(candidate, request);
         if (!compatibility.IsCompatible
             || (SkillCompatibilityEvaluator.RequiresModel(candidate)
@@ -676,6 +736,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             throw new InvalidOperationException("Skill resume requirements no longer resolve.");
         }
 
+        // Rebuild tool exposure for current policy rather than replaying its persisted projection.
         return (candidate, new SkillInvocationPlan
         {
             Request = request,
@@ -706,6 +767,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SessionId sessionId,
         CancellationToken cancellationToken)
     {
+        // Persist exact verification evidence before notifying observers or rejecting disabled content.
         await _state.SaveVerificationAsync(
             new SkillVerificationRecord
             {
@@ -718,6 +780,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 VerifiedAt = DateTimeOffset.UtcNow,
             },
             cancellationToken);
+
+        // Publish the decision even when eligibility will reject subsequent execution.
         await _events.PublishAsync(
             new SkillVerificationDecided(
                 sessionId,
@@ -729,6 +793,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 verified.Verification,
                 verified.VerificationReason),
             cancellationToken);
+
+        // Verification evidence is not an execution grant for a disabled package.
         if (!verified.Enabled)
         {
             throw new UnauthorizedAccessException(
@@ -750,12 +816,14 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SessionId sessionId,
         CancellationToken cancellationToken)
     {
+        // Reverify bytes and refresh the shared catalog's current availability projection.
         var verified = await _verifier.VerifyAsync(candidate, cancellationToken);
         if (_catalog is IUpdatableSkillCatalog updatable)
         {
             updatable.UpdateCandidate(verified);
         }
 
+        // Persist/publish the decision before exposing the candidate to invocation planning.
         await RecordVerificationAsync(verified, sessionId, cancellationToken);
         return verified;
     }
@@ -774,12 +842,15 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         string inputJson,
         CancellationToken cancellationToken)
     {
+        // Resolve the single entry step and apply its declared input schema.
         var entry = candidate.Metadata.Workflow.Steps.Single(item => item.DependsOn.Count == 0);
         var input = await ValidateAgainstAssetAsync(
             candidate,
             entry.InputSchemaAsset,
             inputJson,
             cancellationToken);
+
+        // Apply maintained authoring invariants only after schema/canonical JSON admission.
         if (CommandPolicyAuthoringPolicy.Applies(candidate.Provenance.Scope, candidate.Metadata.SkillId.Value))
         {
             CommandPolicyAuthoringPolicy.ValidateInput(input);
@@ -799,6 +870,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             return SkillCanonicalJson.CanonicalizeValue(valueJson);
         }
 
+        // Compile integrity-verified schema bytes before applying root-value compatibility handling.
         var schemaJson = await SkillSchemaAssets.ReadAsync(candidate, schemaAssetPath, cancellationToken);
         var schema = _schemas.Compile(schemaJson);
         return ValidateSchemaInput(schema, valueJson);
@@ -806,6 +878,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
 
     private string ValidateSchemaInput(SkillCompiledSchema schema, string valueJson)
     {
+        // Retry stringified JSON only for root-type mismatch, never to bypass other schema failures.
         try
         {
             return _schemas.Validate(schema, valueJson);
@@ -823,6 +896,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         IReadOnlyList<SkillSideEffectRecord> sideEffects,
         string? repositoryPath)
     {
+        // Artifact-delivery declarations require stronger evidence than ordinary JSON responses.
         if (output.ValueKind != JsonValueKind.Object
             || !output.TryGetProperty("delivery", out var delivery)
             || delivery.ValueKind != JsonValueKind.String
@@ -831,6 +905,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             return;
         }
 
+        // Require complete typed path/byte metadata before comparing the claim with observed writes.
         if (!output.TryGetProperty("artifact", out var artifact)
             || artifact.ValueKind != JsonValueKind.Object
             || !artifact.TryGetProperty("path", out var pathElement)
@@ -845,6 +920,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 "Skill value declares artifact delivery but has incomplete artifact metadata.");
         }
 
+        // Match an observed receipt by byte count and repository-normalized path identity.
         var path = pathElement.GetString()!;
         if (!sideEffects.Any(item => IsMatchingArtifactSideEffect(item, path, bytesWritten, repositoryPath)))
         {
@@ -867,6 +943,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
 
     private static bool ArtifactPathsMatch(string declaredPath, string observedPath, string? repositoryPath)
     {
+        // Anchor relative paths to a known repository and treat invalid shapes as nonmatches.
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!string.IsNullOrWhiteSpace(repositoryPath))
         {
@@ -884,6 +961,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             }
         }
 
+        // Without a repository anchor, compare separator-normalized text using platform casing.
         return string.Equals(
             declaredPath.Replace('\\', '/'),
             observedPath.Replace('\\', '/'),
@@ -898,6 +976,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
     private static bool TryGetStringifiedJsonValue(string valueJson, out string embeddedJson)
     {
         embeddedJson = string.Empty;
+
+        // Admit only a nonblank JSON string whose contents independently parse as strict JSON.
         try
         {
             using var valueDocument = JsonDocument.Parse(valueJson, new JsonDocumentOptions
@@ -916,6 +996,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 return false;
             }
 
+            // Return embedded JSON text unchanged only after its own strict parse succeeds.
             using var embeddedDocument = JsonDocument.Parse(text, new JsonDocumentOptions
             {
                 AllowTrailingCommas = false,
@@ -943,7 +1024,10 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillCheckpointVersion? expectedVersion,
         CancellationToken cancellationToken)
     {
+        // Commit the checkpoint version before publishing its write event.
         await _state.SaveCheckpointAsync(checkpoint, expectedVersion, cancellationToken);
+
+        // Project committed checkpoint identity and caller provenance into the host event stream.
         await _events.PublishAsync(
             new SkillWorkflowCheckpointWritten(
                 checkpoint.SessionId,
@@ -988,12 +1072,14 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
 
     private static string CreateInterruptedReason(SkillWorkflowCheckpoint checkpoint)
     {
+        // Distinguish absent evidence from observed effects when explaining interruption.
         var sideEffects = checkpoint.Steps.SelectMany(item => item.SideEffects).ToArray();
         if (sideEffects.Length == 0)
         {
             return "workflow timed out or was cancelled before completion; operation state is unknown";
         }
 
+        // Surface distinct observed paths without claiming unrecorded operations were rolled back.
         var artifacts = sideEffects
             .Where(item => item.Kind.Equals("artifact", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(item.Path))
@@ -1009,6 +1095,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillWorkflowDefinition workflow,
         IReadOnlyList<SkillWorkflowStepResult> completed)
     {
+        // Dependencies need all declared iterations without any pending host-action result.
         IReadOnlySet<string> completedIds = workflow.Steps
             .Where(step => completed.Count(result =>
                     result.HostAction is null
@@ -1016,6 +1103,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 >= step.MaximumIterations)
             .Select(item => item.StepId)
             .ToHashSet(StringComparer.Ordinal);
+
+        // Choose the first ordinal eligible step with remaining iterations and satisfied dependencies.
         return workflow.Steps
             .Where(step => completed.Count(result => string.Equals(
                     result.StepId,
@@ -1037,6 +1126,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             return checkpoint.InputJson;
         }
 
+        // Read each dependency's latest output in deterministic dependency-name order.
         SkillWorkflowStepResult[] dependencies =
         [
             .. step.DependsOn
@@ -1052,6 +1142,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 ?? throw new InvalidDataException("Skill dependency has no validated output.");
         }
 
+        // Keep multiple dependency outputs as separate values in one canonical ordered array.
         var json = "[" + string.Join(
             ',',
             dependencies.Select(item => item.OutputJson
@@ -1098,11 +1189,14 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillCompatibilityResult compatibility,
         SkillInvocationRequest request)
     {
+        // Resolve caller-advertised exposure separately from compatibility-derived inheritance.
         var callerTools = request.CallerToolSnapshotId is { } snapshotId
             ? (_snapshots ?? throw new InvalidOperationException("The caller snapshot store is unavailable."))
                 .Resolve(snapshotId, request.SessionId, request.RunId)
                 .Select(registration => registration.Tool.Definition.Id).ToArray()
             : null;
+
+        // Combine inherited/declared tools, retaining the caller ceiling for nonrequired registrations.
         var inheritedTools = candidate.Metadata.Requirements.InheritAvailableTools && callerTools is not null
             ? callerTools : compatibility.InheritedTools;
         return inheritedTools.Concat(candidate.Metadata.Requirements.RequiredTools)
@@ -1133,6 +1227,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             throw new InvalidDataException("Skill invocation identities are invalid.");
         }
 
+        // Validate requested host ceilings independently of identity and payload presence.
         SkillManifestValidator.ValidateBudget(request.HostBudget);
     }
 }

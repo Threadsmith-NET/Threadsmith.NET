@@ -16,11 +16,13 @@ public sealed class SemanticFixtureSuppressor : DiagnosticSuppressor
     /// <inheritdoc />
     public override void ReportSuppressions(SuppressionAnalysisContext context)
     {
+        // Opt into suppression only through the fixture's additional-file protocol.
         if (!context.Options.AdditionalFiles.Any(file => file.GetText(context.CancellationToken)?.ToString() == "suppress-probe"))
         {
             return;
         }
 
+        // Suppress only the marker diagnostic, leaving other analyzer output untouched.
         foreach (var diagnostic in context.ReportedDiagnostics.Where(diagnostic => diagnostic.Id == "TS1170"))
         {
             context.ReportSuppression(Suppression.Create(ProbeSuppression, diagnostic));

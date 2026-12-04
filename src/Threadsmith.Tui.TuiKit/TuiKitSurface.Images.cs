@@ -52,6 +52,7 @@ internal sealed partial class TuiKitSurface
             return;
         }
 
+        // Store validated image content, then recheck the live destination before retaining draft ownership.
         await using var stream = new MemoryStream(bytes, writable: false);
         var artifact = await _imageArtifacts.StoreImageAsync(stream, session.Value, "clipboard", cancellationToken: cancellationToken);
         var retained = false;
@@ -137,6 +138,7 @@ internal sealed partial class TuiKitSurface
             }
         }
 
+        // Manage the current draft separately from any preserved failed submission.
         var images = _draftImages.ToArray();
         var session = _attachmentSession;
         if (session is null || _imageArtifacts is null)

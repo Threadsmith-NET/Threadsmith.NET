@@ -108,6 +108,8 @@ internal sealed class ChildAgentModelLoop
             snapshot => snapshot);
         var deliveredEvidenceIds = context.Evidence.Select(item => item.EvidenceId)
             .Concat(capturedById.Keys).ToHashSet();
+
+        // Derive the child tool surface from captured registrations and current feature availability.
         var registrations = ResolveRegistrations(assignment)
             .Where(registration => registration.Implementation is not IRepositoryFeatureTool feature
                 || feature.CaptureAvailability(childToolContext.RepositoryPath).Ready).ToList();
@@ -216,6 +218,7 @@ internal sealed class ChildAgentModelLoop
                     replayRequest,
                     cancellationToken);
 
+                // Fit the compacted history and rebind model-specific prompts before capturing tool visibility.
                 var fitted = FitRequest(plan.Provenance.SessionId.Value, assignment, model, messages, BindPrompts, round, history.RewriteGeneration, transientState);
                 model = fitted.Model;
                 previousRequest = fitted.Request;
@@ -380,79 +383,75 @@ internal sealed class ChildAgentModelLoop
         long historyRewriteGeneration,
         ModelRequestTransientState transientState)
     {
-        var attempted = new HashSet<ModelProfileId>();
-        while (attempted.Add(model.ProfileId))
+        using var promptScope = _prompts.BeginModelScope(model.ProfileId);
+        model = model with { ProviderInstructions = model.ProviderInstructions?.Resolve(_prompts) };
+        var tools = bindPrompts(model.ProfileId);
+        var toolEstimate = ModelWireEstimator.EstimateTools(tools, ToolTransportMode.Native);
+        var provider = model.UsesTrustedCatalog ? _trustedModels ?? _models : _models;
+        var outputTokens = ResolveDesiredOutputTokens(model);
+        var estimate = ModelWireEstimator.Estimate(
+            messages,
+            toolEstimate,
+            stablePrefixMessageCount: 0,
+            outputReserveTokens: outputTokens,
+            model.ProviderInstructions);
+        var request = ModelRequestPreparation.Prepare(provider, new ModelStreamRequest
         {
-            using var promptScope = _prompts.BeginModelScope(model.ProfileId);
-            model = model with { ProviderInstructions = model.ProviderInstructions?.Resolve(_prompts) };
-            var tools = bindPrompts(model.ProfileId);
-            var toolEstimate = ModelWireEstimator.EstimateTools(tools, ToolTransportMode.Native);
-            var provider = model.UsesTrustedCatalog ? _trustedModels ?? _models : _models;
-            var outputTokens = ResolveDesiredOutputTokens(model);
-            var estimate = ModelWireEstimator.Estimate(
-                messages,
-                toolEstimate,
-                stablePrefixMessageCount: 0,
-                outputReserveTokens: outputTokens,
-                model.ProviderInstructions);
-            var request = ModelRequestPreparation.Prepare(provider, new ModelStreamRequest
+            RunId = assignment.ChildRunId,
+            CacheAffinityId = cacheAffinityId,
+            ImageSessionId = new SessionId(cacheAffinityId),
+            Input = assignment.Objective,
+            Seed = HashCode.Combine(assignment.AssignmentId.Value, round),
+            ToolContinuationRound = round,
+            HistoryRewriteGeneration = historyRewriteGeneration,
+            WorkloadClass = assignment.Role switch
             {
-                RunId = assignment.ChildRunId,
-                CacheAffinityId = cacheAffinityId,
-                ImageSessionId = new SessionId(cacheAffinityId),
-                Input = assignment.Objective,
-                Seed = HashCode.Combine(assignment.AssignmentId.Value, round),
-                ToolContinuationRound = round,
-                HistoryRewriteGeneration = historyRewriteGeneration,
-                WorkloadClass = assignment.Role switch
-                {
-                    AgentRole.Explorer => WorkloadClass.General,
-                    AgentRole.Implementer => WorkloadClass.CodeEdit,
-                    _ => WorkloadClass.Review,
-                },
+                AgentRole.Explorer => WorkloadClass.General,
+                AgentRole.Implementer => WorkloadClass.CodeEdit,
+                _ => WorkloadClass.Review,
+            },
+            ContainsSensitiveData = assignment.Policy.Sensitivity == ConversationSensitivity.Sensitive,
+            RequiredCapabilities = new ModelCapabilitySet
+            {
+                Streaming = true,
+                ToolCalls = tools.Count > 0,
+                StructuredOutput = false,
+            },
+            SelectionConstraints = new ModelSelectionConstraints
+            {
                 ContainsSensitiveData = assignment.Policy.Sensitivity == ConversationSensitivity.Sensitive,
-                RequiredCapabilities = new ModelCapabilitySet
-                {
-                    Streaming = true,
-                    ToolCalls = tools.Count > 0,
-                    StructuredOutput = false,
-                },
-                SelectionConstraints = new ModelSelectionConstraints
-                {
-                    ContainsSensitiveData = assignment.Policy.Sensitivity == ConversationSensitivity.Sensitive,
-                },
-                ResolvedProfileId = model.ProfileId,
-                MaximumOutputTokens = outputTokens,
-                ReasoningLevel = model.ReasoningLevel,
-                Tools = tools,
-                AllowMultipleToolCalls = true,
-                Messages = messages.ToArray(),
-                WireEstimate = estimate,
-                ProviderInstructions = model.ProviderInstructions,
-                IncludeReasoningText = true,
-                TransientState = transientState,
-            });
-            var effectiveAssignment = assignment with
-            {
-                Policy = assignment.Policy with { ModelSelection = model.Provenance },
-            };
-            var selected = _selection?.SelectForRequest(effectiveAssignment, request, useProfileOutputReserve: true) ?? model;
-            if (selected.ProfileId == model.ProfileId)
-            {
-                var preparedEstimate = request.WireEstimate
-                    ?? throw new InvalidOperationException("The prepared child request has no capacity estimate.");
-                if (preparedEstimate.TotalCapacityTokens > selected.ContextWindowTokens)
-                {
-                    throw new InvalidOperationException("The complete child context exceeds the selected model context window.");
-                }
+            },
+            ResolvedProfileId = model.ProfileId,
+            MaximumOutputTokens = outputTokens,
+            ReasoningLevel = model.ReasoningLevel,
+            Tools = tools,
+            AllowMultipleToolCalls = true,
+            Messages = messages.ToArray(),
+            WireEstimate = estimate,
+            ProviderInstructions = model.ProviderInstructions,
+            IncludeReasoningText = true,
+            TransientState = transientState,
+        });
 
-                return (selected, request);
-            }
-
-            model = selected;
+        // Validate the prepared request against the assigned model without changing its route.
+        var effectiveAssignment = assignment with
+        {
+            Policy = assignment.Policy with { ModelSelection = model.Provenance },
+        };
+        var selected = _selection?.SelectForRequest(effectiveAssignment, request, useProfileOutputReserve: true) ?? model;
+        if (selected.ProfileId != model.ProfileId)
+        {
+            throw new InvalidOperationException("Automatic child model failover is disabled.");
         }
 
-        throw new InvalidOperationException("The child model fallback repeated without finding a compatible request.");
+        var preparedEstimate = request.WireEstimate
+            ?? throw new InvalidOperationException("The prepared child request has no capacity estimate.");
+        if (preparedEstimate.TotalCapacityTokens > model.ContextWindowTokens)
+        {
+            throw new InvalidOperationException("The complete child context exceeds the assigned model context window after compaction.");
+        }
+
+        return (selected, request);
     }
 
     private async Task<ModelRoundResponse> StreamAsync(
@@ -598,6 +597,7 @@ internal sealed class ChildAgentModelLoop
             }
         }
 
+        // Reconcile host estimates with reported usage after streaming and display cleanup complete.
         var responseText = text.ToString();
         var hostOutputTokens = checked(
             TokenEstimator.Estimate(responseText)
@@ -711,6 +711,7 @@ internal sealed class ChildAgentModelLoop
                 requests.Count));
         }
 
+        // Validate semantic-search ordering and duplicate calls for the entire batch before execution.
         var pendingCalls = new ToolCallHistory(toolCalls);
         var semanticToolAttempted = toolDefinitions.Any(tool =>
             SemanticFirstSearchPolicy.IsSemanticInspectionTool(tool.Name) && toolCalls.ContainsTool(tool.Name));
@@ -763,6 +764,7 @@ internal sealed class ChildAgentModelLoop
             results.Add(new ToolBatchResult(read.Ordinal, read.CorrelationId, result));
         }
 
+        // Restore request order while admitting evidence and images into the continuation history.
         var coverageBefore = evidenceProgress.Capture();
         var messages = new List<ModelMessage>(results.Count * 2);
         var deliveredEvidenceIds = new List<EvidenceId>(results.Count);

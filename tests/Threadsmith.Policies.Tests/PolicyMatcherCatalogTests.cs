@@ -40,6 +40,7 @@ public static class PolicyMatcherCatalogTests
             Assert.Equal(expected, catalog.Matches([matcher], selected));
         }
 
+        // Normalize configured roots independently of the candidate-path cases above.
         var descendant = fact == PolicyFact.WorkingDirectory ? facts with { WorkingDirectory = Path.Combine(root, "child") } : facts with { ResolvedExecutable = Path.Combine(root, "child") };
         Assert.True(catalog.Matches([matcher with { Values = [Path.Combine(root, "child", "..")] }], descendant));
         Assert.True(catalog.Matches([matcher with { Values = [Path.GetPathRoot(root)!] }], descendant));

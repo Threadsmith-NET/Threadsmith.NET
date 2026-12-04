@@ -365,6 +365,7 @@ public sealed partial class EvidenceStore : IEvidenceStore
                 return 0;
             }
 
+            // Update archived freshness first, counting displaced records separately from residents.
             var staleCount = 0;
             if (_archive is not null && !_archiveUnavailable)
             {
@@ -410,6 +411,7 @@ public sealed partial class EvidenceStore : IEvidenceStore
                 }
             }
 
+            // Reconcile residents against the captured changes before retiring their queued entries.
             lock (_gate)
             {
                 foreach (var identity in _sessionItems.GetValueOrDefault(sessionId) ?? [])
@@ -576,6 +578,8 @@ public sealed partial class EvidenceStore : IEvidenceStore
 
         var root = evidence.Provenance.RepositoryPath;
         var paths = new Dictionary<string, DateTimeOffset>(root is null ? DefaultPathComparer() : pathComparers[root]);
+
+        // Retain the earliest observation for each file and ancestor so directory changes also match.
         foreach (var dependency in SourceEvidence.Dependencies(evidence))
         {
             var observedAt = dependency.ObservedAt ?? evidence.CollectedAt;
@@ -788,6 +792,8 @@ public sealed partial class EvidenceStore : IEvidenceStore
         }
 
         runItems.Add(evidence.EvidenceId);
+
+        // Remove the previous live dependency memberships before indexing the replacement.
         if (_dependencies.TryGetValue(evidence.SessionId, out var paths)
             && previous?.IsStale == false)
         {
@@ -804,6 +810,7 @@ public sealed partial class EvidenceStore : IEvidenceStore
             }
         }
 
+        // Replace payload accounting and retain dependency memberships only for fresh evidence.
         _residentBytes -= _residentUsage.GetValueOrDefault(key).Bytes;
         var bytes = EstimateResidentBytes(evidence);
         _residentUsage[key] = (bytes, ++_accessSequence);

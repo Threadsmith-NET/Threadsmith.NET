@@ -57,6 +57,8 @@ public static partial class RepositoryMemoryBindingTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => operations.HandleAsync(command, ct));
         Assert.True(intelligence.Monitor.Capture(intelligence.Identity).IsEffective);
         Assert.Single((await intelligence.Store.GetSnapshotAsync(intelligence.Identity, [], ct)).Entries);
+
+        // Confirm reset during collection and hold completion until the run is disposed.
         var run = await operations.BeginAsync(session, RunId.New(), fixture.InitialRoot, RepositoryIntelligenceOperation.Onboard, ct);
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var registration = run.CancellationToken.Register(() => cancelled.TrySetResult());

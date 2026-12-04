@@ -306,12 +306,13 @@ public static class ActiveTurnCompactionCutSelector
     public static IReadOnlyList<ActiveTurnContinuationGroup> SelectEligiblePrefix(
         IReadOnlyList<ActiveTurnContinuationGroup> groups,
         ActiveTurnCompactionPolicy policy,
-        int effectiveRetentionTargetTokens)
+        int effectiveRetentionTargetTokens,
+        bool retainRecentGroup = true)
     {
         ArgumentNullException.ThrowIfNull(groups);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(effectiveRetentionTargetTokens);
-        if (groups.Count < 2)
+        if (groups.Count == 0 || (retainRecentGroup && groups.Count < 2))
         {
             return [];
         }
@@ -319,7 +320,7 @@ public static class ActiveTurnCompactionCutSelector
         var retainedStart = groups.Count;
         var retainedTokens = 0;
         for (var index = groups.Count - 1;
-            index >= 0
+            retainRecentGroup && index >= 0
                 && (retainedTokens < effectiveRetentionTargetTokens
                     || retainedStart == groups.Count);
             index--)
@@ -883,6 +884,7 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
             reason = ActiveTurnCompactionRejectionReason.Schema;
         }
 
+        // Match cumulative coverage and file inventories against the exact oldest source prefix.
         var selectedGroups = newGroupCount is > 0 && newGroupCount <= eligiblePrefix.Count
             ? eligiblePrefix.Take(newGroupCount).ToArray()
             : [];
@@ -909,6 +911,7 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
             reason = ActiveTurnCompactionRejectionReason.Source;
         }
 
+        // Validate the complete host-rendered replacement, including any appended file lists.
         if (string.IsNullOrWhiteSpace(summaryText))
         {
             errors.Add("Candidate summary text is empty.");
@@ -973,6 +976,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         ActiveTurnCompactionRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // Resolve candidate authority and enforce sensitivity, cost, and profile capacity before preparation.
         var containsSensitiveData = request.ContainsSensitiveData
             || (request.CandidateProfile is not null
                 && request.EligiblePrefix.Any(group =>
@@ -996,6 +1001,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                 "The configured active-turn compaction profile exceeds the request cost ceiling.");
         }
 
+        // Admit bounded task and source inputs before preparing the exact provider request.
         ValidateTaskContext(request);
         ValidateRequestShape(request);
         var modelOutputTokens = _policy.ResolveModelOutputTokens(profile.OutputReserveTokens);
@@ -1060,6 +1066,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
             ? profileInputCapacity
             : Math.Min(_policy.MaximumInputTokens, profileInputCapacity);
         CandidateInputProjection? selectedInput = null;
+
+        // Measure complete prepared prefixes, allowing the first group to exceed only the policy input limit.
         for (var groupCount = 1; groupCount <= request.EligiblePrefix.Count; groupCount++)
         {
             var input = CreateInput(request, groupCount, modelOutputTokens);
@@ -1473,6 +1481,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                     "The active-turn compaction model did not complete the summary normally.");
             }
 
+            // Remove model-written file inventories before attaching the host-owned coverage and file lists.
             var summaryText = RemoveModelFileSections(response.ToString().Trim());
             if (string.IsNullOrWhiteSpace(summaryText))
             {
@@ -1614,6 +1623,8 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
         activity?.SetTag("threadsmith.active_turn.pressure_target_tokens", request.PressureTargetTokens);
         var calls = 0;
         ActiveTurnCandidateGeneration generation;
+
+        // Prepare each bounded attempt before requesting host admission or consuming a provider call.
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1665,6 +1676,7 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
                     startedAt);
             }
 
+            // Execute the admitted attempt and report its terminal usage even on retry or cancellation.
             calls++;
             var attemptStartedAt = _timeProvider.GetTimestamp();
             var attemptOutcome = ActiveTurnCompactionAttemptOutcome.Failed;
@@ -1717,6 +1729,7 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
             }
         }
 
+        // Reject untrusted candidate content before constructing any replacement summary.
         var validation = _validator.Validate(request, generation.Candidate);
         if (!validation.IsValid)
         {
@@ -1735,6 +1748,7 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
             };
         }
 
+        // Freeze the validated cumulative summary and its identity for later atomic request rebuilding.
         var selectedGroupCount = generation.Candidate.CoveredGroupSequences.Count
             - (request.PriorSummary?.CoveredGroupSequences.Count ?? 0);
         activity?.SetTag("threadsmith.active_turn.source_groups", selectedGroupCount);

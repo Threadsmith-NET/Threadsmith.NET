@@ -43,6 +43,7 @@ public sealed partial class GitQueryService
             throw new FileNotFoundException("A Git batch path did not resolve exactly.");
         }
 
+        // Admit the aggregate batch size before requesting content for individually readable files.
         var readable = paths.Where(path => entries[path].Size <= _limits.MaximumShowCharacters).ToArray();
         var expectedBytes = readable.Sum(path => entries[path].Size + 100);
         if (expectedBytes > _limits.MaximumCapturedCharacters)
@@ -63,6 +64,7 @@ public sealed partial class GitQueryService
                 throw new InvalidDataException("Git batch content exceeded its capture bound.");
             }
 
+            // Verify immutable identities and byte framing before decoding each file independently.
             var offset = 0;
             foreach (var path in readable)
             {

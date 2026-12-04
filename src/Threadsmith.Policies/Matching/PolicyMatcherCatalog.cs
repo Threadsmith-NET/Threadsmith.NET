@@ -121,6 +121,7 @@ public sealed class PolicyMatcherCatalog : IPolicyMatcher
             throw new InvalidDataException("PolicyInvalidMatcher");
         }
 
+        // Require each matcher kind to carry only its compatible scalar or composition fields.
         var composition = node.Type is PolicyMatcherType.AllOf or PolicyMatcherType.AnyOf;
         var scalar = node.Type is PolicyMatcherType.Exact or PolicyMatcherType.ValueSet or PolicyMatcherType.Glob or PolicyMatcherType.Regex or PolicyMatcherType.Path;
         if (composition != (node.Matchers.Length > 0) || scalar != node.Fact.HasValue
@@ -131,6 +132,7 @@ public sealed class PolicyMatcherCatalog : IPolicyMatcher
             throw new InvalidDataException("PolicyIncompatibleMatcherFields");
         }
 
+        // Validate every child and compile patterns before the matcher can be evaluated.
         foreach (var child in node.Matchers)
         {
             ValidateNode(child, depth + 1, platform);

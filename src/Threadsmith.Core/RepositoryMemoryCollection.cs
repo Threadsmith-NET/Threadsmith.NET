@@ -66,6 +66,7 @@ public sealed partial class RepositoryMemoryCollection
             InitializeSurvey(checkpoint.InitialSurvey);
         }
 
+        // Restore prepared entries with current host-verified supports; retain uncertainty for all others.
         var verified = (verifiedSupports ?? []).ToDictionary(support => (support.Path, support.ContentHash));
         RepositoryMemorySupport RestoreSupport(RepositoryMemorySupport support) => support.Revision is null
             && verified.TryGetValue((support.Path, support.ContentHash), out var current)
@@ -79,6 +80,7 @@ public sealed partial class RepositoryMemoryCollection
             _accepted.UnionWith(checkpoint.AcceptedIds.Where(id => _entries.Any(entry => entry.Id == id)));
         }
 
+        // Reopen completed questions when their evidence or linked assertions no longer remains current.
         foreach (var item in checkpoint.Coverage)
         {
             var supports = item.Supports.Select(RestoreSupport).ToArray();

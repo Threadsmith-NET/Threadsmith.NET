@@ -30,6 +30,8 @@ public static class AgentUsageTests
         Assert.Equal(80, projection.GetOwnerSnapshot(session).LatestRequest?.CacheHitPercentage);
         Assert.Equal(40, projection.GetOwnerSnapshot(session, child).LatestRequest?.CacheHitPercentage);
         Assert.Equal(rootId, projection.GetOwnerSnapshot(session).LatestRequest?.RequestId);
+
+        // Replace the latest request without carrying forward its earlier cache report.
         var nextId = rootId with { Round = 1, InvocationId = Guid.NewGuid() };
         projection.Observe(session, nextId, new ModelUsage(1200, 5));
         Assert.Null(projection.GetOwnerSnapshot(session).LatestRequest?.CacheHitPercentage);
@@ -40,6 +42,8 @@ public static class AgentUsageTests
         projection.Observe(session, nextId, reported);
         Assert.Equal(2000, projection.GetOwnerSnapshot(session).InputTokens);
         Assert.Equal(1600, projection.GetOwnerSnapshot(session).CachedInputTokens);
+
+        // Restore durable totals without retaining request-local status.
         projection.Restore(session, projection.GetDurableSnapshot(session));
         Assert.Null(projection.GetOwnerSnapshot(session).LatestRequest);
     }
@@ -92,6 +96,8 @@ public static class AgentUsageTests
         Assert.Null(projection.GetOwnerSnapshot(session).ReasoningTokens);
         projection.Observe(session, second, usage);
         Assert.Equal(14, projection.GetSnapshot(session).ReasoningTokens);
+
+        // Check missing request and child metadata independently of complete root observations.
         projection.ObserveMissing(session, second);
         Assert.Null(projection.GetSnapshot(session).ReasoningTokens);
         projection.Observe(session, second, usage);
@@ -100,6 +106,8 @@ public static class AgentUsageTests
         Assert.Null(projection.GetOwnerSnapshot(session, child).ReasoningTokens);
         Assert.Equal(14, projection.GetOwnerSnapshot(session).ReasoningTokens);
         Assert.Equal(242, projection.GetSnapshot(session).TotalTokens);
+
+        // Restore durable totals without reconstructing inherited reasoning detail.
         projection.Restore(session, projection.GetDurableSnapshot(session));
         projection.Observe(session, second with { InvocationId = Guid.NewGuid() }, usage);
         Assert.Null(projection.GetSnapshot(session).ReasoningTokens);
@@ -146,11 +154,14 @@ public static class AgentUsageTests
         projection.Observe(session, new(child, "child", 0, Guid.NewGuid()), new ModelUsage(7, 2));
         Assert.Equal(12, projection.GetOwnerSnapshot(session).InputTokens);
         Assert.Equal(7, projection.GetOwnerSnapshot(session, child).InputTokens);
+
+        // Register ownership late without changing the session's aggregate usage.
         projection.RegisterChild(session, child);
         projection.RegisterChild(session, child);
         Assert.Equal(5, projection.GetOwnerSnapshot(session).InputTokens);
         Assert.Equal(12, projection.GetSnapshot(session).InputTokens);
 
+        // Restore aggregate totals before observing fresh owner-local usage.
         projection.Restore(session, new SessionDurableUsage(30, 4, false, false, true, 1, 2));
         Assert.False(projection.GetOwnerSnapshot(session).HasObservation);
         projection.Observe(session, new(root, "after", 0, Guid.NewGuid()), new ModelUsage(2, 1) { ReasoningTokens = 1 });

@@ -27,6 +27,8 @@ public sealed class SkillOperationActivityTests
         var activity = Assert.Single(activities.Activities);
         Assert.Equal(started, activity.StartedTimestamp);
         Assert.Equal(new[] { "Fetching repository (Git)", "Reviewer started" }, activity.ToolProgress.Select(item => item.Text));
+
+        // Skill completion leaves the owning tool active until its own terminal event arrives.
         var completed = skill with { Status = SkillInvocationStatus.Completed };
         activities.Observe(completed);
         Assert.False(transcript.Apply(completed));
@@ -60,6 +62,8 @@ public sealed class SkillOperationActivityTests
         Assert.False(transcript.Apply(terminal));
         Assert.Single(activities.Activities);
         Assert.False(activities.Observe(skill));
+
+        // Resume a new generation before replaying stale terminal and progress events.
         var resumed = skill with { Generation = 1 };
         activities.Observe(resumed);
         transcript.Apply(resumed);

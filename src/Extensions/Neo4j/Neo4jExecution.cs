@@ -32,6 +32,8 @@ internal static class Neo4jExecution
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(operation);
         ArgumentNullException.ThrowIfNull(onFailure);
+
+        // Require host-admitted secret access before resolving any credential or creating a session.
         if (context.Secrets is not { } secrets)
         {
             return onFailure(
@@ -39,6 +41,7 @@ internal static class Neo4jExecution
                 "Secret access was not admitted for this invocation.");
         }
 
+        // Resolve only the configured credential and replace resolver failures with fixed safe text.
         ExtensionSecretValue credential;
         try
         {
@@ -57,6 +60,7 @@ internal static class Neo4jExecution
                 "The configured password reference could not be resolved.");
         }
 
+        // Keep the revealed credential and session confined to this admitted operation's lifetime.
         var session = sessions.Create(settings, credential.Reveal());
         await using (session.ConfigureAwait(false))
         {

@@ -209,6 +209,7 @@ internal sealed class ChildAgentInstructionObservation : IDisposable
                 _pending.Add(assignment.AssignmentId, observation);
             }
 
+            // Keep the same pending observation retryable until publication succeeds.
             await _events.PublishAsync(observation, cancellationToken);
             _observed.Add(assignment.AssignmentId);
             _pending.Remove(assignment.AssignmentId);

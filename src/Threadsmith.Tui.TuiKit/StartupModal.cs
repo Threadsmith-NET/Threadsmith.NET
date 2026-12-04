@@ -130,6 +130,7 @@ internal sealed class StartupModal : Modal
             _tipLines = tip is null ? [] : ModalFrame.Wrap($"Tip: {tip}", _tipWidth);
         }
 
+        // Assemble display order and measure running phases before allocating completed-history space.
         var progress = Progress?.Invoke() ?? [];
         var semantic = SemanticProgress?.Invoke() ?? [];
         _rows.Clear();
@@ -222,6 +223,7 @@ internal sealed class StartupModal : Modal
             }
         }
 
+        // Reserve running phases, then retain the newest completed history within the remaining capacity.
         var capacity = Math.Max(0, progressHeight - y - currentRows - fatalDetailRows);
         var historyRemaining = Math.Max(0, capacity - activeCount);
         var activeSlot = usedSlots;

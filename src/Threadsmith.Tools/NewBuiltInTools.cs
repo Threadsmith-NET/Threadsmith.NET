@@ -232,6 +232,7 @@ public sealed class CSharpScriptEngine : ICSharpScriptEngine, IAsyncDisposable
             throw new FileNotFoundException("The C# scripting worker is unavailable.", _workerPath);
         }
 
+        // Retain the admitted script in the scoped scratchpad before acquiring a worker.
         var scope = ScriptFilePolicy.CreateScope(context.Invocation, _maximumWriteBytes);
         var scriptPath = ScopedFilePaths.ValidateWrite($"script-{context.ToolInvocationId.Value:N}-{Guid.NewGuid():N}.csx", scope);
         var scriptBytes = System.Text.Encoding.UTF8.GetBytes(code);
@@ -241,6 +242,8 @@ public sealed class CSharpScriptEngine : ICSharpScriptEngine, IAsyncDisposable
         }
 
         await AtomicFileWriter.WriteAsync(scriptPath, scriptBytes, false, () => ScopedFilePaths.ValidateWrite(scriptPath, scope), cancellationToken);
+
+        // Acquire worker ownership before deriving the remaining execution allowance and dispatch request.
         await using var worker = _workerPool is null ? null : await _workerPool.RentAsync(cancellationToken);
         var executionTimeout = context.GetRemainingExecutionTimeout(TimeSpan.FromMilliseconds(timeoutMilliseconds));
         timeoutMilliseconds = executionTimeout == Timeout.InfiniteTimeSpan ? -1 : checked((int)Math.Ceiling(executionTimeout.TotalMilliseconds));
@@ -279,6 +282,8 @@ public sealed class CSharpScriptEngine : ICSharpScriptEngine, IAsyncDisposable
                 Origin = ProcessRequestOrigin.Host,
             },
             cancellationToken);
+
+        // Distinguish unconfirmed process outcomes from a usable worker result before decoding it.
         if (result.TimedOut)
         {
             var error = scriptDispatched

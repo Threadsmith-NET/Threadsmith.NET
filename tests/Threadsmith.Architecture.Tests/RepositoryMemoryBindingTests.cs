@@ -103,6 +103,8 @@ public static partial class RepositoryMemoryBindingTests
             var targetConnection = Connection(fixture.TargetRoot);
             await new SqliteEventStore(targetConnection).InitializeAsync();
             await new MigrationRunner(targetConnection, legacy ? DefaultMigrations.All.Take(10) : DefaultMigrations.All).RunAsync();
+
+            // Seed equivalent explicit notes through the selected schema's write path.
             var identity = RepositoryIdentity.Create(fixture.TargetRoot);
             for (var index = 0; index < 2; index++)
             {

@@ -102,6 +102,7 @@ public sealed partial class SecurityPolicyConfigurationTests : IDisposable
         Assert.True(allowed.Success, allowed.Error);
         Assert.Equal("ab", allowed.Output);
 
+        // Replace the defaults with an exact namespace grant before testing descendant denial.
         await File.WriteAllTextAsync(
             _paths.UserConfiguration,
             """{"tools":{"config":{"csharp_script":{"allowed_assemblies":"System.Text","assembly_config_action":"override"}}}}""",
@@ -323,6 +324,8 @@ public sealed partial class SecurityPolicyConfigurationTests : IDisposable
         var binding = new SessionPolicyBinding();
         binding.Publish(policy);
         Assert.True(new MutationApprovalPolicyService(policyBinding: binding).RequiresApproval(new MutationRiskAssessment()));
+
+        // Bind the repository preference without granting it authority to relax approval.
         var preference = new ConfigurationBuilder().AddJsonFile(_paths.RepositoryConfiguration).Build();
         var approval = new MutationApprovalPolicyService(preference, policyBinding: binding);
         Assert.True(approval.RequiresApproval(new MutationRiskAssessment()));
@@ -571,6 +574,8 @@ public sealed partial class SecurityPolicyConfigurationTests : IDisposable
 
         Assert.Throws<UnauthorizedAccessException>(() => AuthorityControlPathGuard.Validate(
             Path.GetDirectoryName(secretPath)!, _paths.RepositoryRoot, policy.ControlPaths));
+
+        // Confirm the broad grant still permits an ordinary artifact outside the secret store.
         var artifact = Path.Combine(_root, "export.txt");
         await write.ExecuteAsync(new WriteFileInput(artifact, "allowed"), context, token);
         Assert.Equal("allowed", await File.ReadAllTextAsync(artifact, token));
@@ -603,6 +608,7 @@ public sealed partial class SecurityPolicyConfigurationTests : IDisposable
             Assert.Contains("prohibited", writeDecision.Reason);
         }
 
+        // Apply the same path expectation through the mutation validator.
         var binding = new SessionPolicyBinding();
         binding.Publish(policy);
         var mutations = new MutationApprovalPolicyService(policyBinding: binding);

@@ -11,6 +11,8 @@ public static class AtomicFileWriter
         var parent = Path.GetDirectoryName(destination) ?? throw new InvalidOperationException("The destination needs a parent folder.");
         Directory.CreateDirectory(parent);
         validate();
+
+        // Stage and flush sibling content, retaining cleanup ownership until publication completes.
         var temporary = Path.Combine(parent, $".threadsmith-write-{Guid.NewGuid():N}.tmp");
         try
         {
@@ -20,6 +22,7 @@ public static class AtomicFileWriter
                 await stream.FlushAsync(cancellationToken);
             }
 
+            // Revalidate the destination immediately before publishing the completed temporary file.
             cancellationToken.ThrowIfCancellationRequested();
             validate();
             File.Move(temporary, destination, overwrite);

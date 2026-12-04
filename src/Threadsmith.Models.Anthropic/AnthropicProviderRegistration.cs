@@ -29,6 +29,7 @@ public sealed class AnthropicProviderRegistration : IModelProviderRegistration, 
             throw new ArgumentException("The provider configuration type does not match its registration.", nameof(provider));
         }
 
+        // Validate trusted descriptor, image settings, and secret provenance.
         AnthropicCatalogHydrator.ValidateDescriptor(configured);
         ModelImages.ValidateConfiguration(configured);
 
@@ -40,6 +41,7 @@ public sealed class AnthropicProviderRegistration : IModelProviderRegistration, 
                 $"Anthropic provider '{configured.Id}' requires a secrets: key reference.");
         }
 
+        // Bound exact-model overrides and reject duplicate identities.
         if (configured.ModelOverrides.Count > configured.ResourceLimits.MaximumDiscoveredModels
             || configured.ModelOverrides.Any(overrideConfiguration => string.IsNullOrWhiteSpace(overrideConfiguration.ModelId)
                 || overrideConfiguration.ModelId.Length > 256
@@ -56,6 +58,7 @@ public sealed class AnthropicProviderRegistration : IModelProviderRegistration, 
                 $"Anthropic provider '{configured.Id}' contains duplicate exact-model overrides.");
         }
 
+        // Require completed hydration before admitting each selectable model's reviewed policy.
         if (configured.Enabled && configured.Models.Count == 0)
         {
             throw new InvalidOperationException(
@@ -188,6 +191,7 @@ public sealed class AnthropicProviderRegistration : IModelProviderRegistration, 
                 $"Anthropic model '{providerId}/{model.ModelId}' contains invalid reviewed metadata.");
         }
 
+        // Check protocol-specific cache, thinking-budget, and reviewed pricing constraints.
         var compatibility = model.Compatibility;
         if (compatibility.MinimumCacheableTokens is <= 0
             || (!compatibility.PromptCachingEnabled && compatibility.MinimumCacheableTokens is not null)
@@ -200,6 +204,7 @@ public sealed class AnthropicProviderRegistration : IModelProviderRegistration, 
                 $"Anthropic model '{providerId}/{model.ModelId}' contains incomplete cache, thinking, or price policy.");
         }
 
+        // Keep selectable reasoning levels consistent with disabled and reasoning-off support.
         if (compatibility.ThinkingMode == AnthropicThinkingMode.Disabled
             && (model.SupportedReasoningLevels.Count != 1 || model.SupportedReasoningLevels[0] != ReasoningLevel.None))
         {

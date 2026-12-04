@@ -39,6 +39,8 @@ public static partial class OpenRouterProviderTests
             Assert.Null(error.InnerException);
             Assert.NotNull(error.FailureDetails);
             Assert.Equal(2, handler.Calls);
+
+            // Inspect persisted cause metadata separately from the sanitized exception returned to callers.
             var lines = await File.ReadAllLinesAsync(path, token);
             using var entry = JsonDocument.Parse(lines[^1]);
             Assert.Equal("failure", entry.RootElement.GetProperty("Kind").GetString());

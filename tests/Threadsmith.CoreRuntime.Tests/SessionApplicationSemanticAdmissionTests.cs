@@ -244,11 +244,13 @@ public static class SessionApplicationSemanticAdmissionTests
         Assert.False(aliasSubmission.IsCompleted);
         Assert.Equal(0, Volatile.Read(ref budgetFactoryCalls));
 
+        // Admit an unrelated workspace while the shared-workspace alias remains blocked.
         var unrelatedRunId = await application.HandleAsync(
             new SubmitRequestCommand(unrelatedSessionId, "unrelated request"));
         Assert.Equal(1, Volatile.Read(ref budgetFactoryCalls));
         Assert.False(aliasSubmission.IsCompleted);
 
+        // Release publication before checking that the waiting alias allocates its run.
         releasePublication.TrySetResult();
 #pragma warning disable VSTHRD003 // Both tasks were deliberately started above to exercise workspace exclusion.
         Assert.True(await publication);
@@ -356,6 +358,8 @@ public static class SessionApplicationSemanticAdmissionTests
         var submission = application.HandleAsync(
             new SubmitRequestCommand(sessionId, "inspect the repository"));
         await refresh.FirstEnsure.WaitAsync(TestContext.Current.CancellationToken);
+
+        // Change the workspace binding after freshness was checked but before publication releases admission.
         refresh.MarkDirty();
         releasePublication.TrySetResult();
 

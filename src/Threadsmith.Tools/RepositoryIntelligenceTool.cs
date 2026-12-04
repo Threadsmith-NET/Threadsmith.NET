@@ -76,6 +76,7 @@ public sealed class RepositoryIntelligenceTool : Tool<RepositoryIntelligenceInpu
             return BoundOutput(unavailable, context);
         }
 
+        // Recheck repository ownership while retaining bounded, explicitly untrusted search entries.
         var entries = new List<MemoryInfo>();
         var bytes = 0;
         foreach (var candidate in result.Selected.Take(20))
@@ -137,6 +138,8 @@ public sealed class RepositoryIntelligenceTool : Tool<RepositoryIntelligenceInpu
     {
         var maximumBytes = Math.Min(64 * 1024, context.MaximumOutputBytes ?? 64 * 1024);
         var truncated = output.OmittedEntries > 0 || output.QueryTruncated;
+
+        // Reduce optional search detail before dropping entries, preserving the status envelope.
         while (JsonSerializer.SerializeToUtf8Bytes(output).Length > maximumBytes)
         {
             truncated = true;

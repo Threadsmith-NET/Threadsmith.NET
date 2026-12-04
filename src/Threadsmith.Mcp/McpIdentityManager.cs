@@ -156,6 +156,7 @@ public sealed class McpIdentityManager : IMcpIdentityManager, IDisposable
             };
         }
 
+        // Discover a same-origin revocation endpoint before preparing any token-bearing request.
         var validatedIssuer = issuer
             ?? throw new InvalidOperationException("The authorization-server URI was not available after validation.");
         var metadataUri = BuildMetadataUri(validatedIssuer);
@@ -235,6 +236,7 @@ public sealed class McpIdentityManager : IMcpIdentityManager, IDisposable
             clientSecret = resolution.RequireValue(request);
         }
 
+        // Apply the cached client authentication method using configured or retained credentials.
         var authenticationMethod = cachedGrant.TokenEndpointAuthMethod
             ?? (string.IsNullOrWhiteSpace(clientSecret) ? "none" : "client_secret_post");
         AuthenticationHeaderValue? authorization = null;
@@ -270,6 +272,7 @@ public sealed class McpIdentityManager : IMcpIdentityManager, IDisposable
                 }
         }
 
+        // Bound remote revocation separately from metadata retrieval and preserve explicit local-cleanup policy.
         using var revokeCancellationDeadline = new CancellationTokenSource(profile.RequestTimeout, _timeProvider);
         using var revokeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, revokeCancellationDeadline.Token);
         try

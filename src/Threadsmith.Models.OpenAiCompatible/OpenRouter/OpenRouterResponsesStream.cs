@@ -33,6 +33,7 @@ internal sealed class OpenRouterResponsesStream
     /// <summary>Reports available usage before rejecting output or releasing tools.</summary>
     internal async IAsyncEnumerable<ModelChunk> ReadAsync(HttpResponseMessage response, ModelStreamRequest request, ModelToolWireNameMap names, int maximumOutputTokens, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        // Own the response reader and retain per-attempt deltas, terminal items, and accounting.
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         var textGuard = request.Tools.Count > 0 ? new NativeToolTextGuard() : null;
@@ -48,6 +49,8 @@ internal sealed class OpenRouterResponsesStream
         long characters = 0;
         long retainedBytes = 0;
         var done = false;
+
+        // Process bounded frames while keeping tool output unconfirmed until terminal validation.
         await foreach (var root in ReadFramesAsync(reader, cancellationToken))
         {
             if (root is null)
@@ -61,6 +64,7 @@ internal sealed class OpenRouterResponsesStream
                 continue;
             }
 
+            // Classify terminal/error events and note any tool calls before reporting usage.
             var type = String(root, "type");
             var result = root["response"] as JsonObject ?? root;
             var status = String(result, "status");
@@ -81,6 +85,8 @@ internal sealed class OpenRouterResponsesStream
             }
 
             HasUnconfirmedToolOutput |= _toolIndices.Count > 0;
+
+            // Publish available usage before rejecting identity, output limits, or provider errors.
             if (result["usage"] is JsonObject report)
             {
                 var nextUsage = OpenRouterResponsesUsage.Read(report, request, _profile, Math.Max(characters, OutputCharacters(result)));
@@ -102,6 +108,7 @@ internal sealed class OpenRouterResponsesStream
                 }
             }
 
+            // Admit identity and distinguish retryable failure from valid length truncation.
             ValidateIdentity(result);
             var isLengthLimited = false;
             if (isError)
@@ -136,6 +143,7 @@ internal sealed class OpenRouterResponsesStream
                 }
             }
 
+            // Retain an immutable terminal response and reject subsequent nonterminal events.
             if (type == "response.completed" || isLengthLimited)
             {
                 if (status != (isLengthLimited ? "incomplete" : "completed") || result["output"] is not JsonArray)
@@ -158,6 +166,7 @@ internal sealed class OpenRouterResponsesStream
                 throw new MalformedModelOutputException("OpenRouter sent events after completion.");
             }
 
+            // Accumulate indexed deltas and completed items while filtering visible output.
             if (type is "response.output_text.delta" or "response.reasoning_text.delta" or "response.reasoning_summary_text.delta")
             {
                 var delta = String(root, "delta") ?? throw new MalformedModelOutputException("OpenRouter returned an invalid text delta.");
@@ -253,6 +262,7 @@ internal sealed class OpenRouterResponsesStream
             throw new TransientModelException("OpenRouter Responses ended without a completed response.");
         }
 
+        // Require terminal items to agree with all previously completed output items.
         var finalItems = completed["output"]?.AsArray() ?? throw new MalformedModelOutputException("OpenRouter omitted terminal output.");
         for (var index = 0; index < finalItems.Count; index++)
         {
@@ -272,6 +282,7 @@ internal sealed class OpenRouterResponsesStream
             throw new MalformedModelOutputException("OpenRouter omitted a completed output item.");
         }
 
+        // Rebuild bounded retained output from the authoritative terminal array.
         items.Clear();
         retainedBytes = 0;
         foreach (var item in finalItems)
@@ -282,6 +293,7 @@ internal sealed class OpenRouterResponsesStream
             items.Add(items.Count, value);
         }
 
+        // Supply missing accounting before refusal and streamed-tool consistency checks.
         if (usage is null)
         {
             usage = OpenRouterResponsesUsage.Estimate(request, _profile, Math.Max(characters, OutputCharacters(completed)));
@@ -299,10 +311,13 @@ internal sealed class OpenRouterResponsesStream
             throw new MalformedModelOutputException("OpenRouter terminal output omitted a streamed tool call.");
         }
 
+        // Reconcile each terminal item against its deltas and collect the candidate tool batch.
         var calls = new List<JsonObject>();
         var seenCallIds = new HashSet<string>(StringComparer.Ordinal);
         var requiresPrivate = false;
         var seenText = new HashSet<(int Item, int Part, int Channel)>();
+
+        // Validate item status before interpreting tool, assistant, or private reasoning content.
         foreach (var (index, node) in items)
         {
             var item = node.AsObject();
@@ -322,6 +337,7 @@ internal sealed class OpenRouterResponsesStream
                             throw new MalformedModelOutputException("OpenRouter returned missing or duplicate tool call IDs.");
                         }
 
+                        // Verify argument prefixes and charge only bytes not already streamed.
                         var arguments = String(item, "arguments") ?? string.Empty;
                         if (argumentDeltas.TryGetValue(index, out var fragments))
                         {
@@ -350,6 +366,7 @@ internal sealed class OpenRouterResponsesStream
                             throw new MalformedModelOutputException("OpenRouter returned an invalid assistant message.");
                         }
 
+                        // Publish only the validated suffix missing from the visible text stream.
                         for (var partIndex = 0; partIndex < content.Count; partIndex++)
                         {
                             var part = content[partIndex] as JsonObject ?? throw new MalformedModelOutputException("Invalid output content.");
@@ -377,11 +394,14 @@ internal sealed class OpenRouterResponsesStream
 
                 case "reasoning":
                     {
+                        // Account for private material separately from display reasoning channels.
                         var encrypted = String(item, "encrypted_content");
                         var signature = String(item, "signature");
                         requiresPrivate |= encrypted is not null || signature is not null;
                         AddBytes(encrypted ?? string.Empty);
                         AddBytes(signature ?? string.Empty);
+
+                        // Reconcile full reasoning and display-only summaries independently.
                         foreach (var (field, channel) in new[] { ("content", 1), ("summary", 2) })
                         {
                             if (item[field] is null && field == "content")
@@ -424,6 +444,7 @@ internal sealed class OpenRouterResponsesStream
             }
         }
 
+        // Reject omitted fragments or oversized batches before validating invocation arguments.
         if (text.Keys.Any(key => !seenText.Contains(key)) || argumentDeltas.Count > 0)
         {
             throw new MalformedModelOutputException("OpenRouter omitted streamed content from its completed output.");
@@ -434,6 +455,7 @@ internal sealed class OpenRouterResponsesStream
             throw new MalformedModelOutputException("OpenRouter exceeded the permitted tool-call batch size.");
         }
 
+        // Finish text-tail inspection before releasing any candidate tool calls.
         if (textGuard is not null)
         {
             if (textGuard.Complete(calls.Count > 0, out var remaining))
@@ -454,6 +476,7 @@ internal sealed class OpenRouterResponsesStream
             }
         }
 
+        // Canonicalize and validate the complete invocation batch before publication.
         var outputs = new List<ToolRequestModelOutput>(calls.Count);
         for (var index = 0; index < calls.Count; index++)
         {
@@ -462,6 +485,7 @@ internal sealed class OpenRouterResponsesStream
             outputs.Add(output);
         }
 
+        // Admit required replay and offer its owned envelope before the correlated tools.
         if (calls.Count > 0 && requiresPrivate && !_model.SupportsReasoningReplay)
         {
             throw new ModelProviderException("This OpenRouter profile does not support required private reasoning replay; start a fresh turn.");
@@ -490,6 +514,7 @@ internal sealed class OpenRouterResponsesStream
             }
         }
 
+        // Release the validated batch in order, followed by its terminal reason.
         foreach (var output in outputs)
         {
             yield return new ModelChunk { Output = output };
@@ -554,6 +579,7 @@ internal sealed class OpenRouterResponsesStream
             return 0;
         }
 
+        // Include tool arguments and both text channels in fallback output estimates.
         long total = 0;
         foreach (var item in items.OfType<JsonObject>())
         {
@@ -623,6 +649,8 @@ internal sealed class OpenRouterResponsesStream
         var dataLine = false;
         var hasData = false;
         var carriageReturn = false;
+
+        // Consume bounded chunks without accepting a partial frame at end of stream.
         while (true)
         {
             var count = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
@@ -636,6 +664,7 @@ internal sealed class OpenRouterResponsesStream
                 yield break;
             }
 
+            // Normalize line endings and dispatch complete SSE data frames.
             for (var index = 0; index < count; index++)
             {
                 var character = buffer[index];
@@ -667,6 +696,7 @@ internal sealed class OpenRouterResponsesStream
                 }
                 else
                 {
+                    // Recognize data lines and append their payload without the optional first space.
                     lineLength++;
                     if (lineLength <= 5)
                     {
@@ -688,6 +718,7 @@ internal sealed class OpenRouterResponsesStream
                     }
                 }
 
+                // Enforce the framing ceiling even on lines that do not carry event data.
                 if (lineLength + framedDataLength > FrameLimit)
                 {
                     throw new MalformedModelOutputException("OpenRouter exceeded the SSE frame limit.");
@@ -736,6 +767,8 @@ internal sealed class OpenRouterResponsesStream
         internal JsonObject? Complete()
         {
             _writer.Flush();
+
+            // Parse flushed bytes and clear reusable storage even when parsing fails.
             try
             {
                 return Parse(_data.GetBuffer().AsSpan(0, checked((int)_data.Length)));

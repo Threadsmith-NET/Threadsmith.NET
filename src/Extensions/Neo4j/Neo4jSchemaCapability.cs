@@ -41,6 +41,8 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
         ArgumentNullException.ThrowIfNull(sessions);
         _settings = settings;
         _sessions = sessions;
+
+        // Declare the schema capability's identity and host-admitted network/secret requirements.
         Descriptor = new CapabilityDescriptor
         {
             Id = "neo4j_schema",
@@ -48,6 +50,8 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
             DisplayName = "Neo4j Schema",
             RequiredPermissions = ["network-access", "secret-access"],
         };
+
+        // Advertise bounded read-only schema discovery independently of execution-tool write policy.
         Definition = new ExtensionToolDefinition
         {
             Id = "neo4j_schema",
@@ -93,6 +97,8 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        // Validate the requested sections, sample bound, and refresh flag before credential admission.
         IReadOnlyList<string> requested;
         int sampleLimit;
         bool forceRefresh;
@@ -106,6 +112,7 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
                 Neo4jResults.NotStarted(_settings, GraphFailureKind.InvalidArguments, exception.Message));
         }
 
+        // Reuse the invocation-owned secret/session path even when discovery can satisfy cache hits.
         return Neo4jExecution.RunAsync(
             _settings,
             _sessions,
@@ -118,6 +125,7 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
     // Sample once, before expanding the catalog. A rare token must not trigger a graph search.
     private static string SampleQuery(bool relationships)
     {
+        // Select catalog, entity, and property projections for the sampled entity kind.
         var catalog = relationships ? "db.relationshipTypes() YIELD relationshipType AS name" : "db.labels() YIELD label AS name";
         var pattern = relationships ? "()-[entity]->()" : "(entity)";
         var tokens = relationships ? "[type(entity)]" : "labels(entity)";
@@ -125,6 +133,8 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
         var endpoints = relationships
             ? ", COLLECT { UNWIND entities AS r RETURN DISTINCT {sourceLabels: labels(startNode(r)), targetLabels: labels(endNode(r))} AS pair } AS endpoints"
             : string.Empty;
+
+        // Render the fixed bounded sampling pipeline with the selected projections.
         return $$"""
             CALL {{catalog}}
             WITH name LIMIT $limit
@@ -181,6 +191,7 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
         int sampleLimit,
         GraphExecutionResult execution)
     {
+        // Report denied or unavailable metadata explicitly rather than presenting an empty schema.
         if (execution.Failure is { } failure)
         {
             return new GraphSchemaSection
@@ -198,6 +209,7 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
             };
         }
 
+        // Clip the sentinel row and preserve any lower-level consumption truncation.
         var truncated = execution.Truncated || execution.Records.Count > sampleLimit;
         var entries = execution.Records;
         if (entries.Count > sampleLimit)
@@ -205,6 +217,7 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
             entries = [.. entries.Take(sampleLimit)];
         }
 
+        // Explain completeness separately from the limitations of observed metadata.
         var detail = truncated
             ? "The section reached its limit. Entries are missing, so this is not the complete set."
             : null;
@@ -243,6 +256,7 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
             List<GraphSchemaSection> sections = [];
             foreach (var name in requested)
             {
+                // Reuse only a matching-limit cached section when no explicit refresh was requested.
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!forceRefresh && _cache.TryGetValue(name, out var cached) && cached.Limit == sampleLimit)
                 {
@@ -250,6 +264,7 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
                     continue;
                 }
 
+                // Build the fixed metadata query with a sentinel row and bounded sampling parameters.
                 var descriptor = Describe(name);
                 var perName = Math.Min(_perName, sampleLimit);
                 var statement = new GraphStatement
@@ -264,12 +279,17 @@ internal sealed class Neo4jSchemaCapability : IToolCapability
                     MaximumRows = sampleLimit + 1,
                     MaximumRecordBytes = _settings.MaximumResultBytes,
                 };
+
+                // Translate each bounded read into an explicit section result before continuing discovery.
                 var execution = await session.RunAsync(statement, readOnly: true, cancellationToken);
                 sections.Add(Build(name, descriptor.Kind, descriptor.SourceMethod, sampleLimit, execution));
             }
 
+            // Render the complete requested report only after discovery has passed its cancellation boundary.
             cancellationToken.ThrowIfCancellationRequested();
             var result = Neo4jResults.FromSchema(_settings, sampleLimit, sections);
+
+            // Cache usable observations, but allow later calls to retry denied or unavailable sections.
             foreach (var section in sections)
             {
                 if (section.Status is GraphSchemaStatus.Complete or GraphSchemaStatus.Truncated)

@@ -154,6 +154,7 @@ public class InteractionController
             }
         }
 
+        // Start ordinary request admission and present progress only while it remains incomplete.
         var submission = _presenter.SubmitAsync(sessionId, text, operation, historyDepth, images, cancellationToken);
         if (_presentProgressAsync is not null && !submission.IsCompleted)
         {
@@ -165,6 +166,7 @@ public class InteractionController
 #pragma warning restore VSTHRD003
         }
 
+        // Publish active-run ownership only after admission returns its run identity.
         var runId = await submission;
         lock (_gate)
         {
@@ -465,6 +467,8 @@ public class InteractionController
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
         ArgumentNullException.ThrowIfNull(requestTrustAsync);
         ArgumentNullException.ThrowIfNull(selectSolutionAsync);
+
+        // Resolve explicit or remembered trust, prompting only where the workflow requires consent.
         var persistedTrust = await _presenter.GetRepositoryTrustAsync(
             repositoryPath,
             cancellationToken);
@@ -506,6 +510,7 @@ public class InteractionController
             return new InteractionRepositoryOpenWorkflowResult(opened, null);
         }
 
+        // Choose an explicit, remembered, or prompted solution only after read trust is established.
         var useRememberedSolution = requestedSolutionPath is null
             && !string.IsNullOrWhiteSpace(opened.Configuration.SolutionPath);
         var solutionPath = requestedSolutionPath

@@ -216,6 +216,8 @@ public abstract class PullRequestProvider : IPullRequestProvider
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+
+        // Decode strictly and carry split surrogate pairs while charging complete chunks against the byte ceiling.
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         var characters = new char[Limits.PageCharacters];
         long bytes = 0;
@@ -267,6 +269,7 @@ public abstract class PullRequestProvider : IPullRequestProvider
                 throw new InvalidDataException("PR provider returned an untrusted API destination.");
             }
 
+            // Resolve credentials only after admitting this request or redirect destination.
             using var message = new HttpRequestMessage(HttpMethod.Get, uri);
             message.Headers.Accept.ParseAdd(accept);
             message.Headers.UserAgent.ParseAdd("Threadsmith.NET/1.0");

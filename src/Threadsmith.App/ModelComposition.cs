@@ -42,6 +42,7 @@ internal static class ModelComposition
         SemanticStartupProgress? startupProgress = null,
         CancellationToken cancellationToken = default)
     {
+        // Validate composition inputs and retain an owned trusted configuration only when needed.
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(secretResolver);
@@ -54,6 +55,7 @@ internal static class ModelComposition
             : null;
         trustedConfiguration = effectiveTrustedConfiguration;
 
+        // Validate explicit raw logging before opening or rotating any request-content log.
         var validatedRawModelLogPath = await ValidateRawModelLogPathAsync(
             paths.RepositoryRoot,
             rawModelLogPath,
@@ -85,9 +87,11 @@ internal static class ModelComposition
             Timeout = Timeout.InfiniteTimeSpan,
         };
 
+        // Retain transport and OAuth ownership until a complete service result can take over.
         OpenAiCodexOAuthManager? codexOAuth = null;
         try
         {
+            // Load ordinary and trusted catalogs through the same compiled provider registry.
             var openAiRegistration = new OpenAiCompatibleProviderRegistration();
             var codexRegistration = new OpenAiCodexProviderRegistration { RequestPriorityTier = requestPriorityTier };
             var anthropicRegistration = new AnthropicProviderRegistration();
@@ -100,6 +104,7 @@ internal static class ModelComposition
                     "The openai-codex provider is host-owned and cannot be declared by user or repository catalogs.");
             }
 
+            // Bound optional Codex credential acquisition and read its user-owned catalog cache.
             var userDirectory = Path.GetDirectoryName(paths.UserConfiguration)
                 ?? throw new InvalidOperationException("The user configuration path has no parent directory.");
             codexOAuth = new OpenAiCodexOAuthManager(
@@ -121,6 +126,8 @@ internal static class ModelComposition
             var codexConfiguration = codexAccessToken is null
                 ? null
                 : await codexCache.LoadAsync(codexStartupToken.Token).ConfigureAwait(false);
+
+            // Refresh stale capability metadata only when authenticated cached models require it.
             using var refresh = progress.Begin("models.codex.refresh", "Codex catalog refresh", cancellationToken: cancellationToken);
             if (codexConfiguration is not null && codexAccessToken is not null
                 && (codexConfiguration.RequiresCapabilityRefresh || (requestPriorityTier
@@ -141,6 +148,7 @@ internal static class ModelComposition
                 refresh?.Skip();
             }
 
+            // Add authenticated Codex models as host-owned entries in both catalog views.
             if (codexConfiguration is not null)
             {
                 codexConfiguration = codexConfiguration with
@@ -162,6 +170,7 @@ internal static class ModelComposition
                     enforceHttps);
             }
 
+            // Freeze model definitions and role routes before choosing the initial profile.
             var catalog = effectiveCatalog?.ModelCatalog
                 ?? ModelProfileConfigurationLoader.Load(configuration);
             var roleModels = AgentRoleModelConfiguration.Load(trustedConfiguration, trustedCatalog, effectiveCatalog);
@@ -192,6 +201,7 @@ internal static class ModelComposition
                     paths.RepositoryConfiguration,
                     trustedConfiguration.GetValue("repository:configurationBytes", 1024 * 1024));
 
+                // Share provider construction while preserving each route's required credential trust.
                 var anthropicSecretReferences = configuredProviders.Configuration.Providers.OfType<AnthropicProviderConfiguration>()
                     .Select(item => item.SecretKeyReference).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -224,12 +234,15 @@ internal static class ModelComposition
                         images,
                         sanitizer: new Threadsmith.Telemetry.SecretOutputSanitizer());
 
+                // Create ordinary session routing with optional process-owned exchange logging.
                 var provider = CreateOptionalLoggingProvider(
                     CreateConfiguredProvider(
                         configuredProviders,
                         () => preferences.CurrentProfileId,
                         SecretProviderTrust.RepositoryOwned),
                     modelExchangeLog);
+
+                // Keep auxiliary routing on repository-excluding definitions and trusted credentials.
                 var trustedModelCatalog = trustedCatalog?.ModelCatalog
                     ?? new ConfiguredModelCatalog([]);
                 var trustedProvider = trustedCatalog is null
@@ -264,6 +277,7 @@ internal static class ModelComposition
                 };
             }
 
+            // Preserve the deterministic offline flow when no configured startup model is available.
             var script = new ScriptedSession
             {
                 Turns =
@@ -319,6 +333,8 @@ internal static class ModelComposition
     {
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
         ArgumentNullException.ThrowIfNull(catalog);
+
+        // Optional reasoning is valid only alongside an explicit compaction profile identity.
         var configuredProfileId = trustedConfiguration["context:activeTurnCompaction:profileId"];
         var configuredReasoning = trustedConfiguration["context:activeTurnCompaction:reasoningLevel"];
         if (configuredProfileId is null)
@@ -332,6 +348,7 @@ internal static class ModelComposition
             return null;
         }
 
+        // Parse the configured identity and translate missing profiles into an actionable error.
         if (string.IsNullOrWhiteSpace(configuredProfileId)
             || !Guid.TryParse(configuredProfileId, out var profileGuid))
         {
@@ -351,6 +368,7 @@ internal static class ModelComposition
                 exception);
         }
 
+        // Apply a reasoning override only when the selected profile supports it.
         if (configuredReasoning is not null)
         {
             if (!ReasoningLevel.TryParse(configuredReasoning, out var reasoning)
@@ -363,6 +381,7 @@ internal static class ModelComposition
             profile = profile with { DefaultReasoningLevel = reasoning };
         }
 
+        // Require summary-workload streaming compatibility before exposing the compaction profile.
         var negotiation = ModelCapabilityNegotiator.Negotiate(
             profile,
             new ModelSelectionRequest
@@ -386,11 +405,13 @@ internal static class ModelComposition
         string? rawModelLogPath,
         CancellationToken cancellationToken)
     {
+        // An absent log path needs no validation or storage allocation.
         if (string.IsNullOrWhiteSpace(rawModelLogPath))
         {
             return null;
         }
 
+        // Normalize explicit paths and accept destinations outside the repository directly.
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         var fullRepositoryRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot));
         var fullLogPath = Path.GetFullPath(rawModelLogPath);
@@ -399,6 +420,7 @@ internal static class ModelComposition
             return fullLogPath;
         }
 
+        // Reject tracked or staged log paths, including indexed ancestors.
         var relative = Path.GetRelativePath(fullRepositoryRoot, fullLogPath).Replace('\\', '/');
         foreach (var indexPath in GetApplicableIndexPaths(relative))
         {
@@ -427,6 +449,7 @@ internal static class ModelComposition
             }
         }
 
+        // Repository-contained logs also require effective Git-ignore protection.
         var ignored = await RunGitAsync(
             fullRepositoryRoot,
             ["check-ignore", "--no-index", "-q", "--", relative],
@@ -481,6 +504,7 @@ internal static class ModelComposition
         CancellationToken attemptCancellationToken,
         CancellationToken cancellationToken)
     {
+        // Retain cached capabilities when bounded live discovery is unavailable.
         OpenAiCodexProviderConfiguration refreshed;
         try
         {
@@ -494,6 +518,7 @@ internal static class ModelComposition
             return cached;
         }
 
+        // Cache persistence is best-effort and cannot discard successfully refreshed capabilities.
         try
         {
             await saveAsync(refreshed, attemptCancellationToken).ConfigureAwait(false);
@@ -504,6 +529,7 @@ internal static class ModelComposition
             logger.LogWarning("Could not save the Codex capability cache; using refreshed capabilities for this session.");
         }
 
+        // Complete the refresh only after honoring caller cancellation independently of cache failure.
         cancellationToken.ThrowIfCancellationRequested();
         progress?.Complete();
         return refreshed;
@@ -540,6 +566,7 @@ internal static class ModelComposition
         SemanticStartupProgress? startupProgress,
         CancellationToken cancellationToken)
     {
+        // Validate trusted catalog limits and preserve the legacy path when no catalog files exist.
         var catalogLimits = trustedConfiguration.GetSection("model:catalogLimits").Get<ModelProviderCatalogLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         catalogLimits.Validate();
         var hasCatalog = File.Exists(paths.UserProviderCatalog) || File.Exists(paths.RepositoryProviderCatalog);
@@ -549,6 +576,7 @@ internal static class ModelComposition
                 LoadTrustedCatalog(trustedConfiguration, paths, openAiRegistration, registry, loggerFactory));
         }
 
+        // Load the repository-excluding descriptor before any provider discovery or layering.
         OpenAiCompatibleProviderRegistration.EnsureConfigurationIsUnambiguous(
             hasCatalog, configuration.GetSection("model:profiles").GetChildren().Any());
         var descriptor = ModelProviderConfigurationLoader.LoadDescriptor(
@@ -559,6 +587,8 @@ internal static class ModelComposition
             includeRepository: false);
         var directory = Path.GetDirectoryName(paths.UserConfiguration)
             ?? throw new InvalidOperationException("User configuration directory is missing.");
+
+        // Hydrate user-owned Anthropic discovery while retaining other provider definitions unchanged.
         var providers = new List<ModelProviderConfiguration>(descriptor.Providers.Count);
         var catalogLogger = loggerFactory.CreateLogger("Threadsmith.Models.ProviderCatalog");
         foreach (var provider in descriptor.Providers)
@@ -601,6 +631,7 @@ internal static class ModelComposition
             }
         }
 
+        // Apply repository narrowing only after trusted discovery definitions are fully hydrated.
         var trustedDescriptor = descriptor with { Providers = providers.AsReadOnly() };
         var ordinaryDescriptor = ModelProviderConfigurationLoader.ApplyRepositoryOverrides(
             trustedDescriptor, Path.GetFullPath(paths.RepositoryProviderCatalog), registry, catalogLimits);
@@ -655,6 +686,7 @@ internal static class ModelComposition
     /// <summary>Loads the trusted total deadline for each native Codex request.</summary>
     internal static int LoadCodexTimeoutSeconds(IConfiguration trustedConfiguration)
     {
+        // Preserve the provider default when no trusted deadline override is present.
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
         const string path = "model:openAiCodex:timeoutSeconds";
         const int maximumSeconds = (int)(uint.MaxValue / 1000);
@@ -664,6 +696,7 @@ internal static class ModelComposition
             return OpenAiCodexProviderRegistration.DefaultTimeoutSeconds;
         }
 
+        // Constrain configured seconds to the timer's supported range.
         if (!int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
             || seconds > maximumSeconds)
         {
@@ -719,6 +752,7 @@ internal static class ModelComposition
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken)
     {
+        // Configure a shell-free Git process with redirected output and caller-owned cancellation.
         cancellationToken.ThrowIfCancellationRequested();
         using var process = new Process
         {
@@ -732,6 +766,8 @@ internal static class ModelComposition
                 CreateNoWindow = true,
             },
         };
+
+        // Supply literal arguments and a stable repository/output configuration.
         process.StartInfo.ArgumentList.Add("-c");
         process.StartInfo.ArgumentList.Add("core.quotepath=false");
         process.StartInfo.ArgumentList.Add("-C");
@@ -741,6 +777,7 @@ internal static class ModelComposition
             process.StartInfo.ArgumentList.Add(argument);
         }
 
+        // Keep execution, output draining, cancellation cleanup, and launch failure handling together.
         try
         {
             if (!process.Start())
@@ -808,6 +845,7 @@ internal static class ModelComposition
         ModelProviderRegistry registry,
         bool enforceHttps)
     {
+        // Reject collisions with the immutable identity of the authenticated host-owned provider.
         var baseConfiguration = catalog?.Configuration ?? new ModelProviderCatalogConfiguration();
         if (baseConfiguration.Providers.Any(provider => string.Equals(
             provider.Id,
@@ -818,6 +856,7 @@ internal static class ModelComposition
                 "The authenticated Codex provider is host-owned and may not be overridden by provider catalogs.");
         }
 
+        // Extend the catalog and fill only defaults that the existing configuration leaves unset.
         ModelProviderConfiguration[] providers = [.. baseConfiguration.Providers, codexConfiguration];
         return new EffectiveModelProviderCatalog(
             baseConfiguration with
@@ -838,6 +877,7 @@ internal static class ModelComposition
         ModelProviderRegistry registry,
         ILoggerFactory loggerFactory)
     {
+        // Prefer the dedicated user catalog without admitting repository-owned definitions.
         var enforceHttps = trustedConfiguration.GetValue("model:enforceModelEndpointHttps", true);
         if (File.Exists(paths.UserProviderCatalog))
         {
@@ -851,6 +891,7 @@ internal static class ModelComposition
                 observeDiagnostic: null);
         }
 
+        // Adapt nonempty legacy trusted profiles while reporting their deprecation once at startup.
         var legacyCatalog = ModelProfileConfigurationLoader.Load(trustedConfiguration);
         if (legacyCatalog.Profiles.Count == 0)
         {
@@ -872,12 +913,15 @@ internal static class ModelComposition
         ModelProviderRegistry registry,
         ILoggerFactory loggerFactory)
     {
+        // Reject ambiguous mixed schemas before loading either catalog representation.
         var hasProviderCatalog = File.Exists(paths.UserProviderCatalog)
             || File.Exists(paths.RepositoryProviderCatalog);
         var hasLegacyProfiles = configuration.GetSection("model:profiles").GetChildren().Any();
         OpenAiCompatibleProviderRegistration.EnsureConfigurationIsUnambiguous(
             hasProviderCatalog,
             hasLegacyProfiles);
+
+        // Load dedicated catalogs with their diagnostics and trusted resource ceilings.
         var enforceHttps = configuration.GetValue("model:enforceModelEndpointHttps", true);
         if (hasProviderCatalog)
         {
@@ -900,6 +944,7 @@ internal static class ModelComposition
                 });
         }
 
+        // Fall back to legacy adaptation only when no dedicated catalog is present.
         var legacyCatalog = ModelProfileConfigurationLoader.Load(configuration);
         if (legacyCatalog.Profiles.Count == 0)
         {
@@ -919,11 +964,13 @@ internal static class ModelComposition
         ConfiguredModelCatalog catalog,
         ModelProfileId? preferredProfileId)
     {
+        // An empty catalog deliberately leaves startup model selection unavailable.
         if (catalog.Profiles.Count == 0)
         {
             return null;
         }
 
+        // Honor an explicit catalog default or matching configured profile name first.
         var preferredName = configuration["model:defaultProfile"];
         var profile = preferredProfileId is { } configuredDefault
             ? catalog.Get(configuredDefault)
@@ -936,6 +983,12 @@ internal static class ModelComposition
             return profile;
         }
 
+        if (!string.IsNullOrWhiteSpace(preferredName))
+        {
+            throw new InvalidDataException("The configured default model is unavailable. Automatic model failover is disabled.");
+        }
+
+        // With no assigned default, use host capability policy for the initial selection.
         var selection = new DefaultModelSelectionPolicy(catalog).Resolve(
             new ModelSelectionRequest
             {
@@ -967,11 +1020,14 @@ internal sealed class ModelServices : IDisposable
         IModelProvider? trustedProvider = null,
         AgentRoleModelPolicy? roleModels = null)
     {
+        // Validate the service result before retaining its owned transport and optional resources.
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(status);
         ArgumentNullException.ThrowIfNull(sessionPreferences);
+
+        // Retain ordinary/trusted routing state and the shared session preferences.
         _httpClient = httpClient;
         _additionalResource = additionalResource;
         Catalog = catalog;

@@ -34,6 +34,8 @@ internal static class DelegateAgentDisagreementDetector
                 outcome.AssignmentId,
                 ResolveSubject(finding, options.EffectiveLimit(options.MaximumDisagreementSubjectCharacters)),
                 ResolvePolarity(finding))) ?? []);
+
+        // Report only known opposite conclusions from different assignments on the same subject.
         var disagreements = new List<string>();
         foreach (var group in findings
             .Where(item => item.Subject is not null && item.Polarity != FindingPolarity.Unknown)

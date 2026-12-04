@@ -178,6 +178,7 @@ internal sealed class ContextUsageModal : Modal
             _basisLines = TextWrapper.Wrap(StyledText.From(ContextUsageFormatter.Label(snapshot.EstimationBasis)), _basisWidth).Select(line => line.ToPlainString()).ToArray();
         }
 
+        // Reserve the explanation and selection footer before admitting graph space.
         var stableSuffix = !_categoryView && _selected < _stablePrefixRows ? " · stable prefix" : string.Empty;
         var selectedRows = ModalFrame.Wrap(_rows.Count > 0 ? $"{ContextUsageFormatter.Label(_rows[_selected].Label)} · {_rows[_selected].Tokens:N0} tokens · {ContextUsageFormatter.Percent(_rows[_selected].Tokens, snapshot.InputTokens)} of input{stableSuffix}" : "No included content.", view.Size.Width);
         var navigationRows = ModalFrame.Wrap("↑↓ PgUp/Dn Home/End · Tab categories/order · M memories · Esc close", view.Size.Width);
@@ -251,6 +252,7 @@ internal sealed class ContextUsageModal : Modal
             }
         }
 
+        // Measure wrapped contributions through the selection before filling the remaining viewport.
         var start = headerHeight + (sideBySide ? 0 : summary.Size.Height + 1);
         var detail = view.CreateView(new Rect(0, start, detailWidth, Math.Max(0, footerTop - start)));
         _top = Math.Clamp(_top, Math.Max(0, _selected - Math.Max(1, detail.Size.Height / 2) + 1), _selected);

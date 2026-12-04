@@ -106,6 +106,7 @@ public sealed class PolicyConfigurationService
             throw new InvalidDataException("PolicyRevisionConflict");
         }
 
+        // Apply the typed operation to the selected source's platform and shell profile.
         var document = (request.Destination == PolicyDestination.Machine ? inputs.Machine : inputs.User) ?? new PolicyDocument();
         var platform = document.Platforms.GetValueOrDefault(request.Platform) ?? new PolicyProfile();
         var profile = platform.Shells.GetValueOrDefault(request.Shell) ?? new PolicyProfile();
@@ -159,6 +160,7 @@ public sealed class PolicyConfigurationService
                 throw new InvalidDataException("PolicyUnknownUpdate");
         }
 
+        // Reassemble the source and validate effective authority before returning it for publication.
         document = document with { Platforms = document.Platforms.SetItem(request.Platform, platform with { Shells = platform.Shells.SetItem(request.Shell, profile) }) };
         _ = PolicyCompiler.Compile(
             inputs.Baseline,

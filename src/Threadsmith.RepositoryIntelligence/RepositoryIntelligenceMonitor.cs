@@ -258,6 +258,7 @@ public sealed class RepositoryIntelligenceMonitor : IRepositoryIntelligenceStatu
                 return;
             }
 
+            // Recheck persisted eligibility after joining the previous worker, keeping status disabled until startup completes.
             await StopAsync();
             state = await _store.GetIntelligenceStateAsync(identity, cancellationToken);
             var status = new RepositoryIntelligenceStatus
@@ -285,6 +286,7 @@ public sealed class RepositoryIntelligenceMonitor : IRepositoryIntelligenceStatu
             _lifecycle.Release();
         }
 
+        // Collection and explicit recovery await readiness only after releasing the lifecycle gate.
         if (collecting || recovering)
         {
             await ready.Task.WaitAsync(cancellationToken);
@@ -366,6 +368,7 @@ public sealed class RepositoryIntelligenceMonitor : IRepositoryIntelligenceStatu
                 status = status with { Fault = null };
             }
 
+            // Publish eligibility and the support-request handoff only after initial gap reconciliation.
             cancellationToken.ThrowIfCancellationRequested();
             Volatile.Write(ref _status, status);
             _ensureSupport = relativePath =>
@@ -376,6 +379,8 @@ public sealed class RepositoryIntelligenceMonitor : IRepositoryIntelligenceStatu
                 return completion.Task;
             };
             ready?.TrySetResult();
+
+            // Coalesce bounded change batches while maintaining directory coverage and tracking notification loss.
             while (await queue.Reader.WaitToReadAsync(cancellationToken))
             {
                 EnsureRequestedSupports();
@@ -426,6 +431,7 @@ public sealed class RepositoryIntelligenceMonitor : IRepositoryIntelligenceStatu
                     paths.Add(".");
                 }
 
+                // Persist affected paths and uncertainty before rebuilding subscriptions and reconciling current bytes.
                 await _store.RecordIntelligenceChangesAsync(status.RepositoryIdentity, paths.ToArray(), uncertain, cancellationToken: cancellationToken);
                 if (uncertain)
                 {
@@ -481,6 +487,7 @@ public sealed class RepositoryIntelligenceMonitor : IRepositoryIntelligenceStatu
                             throw new InvalidOperationException("Primary supports must belong to this repository.");
                         }
 
+                        // Establish coverage from the nearest observed ancestor before acknowledging the source-read request.
                         supportDirectories.Add(directory);
                         var uncovered = directory;
                         while (!comparer.Equals(uncovered, root) && Path.GetDirectoryName(uncovered) is { } parent && !subscriptions.ContainsKey(parent))
@@ -516,6 +523,7 @@ public sealed class RepositoryIntelligenceMonitor : IRepositoryIntelligenceStatu
 
             async Task ReconcileGapAsync()
             {
+                // Fence reconciliation at the captured change sequence so later observations remain pending.
                 var state = await _store.GetIntelligenceStateAsync(status.RepositoryIdentity, cancellationToken);
                 var current = await _store.GetSnapshotAsync(status.RepositoryIdentity, [], cancellationToken);
                 var observations = new List<RepositoryMemorySupport>();

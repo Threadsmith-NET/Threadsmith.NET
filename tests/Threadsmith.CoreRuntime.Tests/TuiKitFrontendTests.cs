@@ -150,6 +150,7 @@ public static class TuiKitFrontendTests
             backend.FeedInput("\u001b[27u");
             Assert.True((await cancelled).IsCancelled);
 
+            // Resume the ordinary draft after both secondary input and modal ownership have ended.
             var resumed = surface.ReadComposerAsync(new ComposerRequest("ordinary"), token);
             await surface.PresentAsync(new PresentationBatch([]), token);
             backend.FeedInput("\ncontinued\r");

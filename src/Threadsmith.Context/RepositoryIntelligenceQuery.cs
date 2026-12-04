@@ -56,6 +56,8 @@ public sealed class RepositoryIntelligenceQuery : IRepositoryIntelligenceQuery
             Options = options with { MaximumResults = Math.Min(20, options.MaximumResults) },
         };
         var result = await _search.SearchAsync(request, cancellationToken);
+
+        // Verify returned ownership independently of the restrictions supplied to the shared search engine.
         if (result.Selected.Any(candidate => candidate.Entry.RepositoryIdentity != repositoryIdentity
             || candidate.Entry.Ownership != RepositoryMemoryOwnership.Intelligence))
         {

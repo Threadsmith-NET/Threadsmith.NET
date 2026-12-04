@@ -50,6 +50,7 @@ public static class RepositoryInitializer
                 "The repository configuration directory cannot be a symbolic link or junction.");
         }
 
+        // Inspect solution candidates through the shared safe enumerator without loading projects.
         var hasSolutionCandidates = RepositoryLifecycle
             .EnumerateSafeFiles(normalizedRoot, requireComplete: false, cancellationToken)
             .Any(path => _solutionExtensions.Contains(Path.GetExtension(path)));

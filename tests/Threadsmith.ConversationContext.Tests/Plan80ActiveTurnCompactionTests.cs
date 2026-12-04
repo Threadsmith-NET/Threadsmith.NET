@@ -114,6 +114,8 @@ public static class Plan80ActiveTurnCompactionTests
             firstCompactor,
             CreateRequest([firstGroup]));
         var prior = Assert.IsType<ActiveTurnCompactionSummary>(first.Summary);
+
+        // Use the first checkpoint as the baseline for cumulative coverage and file tracking.
         var secondGroup = CreateGroup(2, filesRead: ["src/B.cs"], filesChanged: ["src/C.cs"]);
         var secondCompactor = new ActiveTurnCompactor(
             new FixedCandidateProvider(CreateCandidate(
@@ -410,6 +412,8 @@ public static class Plan80ActiveTurnCompactionTests
                 FilesChanged = [],
             },
         };
+
+        // Measure the prepared request before testing admission one token below its exact capacity.
         await provider.PrepareCandidate(request).ExecuteAsync();
         var estimate = Assert.IsType<ModelWireEstimate>(Assert.Single(model.Requests).WireEstimate);
         model.Requests.Clear();
@@ -439,6 +443,7 @@ public static class Plan80ActiveTurnCompactionTests
         Assert.Same(request.PriorSummary, constrained.PriorSummary);
         Assert.Same(request.EligiblePrefix, constrained.EligiblePrefix);
 
+        // Restore the exact required capacity to verify the matching admission boundary succeeds.
         var fitting = constrained with
         {
             CandidateProfile = constrained.CandidateProfile with { ContextWindowTokens = checked((int)estimate.TotalCapacityTokens) },

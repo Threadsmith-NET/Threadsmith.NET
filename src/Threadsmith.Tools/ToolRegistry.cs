@@ -277,6 +277,7 @@ public sealed class ToolRegistry : IToolRegistry
                 }
             }
 
+            // Publish only after every incoming identity and authorized predecessor passes the conflict checks.
             foreach (var tool in registrations)
             {
                 _tools[tool.Definition.Id] = _runtimePolicy.Apply(tool);

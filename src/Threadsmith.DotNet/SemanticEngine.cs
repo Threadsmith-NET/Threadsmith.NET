@@ -225,6 +225,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             throw new InvalidOperationException("The semantic solution must exist under the repository root.");
         }
 
+        // Discover project membership and inert metadata before deciding whether build trust permits evaluation.
         var isDirectProject = measurement.Mode == "project";
         var projectPaths = new List<string>();
         if (isDirectProject)
@@ -303,6 +304,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 ["MSBuild evaluation requires TrustedBuild; text-only project metadata was loaded."]) { Timings = timings };
         }
 
+        // Open the compiler graph under bounded abandonment, retaining cleanup ownership until handoff.
         var diagnostics = new ConcurrentQueue<string>();
         var evaluationTimer = Stopwatch.StartNew();
         using var evaluationProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.OpenWorkspace, cancellationToken);
@@ -459,6 +461,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             measurement.EvaluationDuration = evaluationTimer.Elapsed;
         }
 
+        // Confine evaluated projects and document inputs before publishing the loaded graph.
         using var workspaceLease = new WorkspaceLease(load.Workspace, RetireCompilerWorkspace);
         var confinementStarted = Stopwatch.GetTimestamp();
         using var confinementProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.ConfineInputs, cancellationToken);
@@ -556,6 +559,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 await previousPreparation.DisposeAsync();
             }
 
+            // Install graph-only state behind the initial-publication barrier before demanding readiness.
             previousState = CaptureReplacementState();
             await _preparationPublication.WaitAsync(cancellationToken);
             try
@@ -593,6 +597,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 _preparationPublication.Release();
             }
 
+            // Prepare a bounded frontier until one project succeeds or every candidate settles.
             var ranked = RankReadinessProjects(load.Solution, solutionPath);
             var pending = new List<Task<SemanticPreparationOutcome>>();
             var next = 0;
@@ -627,6 +632,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             throw;
         }
 
+        // Retain the accepted workspace and retire the predecessor only after readiness preparation succeeds.
         workspaceLease.TransferOwnership();
         if (!ReferenceEquals(previousState.Workspace, load.Workspace))
         {
@@ -652,6 +658,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             _pendingInitialOwnership = ownership;
         }
 
+        // Publish initial lifecycle evidence before releasing progressive preparation publication.
         try
         {
             if (publishConfidenceChanged && previousState.Confidence != aggregate)
@@ -714,6 +721,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     symbols.AddRange(declarations);
                 }
 
+                // Project distinct declarations into host-owned source results before checking snapshot currency.
                 var results = new List<SymbolResult>();
                 var locationContext = CreateLocationContext(solution);
                 foreach (var symbol in symbols.Distinct(SymbolEqualityComparer.Default))
@@ -1135,6 +1143,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             throw new InvalidOperationException("The project membership evidence belongs to an obsolete solution.");
         }
 
+        // Build and validate immutable document replacements before retiring the current preparation owner.
         var replacement = addition?.Replacement ?? solution;
         foreach (var document in documents)
         {
@@ -2480,6 +2489,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             throw;
         }
 
+        // Let actual compiler completion own cancellation cleanup and resource release, even after caller abandonment.
         var task = Task.Run(
             async () =>
             {
@@ -2515,6 +2525,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || queryDeadline.IsCancellationRequested)
         {
+            // Bound the foreground join, preserving deadline-only results or transferring late cleanup to a continuation.
             var backstop = retainedCandidateLifetime is { IsCancellationRequested: false }
                 ? Task.CompletedTask : Task.Delay(_cancellationBackstop, _analyzerTimeProvider, CancellationToken.None);
             var completed = await Task.WhenAny(

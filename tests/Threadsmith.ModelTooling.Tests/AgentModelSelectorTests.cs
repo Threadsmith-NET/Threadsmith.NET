@@ -12,6 +12,26 @@ public static class AgentModelSelectorTests
     private static readonly ModelProfileId SmallId = new(Guid.Parse("11111111-1111-1111-1111-111111111111"));
     private static readonly ModelProfileId LargeId = new(Guid.Parse("22222222-2222-2222-2222-222222222222"));
 
+    /// <summary>A chosen model cannot be replaced by another available model when missing or incompatible.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public static void Selection_ExplicitModelNeverFailsOver(bool missing)
+    {
+        var model = CreateModel(SmallId, "selected", 8_192, 1_024);
+        var alternative = CreateModel(LargeId, "alternative", 32_768, 1_024);
+        var catalog = CreateCatalog(CreateProvider("selected", model), CreateProvider("alternative", alternative));
+        var selection = new DefaultModelSelectionPolicy(catalog.ModelCatalog);
+        var request = new ModelSelectionRequest
+        {
+            WorkloadClass = WorkloadClass.General,
+            PreferredProfileId = missing ? ModelProfileId.New() : SmallId,
+            Constraints = new ModelSelectionConstraints { MinimumContextWindow = 16_384 },
+        };
+
+        Assert.Throws<InvalidOperationException>(() => selection.Resolve(request));
+    }
+
     /// <summary>An explicit application pin takes precedence over trusted role configuration.</summary>
     [Fact]
     public static void FreezePolicy_ApplicationPinOverridesRoleConfiguration()
@@ -109,12 +129,9 @@ public static class AgentModelSelectorTests
         var selector = CreateSelector(AgentRole.Implementer);
         var assignment = CreateAssignment(AgentRole.Implementer);
 
-        var selection = selector.Select(assignment, requireToolCalls: true);
-        var policy = selector.FreezePolicy(assignment, requireToolCalls: true);
-
         Assert.Empty(assignment.Policy.AllowedToolIds);
-        Assert.Equal(LargeId, selection.ProfileId);
-        Assert.Equal(selection.Provenance, policy.ModelSelection);
+        Assert.Throws<InvalidOperationException>(() => selector.Select(assignment, requireToolCalls: true));
+        Assert.Throws<InvalidOperationException>(() => selector.FreezePolicy(assignment, requireToolCalls: true));
     }
 
     /// <summary>Unsatisfied trusted requirements fail without using repository-only alternatives.</summary>
@@ -132,11 +149,11 @@ public static class AgentModelSelectorTests
         Assert.Throws<InvalidOperationException>(() => selector.SelectForRequest(assignment, request));
     }
 
-    /// <summary>Candidate-specific reserves admit smaller-output fallbacks without dropping input.</summary>
+    /// <summary>An incompatible assigned model fails even when another profile has a smaller reserve.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public static void SelectForRequest_ProfileReserveAllowsLowerOutputFallbackWithoutDroppingInput(bool sensitive)
+    public static void SelectForRequest_ProfileReserveDoesNotAllowModelFailover(bool sensitive)
     {
         var selector = CreateSelector(AgentRole.Explorer, smallOutputTokens: 4_096, largeOutputTokens: 1_024);
         var assignment = CreateAssignment();
@@ -150,23 +167,7 @@ public static class AgentModelSelectorTests
         };
 
         Assert.Throws<InvalidOperationException>(() => selector.SelectForRequest(assignment, request));
-        var selected = selector.SelectForRequest(assignment, request, useProfileOutputReserve: true);
-
-        Assert.Equal(LargeId, selected.ProfileId);
-        Assert.Equal(1_024, selected.OutputReserveTokens);
-        Assert.True(selected.UsesTrustedCatalog);
-        Assert.Equal(SmallId, selected.Provenance?.ConfiguredProfileId);
-        Assert.NotNull(selected.Provenance?.FallbackReason);
-
-        assignment = assignment with { Policy = assignment.Policy with { ModelSelection = selected.Provenance } };
-        var rebuilt = request with
-        {
-            ResolvedProfileId = selected.ProfileId,
-            MaximumOutputTokens = selected.OutputReserveTokens,
-            ReasoningLevel = selected.ReasoningLevel,
-            WireEstimate = estimate with { OutputReserveTokens = selected.OutputReserveTokens },
-        };
-        Assert.Equal(selected.Provenance, selector.SelectForRequest(assignment, rebuilt, useProfileOutputReserve: true).Provenance);
+        Assert.Throws<InvalidOperationException>(() => selector.SelectForRequest(assignment, request, useProfileOutputReserve: true));
     }
 
     /// <summary>Adaptive output reserves do not weaken independent policy or complete-input requirements.</summary>
@@ -236,34 +237,9 @@ public static class AgentModelSelectorTests
             WireEstimate = ModelWireEstimator.Estimate(messages, toolEstimate, 0, initial.OutputReserveTokens, initial.ProviderInstructions),
         };
 
-        if (shorterFallback)
-        {
-            var selected = selector.SelectForRequest(assignment, request, useProfileOutputReserve: true);
-            Assert.Equal(LargeId, selected.ProfileId);
-            Assert.Equal("fallback instructions", selected.ProviderInstructions?.Content);
-            Assert.True(selected.UsesTrustedCatalog);
-            var rebuiltEstimate = ModelWireEstimator.Estimate(messages, toolEstimate, 0, selected.OutputReserveTokens, selected.ProviderInstructions);
-            var rebuilt = request with
-            {
-                ProviderInstructions = selected.ProviderInstructions,
-                MaximumOutputTokens = selected.OutputReserveTokens,
-                WireEstimate = rebuiltEstimate,
-            };
-            Assert.Same(messages, rebuilt.Messages);
-            Assert.Same(tools, rebuilt.Tools);
-            Assert.True(rebuiltEstimate.TotalCapacityTokens <= selected.ContextWindowTokens);
-            var retained = selector.SelectForRequest(
-                assignment with { Policy = assignment.Policy with { ModelSelection = selected.Provenance } },
-                rebuilt,
-                useProfileOutputReserve: true);
-            Assert.Equal(selected.Provenance, retained.Provenance);
-        }
-        else
-        {
-            Assert.Throws<InvalidOperationException>(() => selector.SelectForRequest(assignment, request, useProfileOutputReserve: true));
-        }
+        Assert.Throws<InvalidOperationException>(() => selector.SelectForRequest(assignment, request, useProfileOutputReserve: true));
 
-        Assert.Contains(LargeId, trusted.ResolvedProfiles);
+        Assert.DoesNotContain(LargeId, trusted.ResolvedProfiles);
         Assert.Empty(ordinary.ResolvedProfiles);
     }
 
@@ -336,6 +312,8 @@ public static class AgentModelSelectorTests
             DefaultReasoningLevel = ReasoningLevel.Low,
             Cost = new ModelCostMetadata { InputPerMillionTokens = 1 },
         };
+
+        // Give matching profile identities distinct trusted and repository routes.
         var trusted = CreateCatalog(CreateProvider("trusted-small", small), CreateProvider("trusted-large", large));
         var ordinary = CreateCatalog(
             CreateProvider("repository-small", small with { ContextWindow = 32_768, Cost = new ModelCostMetadata() }),

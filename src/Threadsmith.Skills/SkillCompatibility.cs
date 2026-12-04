@@ -32,6 +32,8 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentNullException.ThrowIfNull(models);
         ArgumentException.ThrowIfNullOrWhiteSpace(hostVersion);
+
+        // Capture ordinary and trusted model-selection dependencies without mixing their catalogs.
         _tools = tools;
         _models = models;
         _hostVersion = hostVersion;
@@ -47,12 +49,16 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
     {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(request);
+
+        // Choose the catalog and selection policy matching the request's recorded trust boundary.
         var models = request.ModelUsesTrustedCatalog
             ? _trustedModels ?? throw new InvalidOperationException("The trusted model catalog is unavailable.")
             : _models;
         var selection = request.ModelUsesTrustedCatalog
             ? _trustedSelection ?? throw new InvalidOperationException("The trusted model selection policy is unavailable.")
             : _selection;
+
+        // Accumulate package enablement and invocation-phase denials without stopping at the first one.
         var denials = new List<string>();
         if (!candidate.Enabled)
         {
@@ -64,6 +70,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
             denials.Add("phase-ineligible");
         }
 
+        // Check repository trust and host-version compatibility against the package requirements.
         var requirements = candidate.Metadata.Requirements;
         if (request.Trust < requirements.MinimumTrust)
         {
@@ -80,6 +87,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
             denials.Add("host-version-incompatible");
         }
 
+        // Validate required-tool registration and contract versions without expanding tool access.
         IReadOnlyDictionary<string, ToolDefinition> definitions = _tools.GetDefinitions(request.SessionId, request.RunId)
             .ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
         var registered = _tools.AllDefinitions.ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
@@ -102,6 +110,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
             availableRequired.Add(toolId);
         }
 
+        // Report optional tools absent from the currently exposed session/run definitions.
         string[] unavailableOptional =
         [
             .. requirements.OptionalTools
@@ -109,6 +118,8 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
                 .Where(tool => !definitions.ContainsKey(tool))
                 .OrderBy(item => item, StringComparer.Ordinal),
         ];
+
+        // Filter model profiles, then preserve host selection preference for model-backed steps.
         ModelProfile[] compatibleModels =
         [
             .. models.Profiles
@@ -132,6 +143,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
                 selection);
         }
 
+        // Keep compatibility denials and discovered tool/model availability in one result.
         return new SkillCompatibilityResult
         {
             IsCompatible = denials.Count == 0,
@@ -173,6 +185,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
         ConversationSensitivity sensitivity,
         IModelSelectionPolicy selectionPolicy)
     {
+        // Ask ordinary host policy to choose using the declared workload and capability constraints.
         var workload = ParseWorkloads(requirements).FirstOrDefault(WorkloadClass.General);
         var selection = selectionPolicy.Resolve(
             new ModelSelectionRequest
@@ -194,6 +207,8 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
                         ? preferred
                         : null,
             });
+
+        // Rank the host-preferred profile first without admitting profiles excluded by earlier filtering.
         return
         [
             .. compatible.OrderBy(
@@ -206,6 +221,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
         SkillModelRequirements requirements,
         ConversationSensitivity sensitivity)
     {
+        // Enforce hard capability, profile, and sensitivity constraints before workload matching.
         if (profile.ContextWindow < requirements.MinimumContextWindow
             || (requirements.RequiresToolCalls && !profile.Capabilities.ToolCalls)
             || (requirements.RequiresStructuredOutput && !profile.Capabilities.StructuredOutput)
@@ -218,6 +234,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
             return false;
         }
 
+        // Reject unknown workload names before matching the profile's intended workloads.
         var workloads = ParseWorkloads(requirements);
         if (workloads.Length != requirements.Workloads.Count)
         {

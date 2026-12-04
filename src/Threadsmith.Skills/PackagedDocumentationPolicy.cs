@@ -31,6 +31,8 @@ public static class PackagedDocumentationPolicy
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(applicationBaseDirectory);
+
+        // Capture the application-owned bundle root while validating the live policy binding.
         var root = Path.GetFullPath(Path.Combine(applicationBaseDirectory, BundleDirectoryName));
         var policy = context.SecurityPolicy;
         if (policy is not null)
@@ -38,9 +40,12 @@ public static class PackagedDocumentationPolicy
             context.PolicyBinding?.Validate(policy);
         }
 
+        // Intersect inherited tool exposure with the bundle's two read-only tools.
         string[] readTools = ["search", "read_file"];
         var allowedTools = readTools.Where(toolId => context.AllowedToolIds.Count == 0
             || context.AllowedToolIds.Contains(toolId, StringComparer.OrdinalIgnoreCase)).ToArray();
+
+        // Rebind read scope and remove execution, network, scratchpad, and mutation authority.
         return context with
         {
             WorkspaceId = null,
@@ -91,6 +96,8 @@ public static class PackagedDocumentationPolicy
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(bundleRoot);
+
+        // Require status and citation collection before normalizing model-supplied presentation.
         using var document = JsonDocument.Parse(outputJson);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object
@@ -102,6 +109,7 @@ public static class PackagedDocumentationPolicy
             throw new InvalidDataException("Documentation skill output is missing its status or citations array.");
         }
 
+        // Verify each citation against the confined bundle and collect its normalized presentation.
         var status = statusElement.GetString();
         var normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(bundleRoot));
         var normalizedCitations = new List<(string Heading, string Snippet)>();
@@ -110,6 +118,7 @@ public static class PackagedDocumentationPolicy
             normalizedCitations.Add(await ValidateCitationAsync(citation, normalizedRoot, cancellationToken));
         }
 
+        // Rebuild a mutable projection only after every citation has passed its checks.
         var normalizedNode = JsonNode.Parse(outputJson);
         if (normalizedNode is not JsonObject normalizedObject
             || normalizedObject["citations"] is not JsonArray normalizedCitationNodes
@@ -118,6 +127,7 @@ public static class PackagedDocumentationPolicy
             throw new InvalidDataException("Documentation skill output cannot be normalized.");
         }
 
+        // Make availability agree with whether the checked citation set is empty.
         var hasCitations = normalizedCitations.Count != 0;
         if (string.Equals(status, "unavailable", StringComparison.Ordinal) && hasCitations)
         {
@@ -128,6 +138,7 @@ public static class PackagedDocumentationPolicy
             normalizedObject["status"] = "unavailable";
         }
 
+        // Replace citation presentation with the heading/snippet values returned by bundle validation.
         for (var index = 0; index < normalizedCitationNodes.Count; index++)
         {
             if (normalizedCitationNodes[index] is not JsonObject normalizedCitation)
@@ -147,6 +158,7 @@ public static class PackagedDocumentationPolicy
         string normalizedRoot,
         CancellationToken cancellationToken)
     {
+        // Validate required citation field kinds before using ranges or paths.
         if (!citation.TryGetProperty("path", out var pathElement)
             || pathElement.ValueKind != JsonValueKind.String
             || !citation.TryGetProperty("heading", out var headingElement)
@@ -161,6 +173,7 @@ public static class PackagedDocumentationPolicy
             throw new InvalidDataException("Documentation citation fields are incomplete.");
         }
 
+        // Require nonblank text, a relative path, and a forward one-based line range.
         var relativePath = pathElement.GetString();
         var heading = headingElement.GetString();
         var snippet = snippetElement.GetString();
@@ -174,6 +187,7 @@ public static class PackagedDocumentationPolicy
             throw new InvalidDataException("Documentation citation values are invalid.");
         }
 
+        // Exclude planning content using platform-appropriate path identity.
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
@@ -187,6 +201,7 @@ public static class PackagedDocumentationPolicy
             throw new InvalidDataException("Documentation citations cannot use excluded planning content.");
         }
 
+        // Confine the resolved existing file to the packaged bundle.
         var path = Path.GetFullPath(relativePath, normalizedRoot);
         if (!path.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, comparison)
             || !File.Exists(path))
@@ -194,6 +209,7 @@ public static class PackagedDocumentationPolicy
             throw new InvalidDataException("Documentation citation escapes or is absent from the packaged bundle.");
         }
 
+        // Reject reparse points along every component of the resolved citation path.
         var current = normalizedRoot;
         foreach (var segment in Path.GetRelativePath(normalizedRoot, path)
             .Split(
@@ -207,12 +223,14 @@ public static class PackagedDocumentationPolicy
             }
         }
 
+        // Read the admitted file and reject ranges beyond its available lines.
         var lines = await File.ReadAllLinesAsync(path, cancellationToken);
         if (lineEnd > lines.Length)
         {
             throw new InvalidDataException("Documentation citation line range is not present.");
         }
 
+        // Prefer the nearest governing Markdown heading at or before the cited range.
         string? governingHeading = null;
         for (var index = lineStart - 1; index >= 0; index--)
         {
@@ -223,6 +241,7 @@ public static class PackagedDocumentationPolicy
             }
         }
 
+        // Without an earlier heading, use the first heading inside the cited span.
         if (governingHeading is null)
         {
             for (var index = lineStart - 1; index < lineEnd; index++)
@@ -235,6 +254,7 @@ public static class PackagedDocumentationPolicy
             }
         }
 
+        // Normalize elided snippets against text in the verified line range.
         var citedText = string.Join('\n', lines[(lineStart - 1)..lineEnd]);
         return (governingHeading ?? heading.Trim(), NormalizeSnippet(snippet, citedText));
     }
@@ -246,18 +266,21 @@ public static class PackagedDocumentationPolicy
             return snippet;
         }
 
+        // Consider elision expansion only when the snippet is not already an exact substring.
         var elidedSnippet = snippet.Replace("…", "...", StringComparison.Ordinal);
         if (!elidedSnippet.Contains("...", StringComparison.Ordinal))
         {
             return snippet;
         }
 
+        // Require multiple nonempty fragments before attempting an ordered match.
         var fragments = elidedSnippet.Split("...", StringSplitOptions.RemoveEmptyEntries);
         if (fragments.Length < 2)
         {
             return snippet;
         }
 
+        // Match fragments in order without moving backwards or inventing text.
         var start = -1;
         var end = 0;
         foreach (var fragment in fragments)
@@ -272,12 +295,14 @@ public static class PackagedDocumentationPolicy
             end = index + fragment.Length;
         }
 
+        // Keep the expanded source span only within the presentation character cap.
         var canonical = citedText[start..end];
         return canonical.Length <= 500 ? canonical : snippet;
     }
 
     private static bool TryGetMarkdownHeading(string line, out string heading)
     {
+        // Count leading ATX heading markers after trimming line whitespace.
         var candidate = line.Trim();
         var markerLength = 0;
         while (markerLength < candidate.Length && candidate[markerLength] == '#')
@@ -285,6 +310,7 @@ public static class PackagedDocumentationPolicy
             markerLength++;
         }
 
+        // Accept only one-to-six heading markers followed by a space.
         if (markerLength is >= 1 and <= 6
             && markerLength < candidate.Length
             && candidate[markerLength] == ' ')

@@ -31,6 +31,8 @@ public sealed class LocalTextCrossEncoderTests
         Assert.Equal(104, overflow.InputIds[^2]);
         var otherDocument = LocalTextCrossEncoderEngine.Encode(tokenizer, string.Join(' ', Enumerable.Repeat("a", 252)), "b");
         Assert.False(overflow.InputIds.SequenceEqual(otherDocument.InputIds));
+
+        // Compare literal separator text with the tokenizer's canonical pair framing.
         var literal = LocalTextCrossEncoderEngine.Encode(tokenizer, "a [SEP] a", "a");
         Assert.All(literal.TokenTypeIds[..^2], value => Assert.Equal(0, value));
         var first = tokenizer.EncodeToIds("a [SEP] a", addSpecialTokens: false);
@@ -83,6 +85,8 @@ public sealed class LocalTextCrossEncoderTests
         Assert.Equal(128, pair.UsedQueryTokenCount);
         Assert.Equal(254, pair.DocumentTokenCount);
         Assert.Equal(385, pair.InputIds.Length);
+
+        // Compare task-intent handling before checking the preserved query ends and document tokens.
         var withHistory = LocalTextCrossEncoderEngine.Encode(tokenizer, query, document, useRecallQuery: true, taskIntent: string.Join(' ', Enumerable.Repeat("b", 300)));
         Assert.Equal(pair.InputIds, withHistory.InputIds);
         var followup = LocalTextCrossEncoderEngine.Encode(tokenizer, "a", "a", useRecallQuery: true, taskIntent: "b");

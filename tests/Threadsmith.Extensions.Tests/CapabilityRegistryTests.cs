@@ -202,6 +202,7 @@ public sealed class CapabilityRegistryTests
             input,
             new ToolExecutionContext(ToolInvocationId.New(), default, default, MakeInvocationContext()),
             CancellationToken.None);
+
         // The result envelope holds a JsonElement (host-owned) plus host-owned provenance sources; no
         // extension type from the collectible context is reachable from the returned object graph.
         Assert.False(result.Value is IThreadsmithExtension);
@@ -217,6 +218,7 @@ public sealed class CapabilityRegistryTests
     public async Task Extension_failure_during_invocation_keeps_host_functional()
     {
         var (host, generation) = await LoadSampleAsync();
+
         // Drive a proxy against a throwing capability to prove the host stays operational after an
         // extension tool throws (M7 exit criterion). The proxy propagates the exception; the host's
         // tool pipeline classifies it as ExecutionFailure (plan-08).
@@ -234,6 +236,7 @@ public sealed class CapabilityRegistryTests
                 input,
                 new ToolExecutionContext(ToolInvocationId.New(), default, default, MakeInvocationContext()),
                 CancellationToken.None));
+
         // The host registry is unaffected and the sample tool is still resolvable.
         Assert.NotNull(host.Capabilities.Get("sample_echo"));
     }

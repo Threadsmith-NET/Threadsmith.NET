@@ -23,6 +23,7 @@ public sealed partial class SecurityPolicyConfigurationTests
             Environment.SetEnvironmentVariable("THREADSMITH_STATE_ROOT", "relative-state");
             Assert.Throws<InvalidOperationException>(() => ConfigurationBootstrap.ResolvePaths(_paths.RepositoryRoot));
 
+            // Ordinary configuration values must not replace the process-owned storage override.
             Environment.SetEnvironmentVariable("THREADSMITH_STATE_ROOT", null);
             Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), HostStoragePaths.GetFolderPath(Environment.SpecialFolder.UserProfile));
             File.WriteAllText(_paths.RepositoryConfiguration, """{"STATE_ROOT":"repository-cannot-redirect-profile"}""");

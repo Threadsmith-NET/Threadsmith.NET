@@ -53,6 +53,8 @@ public sealed class EditAnalysisConfigurationTests
         Assert.Equal(123, options.PreEditCheckWaitMilliseconds);
         Assert.Equal(1234, options.CandidateLifetimeMilliseconds);
         Assert.Equal(4567, options.FinalFeedbackWaitMilliseconds);
+
+        // Check the fallback policy independently of the configured limits.
         var defaults = HostFoundation.LoadOperationalLimits(new ConfigurationBuilder().Build()).Semantic.EditAnalysis;
         Assert.True(defaults.Analyzers.Enabled);
         Assert.Equal(5000, defaults.PreEditCheckWaitMilliseconds);
@@ -61,6 +63,8 @@ public sealed class EditAnalysisConfigurationTests
         Assert.Equal(0, defaults.MaximumRetainedDiagnostics);
         Assert.Equal(0, defaults.MaximumReportedDiagnostics);
         Assert.Equal(0, defaults.MaximumCachedProjects);
+
+        // Compare the captured policy with a fresh binding after configuration changes.
         var captured = new DiagnosticReportingPolicy(options);
         configuration["limits:semantic:editAnalysis:excludedDiagnosticIds:0"] = "CS4014";
         Assert.False(captured.ShouldReport("CS0246", DiagnosticSeverity.Error));

@@ -53,6 +53,7 @@ public sealed class GitProcessTests
             async (owned, _) =>
             {
                 Assert.Equal("child-ready", await owned.StandardOutput.ReadLineAsync(TestContext.Current.CancellationToken));
+
                 // Do not cancel this read with the operation: EOF proves descendants released
                 // the inherited output pipe, rather than merely cancelling our own reader.
                 drain = GitProcess.ReadBoundedAsync(owned.StandardOutput, 64, TestContext.Current.CancellationToken);

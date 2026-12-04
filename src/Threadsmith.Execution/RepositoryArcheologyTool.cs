@@ -76,6 +76,8 @@ public sealed class RepositoryArcheologyTool : Tool<RepositoryArcheologyInput, R
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(prompts);
         _prompts = prompts;
+
+        // Narrow the ordinary child execution budget and output limits for this read-only investigation.
         var inherited = options.EffectiveChildBudget;
         var budget = inherited.EnforceLimits ? inherited : new AgentResourceBudget();
         _budget = budget with
@@ -205,6 +207,8 @@ public sealed class RepositoryArcheologyTool : Tool<RepositoryArcheologyInput, R
             var childParent = context with { Invocation = context.Invocation with { IntelligenceRun = scope } };
             var snapshotId = context.Invocation.ModelVisibleToolSnapshotId
                 ?? throw new InvalidOperationException("Archeology requires the initiating model request snapshot.");
+
+            // Derive child tools from the initiating snapshot plus explicitly admitted history inspection.
             var parentRegistrations = _snapshots.Resolve(snapshotId, context.SessionId, context.RunId);
             var history = _registry.GetRegistrations(context.SessionId, assignment.ChildRunId, childParent.Invocation)
                 .Where(registration => registration.Implementation is GitLogTool or GitShowTool or GitDiffTool);
@@ -237,6 +241,8 @@ public sealed class RepositoryArcheologyTool : Tool<RepositoryArcheologyInput, R
                 var checkpoint = await _coordinator.StartAsync(plan, runner, linked.Token);
                 var projection = _projector.Project(plan, checkpoint);
                 var outcome = checkpoint.ChildOutcomes.SingleOrDefault();
+
+                // Build bounded references from actual child tool observations rather than child prose.
                 var metadata = new List<Evidence>();
                 foreach (var id in (outcome?.DeliveredEvidenceIds ?? []).Take(24))
                 {

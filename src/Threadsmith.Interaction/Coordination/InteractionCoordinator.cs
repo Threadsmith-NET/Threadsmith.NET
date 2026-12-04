@@ -196,6 +196,8 @@ public sealed partial class InteractionCoordinator
                 starting && _surface.Surface is IStartupProgressSurface startup
                     ? startup.ShowStartupAsync(StartupBanner.Text, label, operation, token)
                     : _surface.ShowStatusUntilAsync(label, operation(token), token));
+
+        // Establish the conversation identity before attaching session-scoped projections.
         var startupResume = _startupSessionId is { } requestedSessionId
             ? await controller.ResumeSessionAsync(requestedSessionId, cancellationToken)
             : null;
@@ -280,6 +282,7 @@ public sealed partial class InteractionCoordinator
                 lifetime.Token);
         }
 
+        // Resolve repository trust and solution selection before waiting for startup semantics.
         InteractionRepositoryOpenWorkflowResult? activeRepository = null;
         if (!string.IsNullOrWhiteSpace(repositoryPath))
         {
@@ -341,6 +344,7 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Assemble initial status from the opened repository and completed semantic evidence.
         var snapshot = await controller.RenderAsync(lifetime.Token);
         var repositoryStatus = activeRepository?.Repository?.RepositoryPath
             ?? snapshot.RepositoryPath
@@ -428,6 +432,7 @@ public sealed partial class InteractionCoordinator
             await completedStartup.SetStartupProgressAsync(null, lifetime.Token);
         }
 
+        // Retain live activity and answer state separately from the completed startup presentation.
         var startupCompletedAt = DateTimeOffset.UtcNow;
         TaskCompletionSource? activityCompletion = null;
         TaskCompletionSource<string?>? renderedRunCompletion = null;
@@ -460,6 +465,8 @@ public sealed partial class InteractionCoordinator
                 var toolActivitiesChanged = false;
                 var nextActivity = currentActivity;
                 var nextSemanticActivityKey = currentSemanticActivityKey;
+
+                // Project the batch in event order, deferring surface writes and input handoffs.
                 foreach (var domainEvent in batch)
                 {
                     var refreshWorkspace = domainEvent switch
@@ -535,6 +542,7 @@ public sealed partial class InteractionCoordinator
                         handedOffSemanticEffects.Add(feedback.EffectId);
                     }
 
+                    // Resolve foreground activity while retaining independently tracked semantic checks.
                     SemanticActivityKey? incomingSemanticActivityKey = null;
                     InteractionActivity? incomingActivity;
                     if (domainEvent is SemanticCheckStarted semanticStarted)
@@ -623,6 +631,7 @@ public sealed partial class InteractionCoordinator
                         };
                     }
 
+                    // Convert transcript deltas into ordered answer, reasoning, and event output.
                     var toolProgress = domainEvent is ToolInvocationCompleted completedTool && agents is not null
                         ? await agents.GetToolProgressAsync(completedTool.ToolInvocationId, true, token) : null;
                     var previousLength = transcript.Length;
@@ -722,6 +731,7 @@ public sealed partial class InteractionCoordinator
                         }
                     }
 
+                    // Reconcile foreground activity after determining whether this event emitted output.
                     var activityEnded = PresentationActivityRules.EndsTransientActivity(
                             domainEvent,
                             emittedModelOutput)
@@ -813,6 +823,7 @@ public sealed partial class InteractionCoordinator
                     }
                 }
 
+                // Join the outgoing activity display before publishing the batch's output.
                 try
                 {
                     if (activityCompletion is not null
@@ -1761,6 +1772,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Submit conversation work only after host commands have been consumed or translated.
                 using var operation = CancellationTokenSource.CreateLinkedTokenSource(
                     lifetime.Token,
                     input.OperationCancellationToken);
@@ -2035,6 +2047,8 @@ public sealed partial class InteractionCoordinator
                     }
 
                     _ = await waitTask;
+
+                    // Join terminal event rendering before returning control to the ordinary composer.
                     var renderingTask = renderedRunCompletion.Task.WaitAsync(operation.Token);
                     var completedTask = await Task.WhenAny(renderingTask, drainTask);
                     if (completedTask == drainTask)
@@ -2105,6 +2119,7 @@ public sealed partial class InteractionCoordinator
                 _ = await controller.CancelActiveRunAsync(CancellationToken.None);
             }
 
+            // Complete presentation waiters and channels before joining the remaining display work.
             activityCompletion?.TrySetResult();
             renderedRunCompletion?.TrySetResult(null);
             var finalActivityDisplayTask = activityDisplayTask ?? Task.CompletedTask;
@@ -2515,6 +2530,7 @@ public sealed partial class InteractionCoordinator
             return false;
         }
 
+        // Apply the selected model and report reasoning fallback separately from persistence failure.
         var result = await _presenter.SelectActiveModelAsync(
             models[selected].Profile.Id,
             cancellationToken);
@@ -2901,6 +2917,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Resolve exact profile and capability identities before constructing the management request.
         var profileIndex = action is McpManagementAction.ReadResource or McpManagementAction.GetPrompt ? 2 : 1;
         var profileId = parts.ElementAtOrDefault(profileIndex);
         if (action != McpManagementAction.List && string.IsNullOrWhiteSpace(profileId))
@@ -2957,6 +2974,7 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Confirm identity-changing actions against the inspected profile's endpoint identity.
         var confirmed = false;
         const bool allowLocalCleanup = false;
         var revokeBeforeSwitch = false;
@@ -3009,6 +3027,7 @@ public sealed partial class InteractionCoordinator
             confirmed = true;
         }
 
+        // Admit trailing arguments only for resource reads and prompt retrieval, rejecting duplicate keys.
         var argumentStart = action == McpManagementAction.ListCapabilities && capabilityKind is not null
             ? capabilityIndex + 1
             : requiresCapability ? capabilityIndex + 1 : profileIndex + 1;
@@ -4880,6 +4899,7 @@ public sealed partial class InteractionCoordinator
                 }
             }
 
+            // Delegate trust and solution selection to the shared repository-opening workflow.
             var result = await controller.OpenRepositoryWorkflowAsync(
                 repositoryPath,
                 ReadTrustAsync,
@@ -4958,6 +4978,7 @@ public sealed partial class InteractionCoordinator
             return InteractiveDecisionResult.ContinueWaiting;
         }
 
+        // Match the loaded review to its event before presenting or applying the staged set.
         if (staged.ApprovalId != approvalId
             || staged.MutationSet.RequiredApproval != decision.RequiredApproval)
         {
@@ -5080,6 +5101,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Apply the validated level through active selection when available, otherwise session preferences.
         var result = !_activeModelSelectionAvailable
             ? null
             : await _presenter.SetActiveReasoningAsync(level, cancellationToken);

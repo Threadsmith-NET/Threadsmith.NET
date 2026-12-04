@@ -232,6 +232,7 @@ public sealed class UnloadProcedure
             }
         }
 
+        // Release generation-owned state and verify collection within a separate cleanup budget.
         var drainWait = _timeProvider.GetUtcNow() - drainStart;
         using var cleanupDeadline = new CancellationTokenSource(_cleanupTimeout, _timeProvider);
         using var cleanupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cleanupDeadline.Token);
@@ -295,6 +296,7 @@ public sealed class UnloadProcedure
 
     private async Task ReleaseGenerationAsync(ExtensionGeneration generation, CancellationToken cancellationToken)
     {
+        // Retire credential access before invoking extension deactivation.
         cancellationToken.ThrowIfCancellationRequested();
         generation.SecretRetirementCompletion ??= ObserveCleanup(generation.SecretRetirement.CancelAsync());
         try
@@ -311,6 +313,7 @@ public sealed class UnloadProcedure
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Resume or start deactivation, retaining unfinished work for a later unload attempt.
         if (generation.Instance is not null)
         {
             generation.State = ExtensionLifecycleState.Deactivating;
@@ -329,6 +332,7 @@ public sealed class UnloadProcedure
             generation.Instance = null;
         }
 
+        // Cancel lifetime-owned work after the deactivation callback completes.
         cancellationToken.ThrowIfCancellationRequested();
         generation.LifetimeCancellationCompletion ??= ObserveCleanup(generation.Lifetime.CancelAsync());
         try
@@ -343,6 +347,7 @@ public sealed class UnloadProcedure
             }
         }
 
+        // Remove host registrations before requesting collectible-context unload.
         cancellationToken.ThrowIfCancellationRequested();
         _capabilities.RemoveGeneration(generation.GenerationId);
         generation.ClearCapabilities();

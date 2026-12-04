@@ -177,6 +177,7 @@ internal static partial class InteractionPresentationFormatter
             lines.AddRange(buildLines.Skip(1));
         }
 
+        // Attach optional expanded output after the ordinary detail and progress lines.
         memorySummary = null;
         if (IsBuiltInMemoryTool(started, source)
             && GetMemoryOutput(started, completed, maximumInspectionCharacters, out memorySummary) is { } memoryOutput)
@@ -909,6 +910,7 @@ internal static partial class InteractionPresentationFormatter
                 return null;
             }
 
+            // Keep an uncommitted addition distinct from returned or successfully stored memories.
             if (started.ToolName == "memories"
                 && outcome.GetString() == "reconciliationRequired"
                 && root.TryGetProperty("Action", out var memoryAction)
@@ -977,6 +979,7 @@ internal static partial class InteractionPresentationFormatter
                 return PrepareMemoryOutput(output.ToString().TrimEnd(), maximumInspectionCharacters);
             }
 
+            // Render validated memory entries only after handling investigation-checklist responses.
             foreach (var entry in entries.EnumerateArray())
             {
                 if (entry.ValueKind != JsonValueKind.Object
@@ -1141,6 +1144,7 @@ internal static partial class InteractionPresentationFormatter
             return;
         }
 
+        // Mark changed lines and their surrounding context before emitting compacted output.
         var keep = new bool[body.Count];
         var hasChangedLine = false;
         for (var index = 0; index < body.Count; index++)
@@ -1169,6 +1173,7 @@ internal static partial class InteractionPresentationFormatter
             return;
         }
 
+        // Collapse each omitted run into one marker while preserving retained line order.
         var hidden = 0;
         for (var index = 0; index < body.Count; index++)
         {
@@ -1726,6 +1731,7 @@ internal static partial class InteractionPresentationFormatter
             AppendAnalyzerAnalysisLines(lines, analysis);
         }
 
+        // Deliver bounded findings only while the evidence remains current.
         if (!analysis.Obsolete)
         {
             var findingsShown = 0;
@@ -1749,6 +1755,7 @@ internal static partial class InteractionPresentationFormatter
             }
         }
 
+        // Disclose producer scope and bounded omissions independently of the findings shown.
         var scope = !includeCompiler
             ? "Scope: optional analyzer findings in owned documents; compiler analysis, build and tests are separate"
             : !includeAnalyzers || analysis.Analyzers.Status == "disabled"

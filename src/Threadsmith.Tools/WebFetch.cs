@@ -643,6 +643,7 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
                 throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "The direct fetch target was not explicitly authorized.");
             }
 
+            // Resolve and pin a public endpoint separately for each admitted redirect hop.
             using var client = await CreatePinnedClientAsync(current, cancellationToken);
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
             request.Headers.UserAgent.ParseAdd("Threadsmith.NET/1.0");
@@ -677,6 +678,7 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
                 throw new WebFetchException(WebFetchFailureKind.TransportFailure, $"The public endpoint returned HTTP {(int)response.StatusCode}.");
             }
 
+            // Admit textual media before reading compressed bytes and applying the independent decoded-byte bound.
             var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant()
                 ?? throw new WebFetchException(WebFetchFailureKind.UnsupportedContent, "A declared textual media type is required.");
             ValidateMediaType(mediaType);
@@ -955,6 +957,8 @@ public static class WebReadableTextExtractor
         while (index < end)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Extend a chunk across a nearby entity terminator before decoding its text.
             var chunkEnd = Math.Min(index + chunkCharacters, end);
             if (chunkEnd < end)
             {
@@ -1167,6 +1171,7 @@ public sealed class WebContentFetcher : IWebContentFetcher
                 throw new WebFetchException(WebFetchFailureKind.UnsupportedContent, "The textual response contained invalid encoded bytes.", exception);
             }
 
+            // Validate decoded content against its declared media type before bounded readable-text extraction.
             deadline.Token.ThrowIfCancellationRequested();
             ValidateDecodedContent(source, transport.MediaType);
             (var text, var title, var truncated) = WebReadableTextExtractor.Extract(

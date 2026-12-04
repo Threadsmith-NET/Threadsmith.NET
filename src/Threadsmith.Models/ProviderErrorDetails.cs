@@ -40,6 +40,7 @@ internal static class ProviderErrorDetails
                 throw;
             }
 
+            // Read one byte beyond the limit to detect bodies that must be omitted.
             await using var stream = opened;
             var bytes = new byte[MaximumBytes + 1];
             var count = 0;
@@ -62,6 +63,7 @@ internal static class ProviderErrorDetails
                 count += read;
             }
 
+            // Parse only complete bounded bodies; keep omission separate from explanatory text.
             if (count > MaximumBytes)
             {
                 details = new(string.Empty, "Error body: truncated (omitted)");
@@ -92,6 +94,7 @@ internal static class ProviderErrorDetails
             }
         }
 
+        // Preserve status and allowlisted correlation metadata even when the body is unavailable.
         cancellationToken.ThrowIfCancellationRequested();
         var metadata = details.Metadata;
         if (headerRequestId is not null && !metadata.Contains("Request ID:", StringComparison.Ordinal))
@@ -203,6 +206,7 @@ internal static class ProviderErrorDetails
             message = message[..(MaximumBytes - TruncationMarker.Length)] + TruncationMarker;
         }
 
+        // Collect only allowlisted identifiers separately from the explanatory message.
         var metadata = string.Empty;
         Add("Code", error("code"));
         Add("Type", error("type") ?? root("error_type"));

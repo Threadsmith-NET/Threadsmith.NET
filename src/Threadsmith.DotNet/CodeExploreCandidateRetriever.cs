@@ -32,6 +32,7 @@ internal static class CodeExploreCandidateRetriever
             _ = allowed.Add(entry);
         }
 
+        // Merge independent retrieval channels while retaining the strongest tier, score, and combined reasons.
         var candidates = new Dictionary<CodeExploreDeclarationCatalogEntry, CodeExploreRetrievedCandidate>();
         AddIndexedCandidates(
             candidates,
@@ -298,6 +299,7 @@ internal static class CodeExploreCandidateRetriever
                 }
             }
 
+            // Bound fuzzy names by distance before expanding their allowed declaration postings.
             foreach (var match in matchingNames
                 .OrderBy(item => item.Distance)
                 .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)

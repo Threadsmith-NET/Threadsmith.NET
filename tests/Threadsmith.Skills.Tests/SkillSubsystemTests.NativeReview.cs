@@ -54,6 +54,8 @@ public sealed partial class SkillSubsystemTests
         Assert.Equal(SkillInvocationStatus.Failed, failed.Status);
         Assert.Contains("Review unavailable", failed.Response, StringComparison.Ordinal);
         Assert.NotNull(failed.OutputJson);
+
+        // Change the host selection before resuming to verify the invocation retains its original model.
         current = other;
         var completed = await workflow.ResumeAsync(failed.InvocationId);
 

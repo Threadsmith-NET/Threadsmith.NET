@@ -211,6 +211,8 @@ public static class HeadlessMutationPollingTests
                     Assert.Equal(_sessionId, review.SessionId);
                     Assert.Equal(_mutationSetId, review.MutationSetId);
                     Reviews++;
+
+                    // Finish the run before returning a stale or unavailable review.
                     if (_scenario != "current")
                     {
                         _completion.TrySetResult(true);

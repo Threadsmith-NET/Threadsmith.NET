@@ -79,6 +79,7 @@ public static class ContextUsageFormatterTests
         Assert.DoesNotContain(output, character => character is (< ' ' and not '\n' and not '\t') or (>= '\u007f' and <= '\u009f'));
         Assert.Equal("first\r\nsecond λ\u009dtitle\u009c\u001b[2J", item.Text);
 
+        // Round-trip both event representations before applying presentation encoding again.
         IDomainEvent expected = new MemoriesIncluded(SessionId.New(), DateTimeOffset.UtcNow, RunId.New(), [item]);
         var durable = Assert.IsType<MemoriesIncluded>(DomainEventJson.Deserialize(
             DomainEventJson.GetDiscriminator(expected), expected.SchemaVersion, DomainEventJson.Serialize(expected)));

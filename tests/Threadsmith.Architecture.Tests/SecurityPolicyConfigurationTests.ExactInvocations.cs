@@ -72,6 +72,8 @@ public sealed partial class SecurityPolicyConfigurationTests
         var tool = ToolRuntimePolicy.ApplyCeiling(registration.Tool, policy);
         Assert.Equal(expected, tool.Definition.NumberOfExactToolInvocationsPerTurn);
         Assert.Same(registration.Tool, registry.GetRegistration("list_files").Tool);
+
+        // Exercise repeat admission using the effective limit without changing the registration.
         var history = new ToolCallHistory();
         for (var index = 0; index < Math.Max(1, expected); index++)
         {

@@ -177,6 +177,8 @@ public sealed class SqliteManagedRepositoryMemoryStoreTests
         {
             Store.Dispose();
             SqliteConnection.ClearAllPools();
+
+            // Validate exact fixture ownership before recursively deleting its directory.
             var expectedParent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
             var actualParent = Directory.GetParent(_directory)?.FullName;
             if (!string.Equals(actualParent, expectedParent, StringComparison.OrdinalIgnoreCase)

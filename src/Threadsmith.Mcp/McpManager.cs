@@ -74,6 +74,7 @@ public sealed class McpManager :
                 "MCP concurrent connection limit must be positive.");
         }
 
+        // Admit every profile and catalog-wide bound before creating per-profile runtime state.
         McpConnectionProfile[] profileArray = [.. profiles];
         foreach (var profile in profileArray)
         {
@@ -195,6 +196,7 @@ public sealed class McpManager :
             }
         }
 
+        // Reapply trusted auto-connect only after every live connection reaches a transition boundary.
         await AutoConnectAsync(cancellationToken);
     }
 
@@ -410,6 +412,7 @@ public sealed class McpManager :
             };
         }
 
+        // Bound concurrent startup after eligibility and already-connected checks succeed.
         state.ProjectedState = McpConnectionState.Connecting;
         state.LastTransitionAt = _timeProvider.GetUtcNow();
         await _connectionLimiter.WaitAsync(cancellationToken);
@@ -448,6 +451,7 @@ public sealed class McpManager :
                     connection.Status.Error ?? "MCP connection failed.");
             }
 
+            // Hand off the successful connection, retiring it if host registration fails.
             state.LastFailure = McpManagementFailureKind.None;
             state.LastOutcome = "Connected.";
             if (_connectedCallback is not null)
@@ -648,6 +652,7 @@ public sealed class McpManager :
             _policyBinding?.Validate(capturedPolicy);
         }
 
+        // Retrieve explicitly authorized content, then reject results from a changed capability generation.
         var result = await _adapter.ReadResourceAsync(
             state.Profile.Id,
             capability.Id,
@@ -694,6 +699,7 @@ public sealed class McpManager :
             _policyBinding?.Validate(capturedPolicy);
         }
 
+        // Retrieve the explicit prompt without adding it to context, then verify its generation remains active.
         var result = await _adapter.GetPromptAsync(
             state.Profile.Id,
             capability.Id,
@@ -807,6 +813,8 @@ public sealed class McpManager :
         }
 
         _ = await DisconnectCoreAsync(state, request with { Action = McpManagementAction.Disconnect }, cancellationToken);
+
+        // Retire the prior identity successfully before advancing the generation and reconnecting.
         McpIdentityMutationResult identityMutation;
         if (request.RevokeCurrentIdentityBeforeSwitch)
         {
@@ -1067,6 +1075,8 @@ public sealed class McpManager :
             .. _adapter.GetCapabilities(state.Profile.Id)
                 .OrderBy(capability => capability.Id, StringComparer.Ordinal),
         ];
+
+        // Advance management generation only when ordered capability identities or digests change.
         lock (state.CapabilitySnapshotGate)
         {
             var current = state.Capabilities;

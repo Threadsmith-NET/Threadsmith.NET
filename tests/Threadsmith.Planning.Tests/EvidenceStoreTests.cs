@@ -102,6 +102,8 @@ public static class EvidenceStoreTests
             ct);
         var firstPage = Assert.IsType<TextEvidenceReadResult>(first?.Page);
         var rest = await store.ReadPageAsync(item.SessionId, item.EvidenceId, metadata => !metadata.IsStale, firstPage.NextLine!.Value, null, firstPage.NextColumn!.Value, 20, ct);
+
+        // Invalidate the item before retrying with a line request that must never be parsed.
         store.QueueInvalidation(item.SessionId, "source", "changed", DateTimeOffset.UnixEpoch.AddSeconds(1));
         await store.ApplyInvalidationsAsync(item.SessionId, ct);
         var stale = await store.ReadPageAsync(item.SessionId, item.EvidenceId, metadata => !metadata.IsStale, 99, null, 1, 20, ct);

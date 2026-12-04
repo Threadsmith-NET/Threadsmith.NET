@@ -14,6 +14,7 @@ public static class HookDescriptorValidator
         IEnumerable<HookHandlerDescriptor> descriptors,
         HookResourceLimits? resourceLimits = null)
     {
+        // Validate resource settings and reject an oversized declaration set.
         ArgumentNullException.ThrowIfNull(descriptors);
         var options = resourceLimits ?? new();
         options.Validate();
@@ -23,6 +24,7 @@ public static class HookDescriptorValidator
             throw new ArgumentOutOfRangeException(nameof(descriptors), "The configured hook handler limit was exceeded.");
         }
 
+        // Normalize authority and deterministically order unique handler identities.
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         HookHandlerDescriptor[] normalized = [.. source.Select(descriptor => NormalizeOne(descriptor, options))
             .OrderBy(descriptor => descriptor.Priority)
@@ -32,6 +34,8 @@ public static class HookDescriptorValidator
             .Select(descriptor => ids.Add(descriptor.Identity.Id.Value)
                 ? descriptor
                 : throw new ArgumentException($"Duplicate hook handler id '{descriptor.Identity.Id}'.", nameof(descriptors)))];
+
+        // Account for every enabled handler's complete timeout budget, including configured retries.
         var aggregateSeconds = normalized.Where(descriptor => descriptor.Enabled)
             .Sum(descriptor => descriptor.Limits.Timeout.TotalSeconds * ((long)descriptor.Limits.MaximumRetries + 1));
         if (aggregateSeconds > TimeSpan.FromMilliseconds(options.MaximumAggregateTimeoutMilliseconds).TotalSeconds)
@@ -46,6 +50,8 @@ public static class HookDescriptorValidator
     public static HookConfigurationDigest ComputeDigest(HookHandlerDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
+
+        // Canonicalize authority-relevant fields, including point and secret-reference ordering.
         var digestInput = new
         {
             descriptor.SchemaVersion,
@@ -64,6 +70,8 @@ public static class HookDescriptorValidator
             descriptor.Idempotent,
             descriptor.Priority,
         };
+
+        // Fingerprint canonical input for exact approval and managed-grant matching.
         var bytes = JsonSerializer.SerializeToUtf8Bytes(digestInput);
         return new HookConfigurationDigest(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
     }
@@ -79,6 +87,7 @@ public static class HookDescriptorValidator
 
     private static HookHandlerDescriptor NormalizeOne(HookHandlerDescriptor descriptor, HookResourceLimits options)
     {
+        // Reject unsupported schema, empty identity/target, and excessive declaration metadata.
         ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.Identity.Id.Value);
         ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.Identity.Version);
@@ -97,6 +106,7 @@ public static class HookDescriptorValidator
             throw new ArgumentException("Hook identity, target, or secret-reference bounds are invalid.", nameof(descriptor));
         }
 
+        // Reject unusable execution limits and overflowing retry counts.
         var limits = descriptor.Limits;
         if (limits.Timeout <= TimeSpan.Zero
             || limits.MaximumInputBytes <= 0
@@ -107,6 +117,7 @@ public static class HookDescriptorValidator
             throw new ArgumentException("Hook resource limits are invalid.", nameof(descriptor));
         }
 
+        // Canonicalize collections while keeping repository authority advisory and fail-open.
         HookPoint[] points = [.. descriptor.HookPoints.Distinct().OrderBy(point => point)];
         string[] secrets = [.. descriptor.SecretReferences.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
         var normalized = descriptor with
@@ -120,6 +131,8 @@ public static class HookDescriptorValidator
                 ? HookFailureMode.FailOpen
                 : descriptor.RequestedFailureMode,
         };
+
+        // Bind the final normalized authority snapshot to its configuration identity.
         return normalized with
         {
             Identity = normalized.Identity with { ConfigurationDigest = ComputeDigest(normalized) },
@@ -153,6 +166,7 @@ public sealed class HookPolicyEvaluator
             return HookEligibilityDecision.Ineligible("disabled-or-point-not-declared");
         }
 
+        // Repository hooks require exact approval and never acquire managed-blocking authority.
         if (descriptor.Scope == HookHandlerScope.Repository)
         {
             if (string.IsNullOrWhiteSpace(repositoryIdentity))
@@ -177,6 +191,7 @@ public sealed class HookPolicyEvaluator
                 descriptor.SecretReferences);
         }
 
+        // A trusted identity/point grant can elevate only an eligible pre-action boundary.
         var grant = _grants.FirstOrDefault(candidate =>
             candidate.HandlerIdentity == descriptor.Identity
             && candidate.HookPoints.Contains(point));
@@ -187,6 +202,7 @@ public sealed class HookPolicyEvaluator
                 descriptor.SecretReferences);
         }
 
+        // Intersect data and secret access with the grant while retaining its denial-code authority.
         return new HookEligibilityDecision(
             true,
             HookAuthority.ManagedBlocking,

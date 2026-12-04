@@ -184,6 +184,8 @@ internal sealed class RepositoryMemoryEditModal : Modal
         _fits = height > 0;
         var saveTop = editorTop + height;
         var cancelTop = Math.Min(view.Size.Height, saveTop + saveRows.Length);
+
+        // Derive pointer targets from the same wrapped controls and editor allocation used for painting.
         _editorBounds = new Rect(left, top + editorTop, view.Size.Width, height);
         _saveBounds = ControlBounds(ModalFrame.Wrap(saveLabel, view.Size.Width), left, top + saveTop, view.Size.Height - saveTop);
         _cancelBounds = ControlBounds(cancelRows, left, top + cancelTop, view.Size.Height - cancelTop);

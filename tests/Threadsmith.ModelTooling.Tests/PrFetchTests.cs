@@ -49,6 +49,8 @@ public sealed class PrFetchTests
         Assert.Equal(result.Value.Page, captured.Page);
         Assert.Equal(captured.Page.Files.Count, result.Value.ChangedFileCount);
         Assert.Equal(3, handler.Requests);
+
+        // Check the published tool contract independently of account routing and captured evidence.
         using var schema = JsonDocument.Parse(tool.Definition.InputSchema.JsonSchema);
         Assert.True(schema.RootElement.GetProperty("required").EnumerateArray().Select(item => item.GetString()).ToHashSet(StringComparer.Ordinal).SetEquals(["kind", "url"]));
         var kindSchema = schema.RootElement.GetProperty("properties").GetProperty("kind");
@@ -191,6 +193,7 @@ public sealed class PrFetchTests
         Assert.Equal(0, handler.DiffRequests);
         Assert.Equal(2, handler.MetadataRequests);
 
+        // Request diff evidence separately to verify inventory acquisition cannot satisfy its cache identity.
         var full = await tool.ExecuteAsync(input with { Kind = PrFetchKind.Diff }, context);
         Assert.False(full.Value.CacheHit);
         Assert.NotEqual(pages[0].SnapshotId, full.Value.SnapshotId);
@@ -335,6 +338,7 @@ public sealed class PrFetchTests
         var requests = handler.Requests;
         var resolutions = secrets.Calls;
 
+        // Reuse the captured snapshot across run identities with unchanged authorization.
         var sameScopeChild = parent with
         {
             RunId = RunId.New(),
@@ -346,6 +350,7 @@ public sealed class PrFetchTests
         Assert.Equal(requests, handler.Requests);
         Assert.Equal(resolutions, secrets.Calls);
 
+        // Change path authority to require a separately scoped acquisition.
         var restrictedChild = parent with
         {
             RunId = RunId.New(),
@@ -376,6 +381,7 @@ public sealed class PrFetchTests
             input with { SnapshotId = first.SnapshotId },
             parent with { Invocation = disjointChild.Invocation }));
 
+        // Replace the parent's generation and reject its superseded snapshot identity.
         var refreshed = await tool.ExecuteAsync(input with { Refresh = true }, parent);
         Assert.NotEqual(first.SnapshotId, refreshed.Value.SnapshotId);
         await Assert.ThrowsAsync<ToolArgumentValidationException>(() => tool.ExecuteAsync(
@@ -427,6 +433,8 @@ public sealed class PrFetchTests
 #pragma warning disable VSTHRD003 // Observe the caller task started above after cancelling its wait.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
 #pragma warning restore VSTHRD003
+
+        // Release shared acquisition after the cancelled waiter has exited.
         handler.Release.TrySetResult();
         var result = await second;
         Assert.True(result.Value.CacheHit);

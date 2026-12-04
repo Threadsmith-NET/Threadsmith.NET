@@ -42,6 +42,7 @@ public sealed class RepositoryCommitObserver : IRepositoryCommitObserver
             commonDirectory = Path.GetFullPath((await File.ReadAllTextAsync(commonFile, cancellationToken)).Trim(), gitDirectory);
         }
 
+        // Track reflog subscriptions and byte checkpoints, treating notification loss as uncertainty.
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var roots = new[] { Path.Combine(gitDirectory, "logs"), Path.Combine(commonDirectory, "logs", "refs") }.Distinct(comparer).ToArray();
         var observations = new Dictionary<string, IRepositoryDirectoryObservation>(comparer);
@@ -112,6 +113,7 @@ public sealed class RepositoryCommitObserver : IRepositoryCommitObserver
                 observation?.Dispose();
             }
 
+            // Retain bounded tail checkpoints so renamed logs can resume without replaying history.
             foreach (var file in positions.Keys.Where(file => comparer.Equals(file, path) || file.StartsWith(path + Path.DirectorySeparatorChar, comparison)).ToArray())
             {
                 if (positions.Remove(file, out var offset) && tails.Remove(file, out var tail) && tail.Length > 0)
@@ -238,6 +240,7 @@ public sealed class RepositoryCommitObserver : IRepositoryCommitObserver
                     continue;
                 }
 
+                // Advance checkpoints only at complete lines, bounding each candidate creation record.
                 positions[path] = offset;
                 stream.Position = offset;
                 var buffer = new byte[4096];
@@ -368,6 +371,7 @@ public sealed class RepositoryCommitObserver : IRepositoryCommitObserver
             return null;
         }
 
+        // Confirm the reflog claim against the commit timestamp and expected parent relationship.
         var commit = repository.Lookup<Commit>(metadata[1]);
         if (commit is null || commit.Committer.When.ToUnixTimeSeconds() != timestamp)
         {

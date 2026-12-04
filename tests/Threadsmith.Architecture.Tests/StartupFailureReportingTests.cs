@@ -38,6 +38,7 @@ public static class StartupFailureReportingTests
                 backend);
             try
             {
+                // Wait for the acknowledgement UI without releasing the startup runner.
                 var output = string.Empty;
                 while (!output.Contains("press Enter to exit", StringComparison.Ordinal))
                 {
@@ -49,6 +50,8 @@ public static class StartupFailureReportingTests
 
                 Assert.Contains("Full error shown on exit.", output, StringComparison.Ordinal);
                 Assert.Equal(string.Empty, error.ToString());
+
+                // Acknowledge the failure so diagnostics can reach the restored console.
                 backend.FeedInput("\r");
                 Assert.Equal(reportedFailure ? 2 : 1, await run);
                 Assert.Contains(context, error.ToString(), StringComparison.Ordinal);

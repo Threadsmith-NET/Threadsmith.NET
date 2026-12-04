@@ -31,6 +31,7 @@ public sealed class AtomicFileWriterTests
             if (validations == 3)
             {
                 var pending = Assert.Single(Directory.GetFiles(parent, "*.tmp"));
+
                 // Reading with exclusive sharing also proves the writer has closed its stream.
                 using var stream = new FileStream(pending, FileMode.Open, FileAccess.Read, FileShare.None);
                 using var memory = new MemoryStream();

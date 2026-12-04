@@ -201,12 +201,15 @@ public sealed partial class SkillSubsystemTests
         var provider = new FileSkillTrustPolicyProvider(path, new SkillTrustPolicySnapshot(), limits);
         await provider.SetEnabledAsync(candidate, true);
         var original = await File.ReadAllTextAsync(path);
+
+        // Exceed the entry limit without replacing the persisted policy or active snapshot.
         var other = candidate with { Provenance = candidate.Provenance with { Scope = SkillScope.User } };
         await Assert.ThrowsAsync<InvalidDataException>(() => provider.SetEnabledAsync(other, true));
         Assert.Equal(original, await File.ReadAllTextAsync(path));
         Assert.Single(provider.Snapshot.EnabledSelectors);
         Assert.Single(new FileSkillTrustPolicyProvider(path, new SkillTrustPolicySnapshot(), limits).Snapshot.EnabledSelectors);
 
+        // Exercise the serialized byte ceiling independently of the policy entry limit.
         var tinyPath = Path.Combine(package.Root, "tiny-policy.json");
         var tiny = new FileSkillTrustPolicyProvider(tinyPath, new SkillTrustPolicySnapshot(), new PolicyStoreResourceLimits { MaximumPolicyFileBytes = 1 });
         await Assert.ThrowsAsync<InvalidDataException>(() => tiny.SetEnabledAsync(candidate, true));
@@ -383,6 +386,8 @@ public sealed partial class SkillSubsystemTests
         Assert.DoesNotContain("inputJson", tool.Definition.InputSchema.JsonSchema, StringComparison.Ordinal);
         Assert.Contains("invocationId", tool.Definition.OutputSchema.JsonSchema, StringComparison.Ordinal);
         Assert.Contains("payloadJson", tool.Definition.OutputSchema.JsonSchema, StringComparison.Ordinal);
+
+        // Compare the host-owned result envelope with the model-facing payload projection.
         var hostResultJson = JsonSerializer.Serialize(execution.Value);
         Assert.Contains("\"invocationId\":\"", hostResultJson, StringComparison.Ordinal);
         Assert.Contains("\"status\":\"Completed\"", hostResultJson, StringComparison.Ordinal);

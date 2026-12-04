@@ -93,6 +93,7 @@ public sealed class DiagnosticBundleGenerator
         DiagnosticBundleInputs inputs,
         CancellationToken cancellationToken = default)
     {
+        // Validate the inputs and reject disabled bundle generation.
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(inputs);
         if (!options.Enabled)
@@ -100,6 +101,7 @@ public sealed class DiagnosticBundleGenerator
             throw new InvalidOperationException("Diagnostic bundle generation is disabled by configuration.");
         }
 
+        // Prepare the archive path and aggregate generation statistics.
         var directory = options.Directory;
         Directory.CreateDirectory(directory);
         var now = _timeProvider.GetUtcNow();
@@ -108,13 +110,18 @@ public sealed class DiagnosticBundleGenerator
         var entries = new List<DiagnosticBundleEntry>();
         var redactions = 0;
         long totalBytes = 0;
+
+        // Collect enabled entries while keeping archive ownership within this scope.
         await using (var archiveStream = new FileStream(bundlePath, FileMode.CreateNew, FileAccess.Write))
         await using (var archive = new ZipArchive(archiveStream, ZipArchiveMode.Create))
         {
             void AddText(string relativePath, string kind, string content)
             {
+                // Sanitize every entry before encoding or retaining its content.
                 var sanitized = _sanitizer.Sanitize(content);
                 redactions += CountRedactions(sanitized);
+
+                // Write the sanitized bytes and update the uncompressed size.
                 var entry = archive.CreateEntry(relativePath);
 #pragma warning disable VSTHRD103 // ZipArchiveEntry offers no async Open; the underlying stream is already opened asynchronously above.
                 using var entryStream = entry.Open();
@@ -122,6 +129,8 @@ public sealed class DiagnosticBundleGenerator
                 var bytes = System.Text.Encoding.UTF8.GetBytes(sanitized);
                 totalBytes += bytes.Length;
                 entryStream.Write(bytes, 0, bytes.Length);
+
+                // Retain the sanitized entry metadata for the generation result.
                 entries.Add(new DiagnosticBundleEntry
                 {
                     Kind = kind,
@@ -130,6 +139,7 @@ public sealed class DiagnosticBundleGenerator
                 });
             }
 
+            // Include version and configuration metadata according to bundle options.
             if (options.IncludeVersionInfo)
             {
                 var versionInfo = new
@@ -146,6 +156,7 @@ public sealed class DiagnosticBundleGenerator
                 AddText("config.json", "config", inputs.SanitizedConfigurationJson ?? "{}");
             }
 
+            // Add available operational logs and domain-event history.
             if (options.IncludeLogs && inputs.LogText is { Length: > 0 } logs)
             {
                 AddText("logs.txt", "logs", logs);
@@ -156,6 +167,7 @@ public sealed class DiagnosticBundleGenerator
                 AddText("events.jsonl", "events", events);
             }
 
+            // Store each requested session artifact under its archive directory.
             if (options.IncludeArtifacts && inputs.Artifacts is { Count: > 0 } artifacts)
             {
                 foreach (var artifact in artifacts)
@@ -165,6 +177,7 @@ public sealed class DiagnosticBundleGenerator
             }
         }
 
+        // Remove oversized output rather than returning an archive beyond the configured limit.
         if (totalBytes > options.MaximumBytes)
         {
             // Refuse to ship an oversized bundle; delete the partial archive.
@@ -173,6 +186,7 @@ public sealed class DiagnosticBundleGenerator
                 $"Diagnostic bundle exceeded the {options.MaximumBytes}-byte limit ({totalBytes} bytes).");
         }
 
+        // Return the completed archive and its sanitized inventory.
         return new DiagnosticBundleResult
         {
             BundlePath = bundlePath,
@@ -192,10 +206,15 @@ public sealed class DiagnosticBundleGenerator
         string canarySecret,
         CancellationToken cancellationToken = default)
     {
+        // Validate the archive path and the secret being checked.
         ArgumentException.ThrowIfNullOrWhiteSpace(bundlePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(canarySecret);
+
+        // Open the archive for a read-only scan of every entry.
         await using var archiveStream = new FileStream(bundlePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, useAsync: true);
         await using var archive = new ZipArchive(archiveStream, ZipArchiveMode.Read);
+
+        // Stop at the first leaked canary; success requires every entry to be clean.
         foreach (var entry in archive.Entries)
         {
 #pragma warning disable VSTHRD103 // ZipArchiveEntry offers no async Open; reading uses ReadToEndAsync below.

@@ -34,6 +34,8 @@ internal sealed class UserConfigurationThemePreferenceStore : IThemePreferenceSt
                 (var original, var root) = await ReadRootAsync(token).ConfigureAwait(false);
                 var tui = GetOrCreateObject(root, "tui");
                 SetProperty(tui, "defaultTheme", themeId);
+
+                // Patch the validated setting in original bytes, preserving unrelated formatting and comments.
                 var updated = UpdateThemeDefault(original, themeId);
                 if (updated.Length > _maximumConfigurationBytes)
                 {
@@ -444,6 +446,7 @@ internal static class TuiThemeConfigurationLoader
             throw new InvalidOperationException($"At most {limits.MaximumThemes} configured themes are supported.");
         }
 
+        // Apply admitted definitions in provider order, replacing earlier themes by stable identity.
         foreach (var theme in configuredThemes)
         {
             if (positions.TryGetValue(theme.Theme.Id, out var existingIndex))
@@ -534,6 +537,7 @@ internal static class TuiThemeConfigurationLoader
                     decorations)));
         }
 
+        // Validate frontend UI settings separately from semantic text styles.
         var uiSection = section.GetSection("ui");
         string[] supportedUi = ["spinner", "selectionMarker", "footerSeparator", "fencedCodeAscii"];
         var unknownUi = uiSection.GetChildren().Select(child => child.Key)

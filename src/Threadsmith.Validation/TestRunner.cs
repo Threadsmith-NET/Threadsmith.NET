@@ -49,6 +49,7 @@ public sealed partial class TestResultNormalizer
             }
         }
 
+        // Prefer the combined VSTest summary when present over individual counter lines.
         var vstest = VstestSummaryRegex().Match(output);
         if (vstest.Success)
         {
@@ -188,6 +189,7 @@ public sealed class TestRunner
                 relativeTarget,
                 "Test target");
 
+            // Recheck baseline authority immediately before executing the admitted test target.
             _policyBinding?.ValidateBaseline(baseline, RepositoryTrustLevel.TrustedBuild);
             var process = await _processManager.RunAsync(
                 new ProcessExecutionRequest
@@ -228,6 +230,7 @@ public sealed class TestRunner
             results.Add(TestResultNormalizer.Normalize(project, process, selection.RelatedMutationIds));
         }
 
+        // Aggregate process completion separately from test outcomes, then publish the result.
         var validation = new TestValidationResult
         {
             Selection = selection,
@@ -324,6 +327,7 @@ public sealed class TestValidationPipeline
             return empty;
         }
 
+        // Attach the discovered inventory before executing the selected project-level scope.
         var cases = await _discoverer.DiscoverCasesAsync(
             request.Baseline,
             request.RunId,

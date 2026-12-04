@@ -200,6 +200,7 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
                     continue;
                 }
 
+                // Reused bindings publish current confidence; new selections load under tracked cancellation.
                 SemanticLoadResult result;
                 if (workItem.ReusedWorkspaceBinding)
                 {
@@ -229,6 +230,7 @@ public sealed class SemanticLifecycleObserver : IAsyncDisposable
                             _lifetimeCancellation.Token);
                 }
 
+                // Complete monitoring for the exact binding before publishing terminal lifecycle evidence.
                 initialResult = result;
                 if (!IsCurrent(workItem))
                 {

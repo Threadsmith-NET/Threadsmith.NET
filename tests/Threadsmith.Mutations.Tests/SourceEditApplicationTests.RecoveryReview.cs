@@ -30,6 +30,7 @@ public sealed partial class SourceEditApplicationTests
         {
             await File.WriteAllTextAsync(Path.Combine(fixture.Repository, "First.cs"), "first", token);
             await caller.CancelAsync();
+
             // Model the writer boundary after cancellation and failed compensation leaves First final.
             throw new AggregateException(new OperationCanceledException(token), new IOException("Compensation failed."));
         };
@@ -41,6 +42,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal("first", await File.ReadAllTextAsync(Path.Combine(fixture.Repository, "First.cs"), ct));
         Assert.False(File.Exists(Path.Combine(fixture.Repository, "Second.cs")));
         Assert.Equal(command.EffectId, Assert.Single(await fixture.Store.GetUnresolvedEffectsAsync(RepositoryIdentity.Create(fixture.Repository), ct)).EffectId);
+
+        // Retry under live authority to finish the missing creation after cancellation left it unresolved.
         fixture.Commits.WriteOverride = null;
         Assert.Equal(SourceEditStatus.Applied, (await fixture.Application.HandleAsync(command, ct)).Status);
         Assert.Equal("second", await File.ReadAllTextAsync(Path.Combine(fixture.Repository, "Second.cs"), ct));
@@ -269,6 +272,8 @@ public sealed partial class SourceEditApplicationTests
                 Rationale = "Ordered creation lifecycle.",
             },
             ct);
+
+        // Capture the staged lifecycle's final creation evidence before simulating a partial publication.
         var snapshot = await fixture.Workspace.CaptureEffectAsync(
             staged.MutationSet.MutationSetId,
             new() { Level = MutationApprovalLevel.PolicyAutoApproved, ApprovalId = staged.ApprovalId },

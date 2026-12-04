@@ -112,6 +112,7 @@ public sealed partial class SessionApplication
                     purgeAfterCorrection: false);
             }
 
+            // Apply boundary steering and refreshed command policy before preparing the next request.
             var boundarySteering = await _steering.PauseParentAtBoundaryAsync(
                 registration.SessionId,
                 runId,
@@ -289,6 +290,7 @@ public sealed partial class SessionApplication
                     continue;
                 }
 
+                // Reconcile edit feedback completed during this response before allowing a final exit.
                 var finalFeedbackDelivery = _sourceEdits is null ? null
                     : await _sourceEdits.WaitForFinalFeedbackDeliveryAsync(registration.SessionId, runId, activeGoal is not null, cancellationToken);
                 var finalFeedback = finalFeedbackDelivery?.Analysis;
@@ -558,6 +560,7 @@ public sealed partial class SessionApplication
         var memoriesEnabled = conversationDefinitions.Any(definition => definition.Id == "memories");
         await RefreshMemoryContextAsync(registration, invocationContext, memoriesEnabled, loopState, cancellationToken);
 
+        // Reuse frozen context where possible, rebuilding it when continuation images require reselection.
         RoundToolInventory? inventory = null;
         var modelPreference = _sessionPreferences?.Capture();
         var context = loopState.FrozenContext;
@@ -673,6 +676,7 @@ public sealed partial class SessionApplication
             cancellationToken);
         modelTools = inventory.Select(loopState.ActiveTurnEvidenceReferences.Count > 0 || receiptReferences.Count > 0);
 
+        // Build the final envelope after compaction, then rederive grants from what actually remains visible.
         var modelVisibleContinuation = loopState.CreateModelVisibleContinuation();
         var usageRequestId = new ModelRequestUsageId(
             runId,
@@ -762,6 +766,7 @@ public sealed partial class SessionApplication
                 cancellationToken);
         }
 
+        // Prepare the exact provider request before recording usage and capturing dispatch authority.
         var modelRequest = CreateModelStreamRequest(
             runId,
             registration,
@@ -878,6 +883,7 @@ public sealed partial class SessionApplication
                 persistenceDiagnostic),
             cancellationToken);
 
+        // Reassemble under the newly active profile and require the fallback to remain effective.
         using var promptScope = _prompts.BeginModelScope(updatedPreference.ProfileId);
         var refreshed = await (_contextAssembler
             ?? throw new InvalidOperationException("Context assembly became unavailable during model fallback."))
@@ -1086,6 +1092,7 @@ public sealed partial class SessionApplication
                     modelWallClockBudget.Reason ?? "Execution budget exhausted.");
             }
 
+            // Validate the completed tool batch and honor intervening steering or goal changes before dispatch.
             if (round.Registration.RoundGoal is not null && streamState.PendingToolCalls.Count > 0 && streamState.FinishReason != ModelFinishReason.ToolCalls)
             {
                 throw new InvalidOperationException("Goal paused: unconfirmed tool batch; no actions were dispatched.");
@@ -1167,6 +1174,8 @@ public sealed partial class SessionApplication
             textRetainedInToolGroup = loopState.CommitCurrentGroup(
                 round.ModelRound,
                 streamState.CurrentGroupPurgeAfterCorrection && !loopState.TransientState.HasResponses);
+
+            // Publish confirmed generated images, releasing newly stored artifacts if archival fails.
             if (!streamState.CorrectiveTurnRequested && streamState.GeneratedImages.Count > 0)
             {
                 if (!streamState.ImageCompletionConfirmed)
@@ -1571,6 +1580,7 @@ public sealed partial class SessionApplication
             };
         }
 
+        // Preflight the complete batch before recording accepted calls or executing any tool.
         var requests = streamState.PendingToolCalls
             .Select(call => new ToolBatchRequest(
                 call.Ordinal,
@@ -2196,6 +2206,7 @@ public sealed partial class SessionApplication
             return ModelRequestPreparation.Prepare(_model, request with { TransientState = loopState.TransientState });
         }
 
+        // Measure the unchanged request and its admission cost before selecting a pressure-reduction path.
         var preparedOrdinaryRequest = PrepareRequest(visible, applyCapacityFallback: false);
         replayOriginalRequest = preparedOrdinaryRequest;
         var beforeEstimate = preparedOrdinaryRequest.WireEstimate
@@ -2744,6 +2755,7 @@ public sealed partial class SessionApplication
                                 ?? "Execution budget cannot admit the rebuilt ordinary request after active-turn compaction.");
                     }
 
+                    // Activate the exact prefix replacement only after rebuilt capacity and budget admission succeed.
                     var checkpoint = new ActiveTurnCompactionCheckpoint
                     {
                         RunId = runId,
@@ -3780,6 +3792,7 @@ public sealed partial class SessionApplication
                     "The active-turn group contains an orphaned assistant call or tool result.");
             }
 
+            // Correlate every result in call order before constructing and retaining the complete group.
             var results = new ModelMessage[_currentCalls.Count];
             for (var index = 0; index < _currentCalls.Count; index++)
             {

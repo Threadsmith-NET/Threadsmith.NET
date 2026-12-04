@@ -153,6 +153,7 @@ public static class AgentRoleModelConfigurationTests
         var configuration = Build(entries);
         var policy = AgentRoleModelConfiguration.Load(configuration, CreateCatalog());
 
+        // Mutate the source configuration after capturing the trusted routing snapshot.
         configuration[RolePath + "reasoningLevel"] = "none";
 
         var route = Assert.IsType<AgentRoleModelPreference>(policy.Get(AgentRole.Explorer));

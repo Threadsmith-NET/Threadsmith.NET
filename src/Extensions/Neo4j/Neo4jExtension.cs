@@ -44,6 +44,8 @@ public sealed class Neo4jExtension : IThreadsmithExtension
     {
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Capture validated generation settings without opening a connection or resolving secrets.
         Neo4jSettings settings;
         try
         {
@@ -55,6 +57,7 @@ public sealed class Neo4jExtension : IThreadsmithExtension
             throw new ExtensionValidationException(exception.Message);
         }
 
+        // Register execution and schema tools over the same invocation-scoped session factory.
         context.Capabilities.RegisterTool(new Neo4jExecuteCapability(settings, _sessions));
         context.Capabilities.RegisterTool(new Neo4jSchemaCapability(settings, _sessions));
 

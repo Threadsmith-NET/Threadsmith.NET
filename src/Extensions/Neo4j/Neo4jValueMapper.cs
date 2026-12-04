@@ -95,6 +95,7 @@ internal sealed class Neo4jValueMapper
 
     private JsonNode? Convert(object? value, int depth)
     {
+        // Bound recursion and aggregate materialization before dispatching any driver value conversion.
         if (depth > MaximumDepth)
         {
             Truncated = true;
@@ -107,6 +108,7 @@ internal sealed class Neo4jValueMapper
             return Tagged("budgetLimited");
         }
 
+        // Preserve exact scalar types and use explicit tagged representations for graph and native values.
         return value switch
         {
             null => null,
@@ -196,6 +198,7 @@ internal sealed class Neo4jValueMapper
             ["ambiguous"] = value.Ambiguous,
             ["zoneResolved"] = !value.UnknownZoneInfo,
         };
+
         if (value.Zone is ZoneId zone)
         {
             // The identifier is available even when local zone rules cannot be resolved.
@@ -258,6 +261,7 @@ internal sealed class Neo4jValueMapper
 
     private JsonNode Text(string text)
     {
+        // Preserve ordinary JSON text when both per-value and shared conversion limits permit it.
         if (text.Length <= MaximumTextLength)
         {
             if (!Charge(text.Length))
@@ -268,6 +272,7 @@ internal sealed class Neo4jValueMapper
             return JsonValue.Create(text);
         }
 
+        // Retain an explicitly tagged prefix only after charging its bounded materialization cost.
         Truncated = true;
         if (!Charge(MaximumTextLength))
         {
@@ -285,12 +290,14 @@ internal sealed class Neo4jValueMapper
 
     private JsonNode Bytes(byte[] bytes)
     {
+        // Bound raw bytes before base64 conversion while retaining the original binary length.
         var retained = bytes.Length <= MaximumByteLength ? bytes : bytes[..MaximumByteLength];
         if (retained.Length != bytes.Length)
         {
             Truncated = true;
         }
 
+        // Charge encoded text against the shared result budget before constructing the tagged value.
         var base64 = System.Convert.ToBase64String(retained);
         if (!Charge(base64.Length))
         {
@@ -328,6 +335,7 @@ internal sealed class Neo4jValueMapper
 
     private JsonNode Path(IPath path, int depth)
     {
+        // Retain ordered path nodes within collection and aggregate conversion limits.
         var nodes = new JsonArray();
         foreach (var node in path.Nodes.Take(MaximumCollectionEntries))
         {
@@ -339,6 +347,7 @@ internal sealed class Neo4jValueMapper
             nodes.Add(Node(node, depth + 1));
         }
 
+        // Retain ordered relationships with the same shared budget and recursion accounting.
         var relationships = new JsonArray();
         foreach (var relationship in path.Relationships.Take(MaximumCollectionEntries))
         {
@@ -350,6 +359,7 @@ internal sealed class Neo4jValueMapper
             relationships.Add(Relationship(relationship, depth + 1));
         }
 
+        // Report collection truncation without changing the retained path components or their order.
         if (path.Nodes.Count > MaximumCollectionEntries || path.Relationships.Count > MaximumCollectionEntries)
         {
             Truncated = true;

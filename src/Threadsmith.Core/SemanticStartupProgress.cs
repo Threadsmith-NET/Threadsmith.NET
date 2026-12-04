@@ -156,6 +156,7 @@ public sealed class SemanticStartupProgress
                 observation.Operations.Remove(oldest.Key);
             }
 
+            // Publish the admitted operation with a stable display position, then invalidate the ordered view.
             var operation = new Operation(this, default, _timeProvider.GetTimestamp(), cancellationToken)
             {
                 Id = Bound(id),
@@ -272,6 +273,7 @@ public sealed class SemanticStartupProgress
                         running |= snapshot.State == SemanticStartupPhaseState.Running;
                     }
 
+                    // Cache only a fully settled projection; running durations must be measured again.
                     if (!running)
                     {
                         field = snapshots;

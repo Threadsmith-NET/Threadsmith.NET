@@ -108,6 +108,8 @@ public static class JsonOutputSanitizer
         var node = JsonNode.Parse(record);
         var rawPath = node?["data"]?["path"]?["text"]?.GetValue<string>();
         var sanitized = SanitizeNode(node, sanitizer);
+
+        // Preserve the original authorization path separately from its sanitized display value.
         if (rawPath is not null
             && sanitized is JsonObject root
             && root["data"] is JsonObject data

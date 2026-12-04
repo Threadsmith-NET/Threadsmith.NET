@@ -162,6 +162,7 @@ internal sealed partial class TuiKitSurface
             _mouseOwner = null;
         }
 
+        // Hit-test the measured panes while keeping drag and release events with their original owner.
         foreach (var id in new[] { "tabs", "composer", "transcript" })
         {
             if (_mouseOwner is { } owner && owner != id && mouse.Kind is MouseEventKind.Move or MouseEventKind.Release)
@@ -286,6 +287,8 @@ internal sealed partial class TuiKitSurface
             var headerStyle = _owner.ResolvePaneStyle(PresentationTextRole.AgentStatusPaneRole, PresentationTextRole.OutputStreamPaneRole);
             header.Fill(new Rect(0, 0, header.Size.Width, header.Size.Height), Cell.Blank(headerStyle));
             _header.Render(header, _owner.GetAgentHeaderState(), headerStyle);
+
+            // Render the selected transcript and its overlays inside the remaining output content area.
             var content = buffer.CreateView(WorkspaceLayout.OutputContent(surface.Size));
             _owner.SelectedTranscript.ToolActivities = _owner.Agents.Selected.Snapshot?.ToolActivities
                 ?? _owner._toolActivities;

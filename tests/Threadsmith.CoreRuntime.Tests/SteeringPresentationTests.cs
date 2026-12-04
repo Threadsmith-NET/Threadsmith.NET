@@ -92,6 +92,8 @@ public static class SteeringPresentationTests
                 : new ModelOutputObserved(_sessionId, now, "Prior output.");
             await _events.PublishAsync(prior, cancellationToken);
             await _events.PublishAsync(new RunSteeringSubmitted(_sessionId, now, RunId.New(), SteeringPauseId.New(), 1, true), cancellationToken);
+
+            // Keep the coordinator alive until presentation acknowledges the steering confirmation.
             await _submitted.Task.WaitAsync(cancellationToken);
             return new InteractionInput(true, "/quit", cancellationToken);
         }

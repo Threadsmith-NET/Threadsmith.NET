@@ -173,6 +173,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         Assert.DoesNotContain("fixture-secret", projectedContent.GetRawText(), StringComparison.Ordinal);
         Assert.Contains("[REDACTED]", projectedContent.GetProperty("Source").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("\\\"Path\\\"", toolResult.GetModelVisibleContent(), StringComparison.Ordinal);
+
+        // Compare the projected JSON with stored evidence and its later retrieval.
         var storedEvidence = Assert.Single(evidence.Snapshot(plan.Provenance.SessionId));
         using var stored = JsonDocument.Parse(storedEvidence.Content);
         Assert.True(JsonElement.DeepEquals(projectedContent, stored.RootElement));
@@ -647,9 +649,9 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         Assert.Single(provider.Requests);
     }
 
-    /// <summary>Fallback selection stays in response metadata without inventing parent evidence.</summary>
+    /// <summary>An incompatible assigned model fails without provider calls or invented parent evidence.</summary>
     [Fact]
-    public async Task RunAsync_PreferredProfileIsIncompatible_RecordsEffectiveFallbackProfile()
+    public async Task RunAsync_PreferredProfileIsIncompatible_StopsWithoutFailover()
     {
         // Arrange
         await using var events = new DomainEventStream();
@@ -692,21 +694,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             []);
 
         // Act
-        var outcome = await runner.RunAsync(plan, assignment);
-
-        // Assert
-        Assert.Equal(fallback.Id, outcome.ModelProfileId);
-        Assert.DoesNotContain(evidence.Snapshot(plan.Provenance.SessionId), item =>
-            item.RunId == plan.Provenance.ParentRunId
-            && item.Provenance.Source.StartsWith("agent:", StringComparison.Ordinal));
-        Assert.True(await runner.JoinAsync(plan, [outcome], static () => true));
-        Assert.DoesNotContain(evidence.Snapshot(plan.Provenance.SessionId), item =>
-            item.RunId == plan.Provenance.ParentRunId
-            && item.Provenance.Source.StartsWith("agent:", StringComparison.Ordinal));
-        Assert.Equal(fallback.Id, outcome.ModelSelection?.EffectiveProfileId);
-        Assert.Null(outcome.Findings);
-        Assert.Equal(CreateFindingJson(evidenceId.Value.ToString("D"), "Fallback-backed finding."), outcome.Response);
-        Assert.Equal(fallback.Id, Assert.Single(provider.Requests).ResolvedProfileId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(plan, assignment));
+        Assert.Empty(provider.Requests);
     }
 
     /// <summary>Verifies a non-sensitive child cannot inherit sensitive evidence from earlier parent state.</summary>
@@ -974,6 +963,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             Assert.True(runner.ObservedTokens[cancelledAssignment.AssignmentId].IsCancellationRequested);
             Assert.False(runner.ObservedTokens[siblingAssignment.AssignmentId].IsCancellationRequested);
             Assert.False(parentCancellation.IsCancellationRequested);
+
+            // Release both non-cooperative completions after checking cancellation remains child-local.
             runner.Release.TrySetResult();
 
             var outcomes = await running.WaitAsync(TestContext.Current.CancellationToken);
@@ -1432,6 +1423,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
                 yield break;
             }
 
+            // Recover the admitted evidence identity before choosing retrieval or the final response.
             var toolResult = request.Messages.Single(message => message.Role == ModelMessageRole.Tool && message.ToolName == toolId);
             using var document = JsonDocument.Parse(toolResult.GetModelVisibleContent());
             var evidenceId = document.RootElement.GetProperty("evidenceId").GetString()

@@ -42,6 +42,8 @@ public sealed partial class SessionConversationTests
         Assert.Equal(provider.Requests[1].HistoryRewriteGeneration, provider.Requests[2].HistoryRewriteGeneration);
         Assert.Equal(provider.Requests[1].Messages, provider.Requests[2].Messages.Take(provider.Requests[1].Messages.Count));
         Assert.Equal(intelligenceOnly && matches ? 1 : 3, provider.RetainedResponses.Count);
+
+        // Inspect native signed reasoning separately from the host-owned history projections.
         for (var round = 1; round <= 2; round++)
         {
             var thinking = handler.Requests[round].GetProperty("messages").EnumerateArray()
@@ -56,6 +58,7 @@ public sealed partial class SessionConversationTests
                 thinking.Select(block => block.GetProperty("signature").GetString()));
         }
 
+        // Check tool-result correlation and concept evidence against the same continuation.
         var blocks = handler.Requests[1].GetProperty("messages").EnumerateArray()
             .SelectMany(message => message.GetProperty("content").EnumerateArray()).ToArray();
         var toolUse = Assert.Single(blocks, block => block.GetProperty("type").GetString() == "tool_use");
@@ -130,6 +133,8 @@ public sealed partial class SessionConversationTests
         Assert.Contains(memory.Requests, request => request.IntentConcepts is { } snapshot
             && snapshot.Concepts.Contains("cancellation") && snapshot.RunId == request.UserTurnId
             && snapshot.Epoch == request.IntentEpoch && snapshot.RepositoryIdentity == request.RepositoryIdentity);
+
+        // Begin a fresh user run without carrying the prior turn's concept evidence.
         var count = memory.Requests.Count;
         var next = await scenario.Dispatcher.DispatchAsync(new SubmitRequestCommand(scenario.SessionId, "Explain another topic"), ct);
         Assert.True(await scenario.Dispatcher.DispatchAsync(new WaitForRunCommand(next), ct));
@@ -506,6 +511,8 @@ public sealed partial class SessionConversationTests
                 SensitiveDataPolicy = ModelSensitiveDataPolicy.Allowed,
                 RetryPolicy = new ModelRetryPolicy { MaxAttempts = 1, Delay = TimeSpan.Zero },
             };
+
+            // Bind compatibility metadata before activating the concrete test transport.
             var compatibility = new AnthropicModelCompatibility
             {
                 ModelId = _profile.ModelId,
@@ -579,6 +586,7 @@ public sealed partial class SessionConversationTests
                 BeforeSecondResponse?.Invoke();
             }
 
+            // Build a signed tool response for discovery rounds, otherwise emit terminal text.
             var toolResponse = Requests.Count == 1 || (EmitSecondTool && Requests.Count == 2);
             var stream = Event("message_start", new { type = "message_start", message = new { id = "memory-response", type = "message", role = "assistant", model = "claude-test", content = Array.Empty<object>(), usage = new { input_tokens = 100, output_tokens = 0 } } });
             if (toolResponse)
@@ -596,6 +604,7 @@ public sealed partial class SessionConversationTests
                 stream += Event("content_block_start", new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "Inspection complete." } });
             }
 
+            // Close the active block and finish with matching terminal usage.
             stream += Event("content_block_stop", new { type = "content_block_stop", index = toolResponse ? 1 : 0 });
             stream += Event("message_delta", new { type = "message_delta", delta = new { stop_reason = toolResponse ? "tool_use" : "end_turn", stop_sequence = (string?)null }, usage = new { output_tokens = 25 } });
             stream += Event("message_stop", new { type = "message_stop" });

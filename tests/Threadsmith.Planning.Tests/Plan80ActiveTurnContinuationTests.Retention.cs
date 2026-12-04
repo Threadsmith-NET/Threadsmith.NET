@@ -79,6 +79,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 repositoryMemories: refreshContext ? memories : null,
                 repositoryMemoryOptions: refreshContext ? memories : null);
             var session = await application.HandleAsync(new CreateSessionCommand("retention"), ct);
+
+            // Seed independently owned evidence before retention pressure discards tool exchanges.
             var externalEvidence = EvidenceId.New();
             await evidence.AddAsync(
                 new Evidence
@@ -98,6 +100,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             Assert.True(candidates.Requests.Count >= 3);
             Assert.All(candidates.Requests, request => Assert.True(request.EligiblePrefix.Count > 0));
             Assert.True(model.Requests[^1].HistoryRewriteGeneration >= 3);
+
+            // Distinguish retained external evidence from tool results owned by active-turn history.
             if (refreshContext)
             {
                 Assert.All(model.Requests, request =>

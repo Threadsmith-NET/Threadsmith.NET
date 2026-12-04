@@ -30,6 +30,7 @@ public sealed partial class InteractionCoordinator
                 return;
             }
 
+            // Resolve the active shell profile for inspection and approval management.
             var policy = coordinator.Inspect();
             if (!policy.CommandPolicies.TryGetValue(parts[0], out var snapshot))
             {

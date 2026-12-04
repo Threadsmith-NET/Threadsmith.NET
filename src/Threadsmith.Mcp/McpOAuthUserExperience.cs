@@ -94,6 +94,7 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
                 ipv6Listener.Start();
             }
 
+            // Publish the reservation only after all supported loopback listeners have started.
             var redirectUri = new Uri($"http://localhost:{reservedPort}/callback", UriKind.Absolute);
             var reservation = new LoopbackReservation(ipv4Listener, ipv6Listener);
             if (!_reservations.TryAdd(redirectUri, reservation))
@@ -147,6 +148,7 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
                 throw new InvalidOperationException("The OAuth callback did not contain a valid HTTP GET request.");
             }
 
+            // Consume complete headers within independent line, count, and aggregate byte bounds.
             long headerBytes = 0;
             for (var headerCount = 0; ; headerCount++)
             {
@@ -171,6 +173,7 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
                 }
             }
 
+            // Acknowledge receipt to the browser; OAuth target and response validation occurs in the flow.
             var callbackUri = new Uri(redirectUri, requestParts[1]);
             var body = Encoding.UTF8.GetBytes(
                 "<!doctype html><html><body><h1>Authentication complete</h1><p>You may close this window.</p></body></html>");
@@ -261,6 +264,7 @@ public sealed class LoopbackOAuthCallbackListener : IOAuthCallbackListener
             var acceptedClient = await completed;
             Stop();
 
+            // Observe losing accepts and dispose any client that arrived before the listeners stopped.
             foreach (var task in pending)
             {
                 if (task != completed)
@@ -541,6 +545,7 @@ public sealed class McpOAuthSecretStore : IMcpOAuthTokenStore
                 }
             }
 
+            // Apply replacements after removals, retiring fallback-suppression markers for restored values.
             foreach (var pair in mutation.Values)
             {
                 foreach (var marker in modifiedTokens.Keys
@@ -580,6 +585,8 @@ public sealed class McpOAuthSecretStore : IMcpOAuthTokenStore
                     pair => pair.Key,
                     pair => pair.Value,
                     StringComparer.Ordinal);
+
+            // Persist a namespace tombstone so logout cannot reveal credentials from the legacy fallback.
             modifiedTokens[RemovedPrefixMarker + secretReferencePrefix] = string.Empty;
             await PersistLockedAsync(modifiedTokens, cancellationToken);
             Interlocked.Exchange(
@@ -602,6 +609,7 @@ public sealed class McpOAuthSecretStore : IMcpOAuthTokenStore
             throw new InvalidOperationException("The MCP OAuth token-cache path has no parent directory.");
         }
 
+        // Stage and flush a private sibling file before replacement, retaining cleanup ownership on failure.
         Directory.CreateDirectory(directory);
         var temporaryPath = _cachePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var payload = JsonSerializer.SerializeToUtf8Bytes(tokens);

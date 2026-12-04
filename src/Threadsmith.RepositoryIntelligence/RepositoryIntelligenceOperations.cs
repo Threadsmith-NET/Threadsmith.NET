@@ -108,6 +108,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
             throw new ArgumentException("An explicit intelligence action is required.", nameof(operation));
         }
 
+        // Reserve exclusive collection ownership with caller and host lifetime cancellation.
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         if (!await _collectionGate.WaitAsync(0, cancellation.Token))
         {
@@ -139,6 +140,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
                 throw new InvalidOperationException("Correct the monitoring failure and explicitly re-enable intelligence before collection.");
             }
 
+            // Capture publication state and admit a saved checkpoint only against the current collection baseline.
             var commitGeneration = _automation.CaptureGeneration(identity);
             RepositoryMemoryCollection? collection = null;
             RepositoryIntelligenceCheckpoint? resume = null;
@@ -163,6 +165,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
                 }
             }
 
+            // Attach captured operation limits and observation state to the shared prompt before transferring run ownership.
             var instructions = _prompts.Get(operation == RepositoryIntelligenceOperation.Archeology
                 ? PromptFileNames.ContextRepositoryArcheology : PromptFileNames.ContextRepositoryIntelligenceCollection);
             var instructionPrefixLength = instructions.Length;
@@ -225,6 +228,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
             throw new ArgumentException("Use intelligence status, enable, disable, or reset.", nameof(command));
         }
 
+        // Join existing feature work before changing availability and rebinding its consumers.
         await SuspendAsync(cancellationToken);
         await _collectionGate.WaitAsync(cancellationToken);
         try
@@ -296,6 +300,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
             }
             catch (Exception resetFailure)
             {
+                // Restore prior configuration and consumer bindings, retaining every recovery failure.
                 var failures = new List<Exception> { resetFailure };
                 if (configurationChanged)
                 {
@@ -425,6 +430,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
                         throw new InvalidOperationException("Saved final coverage does not match the history boundary.");
                     }
 
+                    // Restore prepared assertions and source provenance only after the saved history boundary matches.
                     collection.Restore(resume, _verifiedResumeSupports);
                     _resumed = true;
                     IsCoverageReviewActive = resume.CoverageReviewStarted;
@@ -509,6 +515,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
                 length--;
             }
 
+            // Serialize checkpoint capture with collection mutations after bounding the retained working context.
             await collection.Operations.WaitAsync(cancellationToken);
             try
             {
@@ -563,6 +570,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
                 return null;
             }
 
+            // Checkpoint the final review phase before deciding whether another coverage pass is needed.
             var firstReview = !IsCoverageReviewActive;
             IsCoverageReviewActive = true;
             await SaveCheckpointAsync(workingContext, cancellationToken);
@@ -677,6 +685,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
                 throw new InvalidOperationException("Source observation failed during collection. The prior collection was preserved.");
             }
 
+            // Enable publication and restore prior availability if the collection commit fails.
             var wasEnabled = options.Intelligence.Enabled;
             await _owner._setEnabled(_repositoryPath, true, cancellationToken);
             try
@@ -689,6 +698,7 @@ public sealed class RepositoryIntelligenceOperations : IRepositoryIntelligenceOp
                 throw;
             }
 
+            // After commit, finish coverage reporting and automation acknowledgment independently of caller cancellation.
             _completed = true;
             foreach (var item in Collection.Coverage.Where(item => item.Status == "blocked"))
             {

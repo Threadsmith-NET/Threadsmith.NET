@@ -143,6 +143,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         try
         {
             await entered.Task.WaitAsync(ct);
+
             // This second delegation can finish only after the first releases the sole global lease.
             var probe = CreatePlan(assignment with
             {
@@ -212,9 +213,13 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             ProviderInstructions = new ModelProviderInstructions { SectionId = "provider", Content = "provider\npassword=provider-secret" },
         };
         using var observation = new ChildAgentInstructionObservation(plan, events, new SecretOutputSanitizer());
+
+        // Repeat prepared and fallback observations against the same request to check deduplication.
         await ChildAgentInstructionObservation.ObservePreparedAsync(plan, assignment, request, ct);
         await ChildAgentInstructionObservation.ObservePreparedAsync(plan, assignment, request, ct);
         await observation.ObserveAssignmentAsync(assignment.AssignmentId, ct);
+
+        // Compare sanitized display sections with the untouched model-facing request.
         var sections = Assert.Single(observed).Sections;
         Assert.Equal(["Assignment", "Provider instructions"], sections.Select(section => section.Label));
         Assert.All(sections, section => Assert.Contains("[REDACTED]", section.Text, StringComparison.Ordinal));
@@ -238,6 +243,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             Deadline = acceptedAt.AddHours(1),
         };
         var plan = CreatePlan(assignment) with { AcceptedAt = acceptedAt };
+
         // The controllable scheduler clock starts past the assignment deadline; no runner-speed limit is involved.
         await using var scheduler = new AgentRunScheduler(timeProvider: new FakeTimeProvider(acceptedAt.AddHours(2)));
         var coordinator = new DelegationCoordinator(scheduler, new RoleCheckpointStore(), events, progressCheckpointTimeout: TimeSpan.Zero);

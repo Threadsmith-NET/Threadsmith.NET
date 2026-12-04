@@ -74,6 +74,7 @@ public sealed class ExtensionSelectionConfig
                 throw new ExtensionLoadException(InvalidSettingsDiagnostic);
             }
 
+            // Parse selection fields while preserving immediate or deferred settings materialization.
             JsonElement? deferredSettings = null;
             var discoveryDirectory = ".threadsmith/extensions";
             IReadOnlyList<string> autoLoad = [];
@@ -196,6 +197,7 @@ public sealed class ExtensionSelectionConfig
                 }
             }
 
+            // Deferred sections still pass validation; only dictionary materialization is skipped.
             if (materialize)
             {
                 sections.Add(section.Name, section.Value.EnumerateObject().ToFrozenDictionary(

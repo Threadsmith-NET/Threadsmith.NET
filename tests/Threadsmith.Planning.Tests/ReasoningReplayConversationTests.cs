@@ -150,6 +150,8 @@ public static class ReasoningReplayConversationTests
         Assert.Equal(3, harness.Handler.Requests.Count);
         ReasoningReplayFixture.AssertReplay(harness.Handler.Requests[1], codex, 1, reasoningAlias);
         ReasoningReplayFixture.AssertReplay(harness.Handler.Requests[2], codex, 2, reasoningAlias);
+
+        // Check retained-capacity accounting separately from wire replay and final cleanup.
         Assert.All(harness.Model.Requests.Skip(1), request =>
         {
             var allowance = Assert.Single(request.WireEstimate!.Components, item => item.Id == "retained-allowance");

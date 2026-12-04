@@ -28,6 +28,7 @@ public sealed partial class SourceEditApplicationTests
         {
             Assert.Null(metadata.CreationContent);
             Assert.True(metadata.HasCreationContent);
+
             // Updating while enumeration is suspended proves readers were released before yield.
             await fixture.Store.CompleteEffectAsync(
                 metadata.EffectId,
@@ -37,6 +38,8 @@ public sealed partial class SourceEditApplicationTests
         }
 
         Assert.Equal(65, count);
+
+        // Measure completed-effect history separately from unresolved-effect enumeration.
         count = 0;
         var allocatedBeforeHistory = GC.GetTotalAllocatedBytes(precise: true);
         await foreach (var metadata in fixture.Store.ReadRunEffectsAsync(fixture.SessionId, fixture.RunId, ct))
@@ -50,6 +53,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(65, count);
         Assert.Null((await fixture.Store.GetEffectAsync(record.EffectId, ct))!.CreationContent);
         Assert.Equal(bytes, Assert.Single((await fixture.Store.GetCreationContentAsync(record.EffectId, ct))!).Bytes);
+
+        // Compare stored metadata and payload sizes independently of history-read allocations.
         await using var connection = new SqliteConnection(fixture.ConnectionString);
         await connection.OpenAsync(ct);
         await using var command = connection.CreateCommand();

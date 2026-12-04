@@ -63,6 +63,7 @@ public static class UnifiedTextDiff
             return false;
         }
 
+        // Render comparisons within independent work and output bounds while counting emitted edits.
         var workBudget = checked((long)maximumDiffLinesForLcs * maximumDiffLinesForLcs);
         foreach (var (prefix, line) in CompareLines(oldLines, newLines, new(workBudget, cancellationToken)))
         {
@@ -120,6 +121,7 @@ public static class UnifiedTextDiff
                 continue;
             }
 
+            // Defer the shared suffix so only the unmatched middle needs further comparison.
             var suffix = 0;
             while (oldStart < oldEnd - suffix && newStart < newEnd - suffix
                 && before[oldEnd - suffix - 1] == after[newEnd - suffix - 1])
@@ -198,6 +200,7 @@ public static class UnifiedTextDiff
                 continue;
             }
 
+            // Push the later half first so stack traversal emits the earlier half before it.
             var (oldSplit, newSplit) = split;
             pending.Push((oldStart + oldSplit, oldEnd, newStart + newSplit, newEnd));
             pending.Push((oldStart, oldStart + oldSplit, newStart, newStart + newSplit));
@@ -225,6 +228,8 @@ public static class UnifiedTextDiff
         var forwardEnd = 0;
         var reverseStart = 0;
         var reverseEnd = 0;
+
+        // Expand both frontiers by edit distance until they overlap or the shared work budget expires.
         for (var distance = 0; distance <= maximumDistance; distance++)
         {
             for (var diagonal = -distance + forwardStart; diagonal <= distance - forwardEnd; diagonal += 2)
@@ -266,6 +271,7 @@ public static class UnifiedTextDiff
                 }
             }
 
+            // Search backward from the end, checking overlap here when the length difference is even.
             for (var diagonal = -distance + reverseStart; diagonal <= distance - reverseEnd; diagonal += 2)
             {
                 if (!workBudget.TrySpend())

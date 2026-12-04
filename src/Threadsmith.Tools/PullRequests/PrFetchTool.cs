@@ -30,6 +30,7 @@ public sealed class PrFetchTool : Tool<PrFetchInput, PrFetchOutput>
             provider.ValidateConfiguration(account);
         }
 
+        // Resolve adapter defaults after validating every account, then expose the effective tool description.
         _options = options with
         {
             Providers = options.Providers.ToDictionary(
@@ -80,6 +81,8 @@ public sealed class PrFetchTool : Tool<PrFetchInput, PrFetchOutput>
 
         var handoff = scope.GetOrCreate(PrEvidenceRegistry.ScopeKey, static () => new PrEvidenceRegistry());
         var deliveryBudgetBytes = ModelDeliveryBudgetBytes(context.Invocation);
+
+        // Serve captured evidence through the shared pager without starting another provider acquisition.
         if (input.SnapshotId is { } snapshotId)
         {
             var captured = handoff.Snapshot(context.SessionId, context.RunId)
@@ -138,6 +141,8 @@ public sealed class PrFetchTool : Tool<PrFetchInput, PrFetchOutput>
                 ToolPathRules.IsRepositoryScopeRestricted(invocation) ? file => PrEvidencePathScope.IsAllowed(file, invocation) : null,
                 cancellationToken),
             invocation);
+
+        // Retain the complete confined snapshot before choosing full output or a bounded recovery manifest.
         handoff.Register(context.SessionId, context.RunId, result);
         var delivered = FitsModelOutput(result, deliveryBudgetBytes)
             ? result with { ChangedFileCount = result.Page.Files.Count, DiffCharacterCount = result.Page.Diff.Length }

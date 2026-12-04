@@ -16,10 +16,14 @@ string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAl
 const string sourceHash = "97e23f75fbb593c8247c7ac2c1391c0678d7fcd48b92c1ffd4b4619e42ca304a";
 const string modelHash = "84c56795d395593cbee215e2d635a8f0ad3199ae99f99299c44cf1eaecff3ad4";
 const string vocabHash = "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3";
+
+// Verify the pinned source and model identities before loading native inference.
 if (Hash(sourcePath) != sourceHash || Hash(modelPath) != modelHash || Hash(vocabularyPath) != vocabHash)
 {
     throw new InvalidDataException("Reference source or assets do not match the recorded identities.");
 }
+
+// Run the unchanged reference engine and capture tokenization alongside each embedding.
 using var engine = new MpnetEmbedderEngine(modelPath, vocabularyPath, 384, 256);
 var tokenizer = typeof(MpnetEmbedderEngine).GetField("_tokenizer", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(engine) as BertTokenizer
     ?? throw new InvalidDataException("The reference tokenizer field is missing.");
@@ -35,5 +39,7 @@ foreach (var text in texts)
     var vector = engine.Embed(text); // Already a completed, normalized reference vector.
     samples.Add(new { text, ids = encoded.Item1.Take(active).ToArray(), attentionMask = encoded.Item2.Take(active).ToArray(), fullTokenCount, wasTruncated = fullTokenCount > 256, vector });
 }
+
+// Publish the reference provenance with the completed sample vectors.
 var result = new { revision = "9bc18616990647530c139b95df1d1aa30cd115b7", runtime = "Unmodified MpnetEmbedderEngine; ONNX Runtime1.23.0; Microsoft.ML.Tokenizers2.0.0-preview.1.25127.4; " + System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, referenceEngineSha256 = sourceHash, modelSha256 = modelHash, vocabSha256 = vocabHash, intraOpThreads = Environment.ProcessorCount, fixedSequenceLength = 256, boundaryPolicy = "Default BertTokenizer.EncodeToIds boundaries plus reference manual CLS/SEP", samples };
 File.WriteAllText(args[3], JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));

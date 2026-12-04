@@ -38,6 +38,8 @@ public sealed partial class EvidenceStore
         var residentIndex = 0;
         var query = new EvidenceArchiveQuery(sessionId, runId, IncludeRunNeutral: includeRunNeutral, Order: order);
         EvidenceArchiveCursor? cursor = null;
+
+        // Merge ordered archive pages with the resident snapshot, preferring residents for shared identities.
         while (scanned < maximumArchivedCandidates)
         {
             cancellationToken.ThrowIfCancellationRequested();

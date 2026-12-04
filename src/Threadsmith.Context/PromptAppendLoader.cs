@@ -139,6 +139,7 @@ public sealed class PromptAppendLoader : IPromptAppendLoader
                 _cache.TryGetValue(cacheKey, out cached);
             }
 
+            // Admit byte limits and verify a stable read before reusing or refreshing sanitized content.
             FileInfo before = new(path);
             if (before.Length > _limits.MaximumFileBytes
                 || totalBytes + before.Length > _limits.MaximumTotalBytes)
@@ -196,6 +197,7 @@ public sealed class PromptAppendLoader : IPromptAppendLoader
             loadedSegments.Add(path, loadedSegment);
         }
 
+        // Retire cached paths no longer configured for this repository after assembling the boundary snapshot.
         lock (_gate)
         {
             foreach (var obsoletePath in _cache

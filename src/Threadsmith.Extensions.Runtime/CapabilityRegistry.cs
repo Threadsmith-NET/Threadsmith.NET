@@ -180,6 +180,8 @@ public sealed class CapabilityRegistry : ICapabilityRegistry
         ExtensionGenerationId? replacedGenerationId = null)
     {
         ArgumentNullException.ThrowIfNull(generation);
+
+        // Prepare proxies and reject duplicate capability identities before publishing the generation.
         CapabilityRegistration[] registrations = [.. generation.Tools
             .Select(tool => CreateToolRegistration(generation, tool))];
         var capabilityKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -217,6 +219,7 @@ public sealed class CapabilityRegistry : ICapabilityRegistry
                     nameof(generation));
             }
 
+            // Limit tool replacement to proxies owned by the explicitly authorized predecessor.
             var expectedReplacements = replacedGenerationId is not null
                 && _generationRegistrations.TryGetValue(
                     replacedGenerationId.Value,
@@ -233,6 +236,8 @@ public sealed class CapabilityRegistry : ICapabilityRegistry
                     ToolActivitySourceKind.Extension,
                     generation.ExtensionId.Value.ToString("D")),
                 expectedReplacements);
+
+            // Publish generation ownership and active registrations after tool registration succeeds.
             _generationRegistrations[generation.GenerationId] = [.. registrations];
             _registrationOrder.AddRange(registrations);
             for (var index = 0; index < registrations.Length; index++)
@@ -295,6 +300,7 @@ public sealed class CapabilityRegistry : ICapabilityRegistry
                     if (_capabilities.TryGetValue(capabilityId, out var current)
                         && ReferenceEquals(current, registration))
                     {
+                        // Restore the latest surviving registration only when removing the active owner.
                         var prior = _registrationOrder.FindLast(candidate =>
                             string.Equals(
                                 candidate.Capability.Descriptor.Id,

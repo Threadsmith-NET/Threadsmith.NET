@@ -42,16 +42,21 @@ public static partial class SecretRedactor
     /// <summary>Redacts complete token, authorization, and API-key values.</summary>
     public static string Redact(string value)
     {
+        // Remove private-key blocks and qualified credential assignments first.
         ArgumentNullException.ThrowIfNull(value);
         var withoutPrivateKeys = PrivateKeyBlockPattern().Replace(value, match => RedactLines(match.ValueSpan, "[REDACTED PRIVATE KEY]"));
         var redacted = QualifiedEnvironmentCredentialPattern().Replace(withoutPrivateKeys, match => match.Groups[1].Value + RedactLines(match.ValueSpan[match.Groups[1].Length..], "[REDACTED]"));
         var credentialInput = QualifiedQuotedCredentialPattern().Replace(redacted, match => match.Groups[1].Value + RedactLines(match.ValueSpan[match.Groups[1].Length..], "[REDACTED]"));
+
+        // Preserve source argument references while redacting actual credential values.
         var preserveSourceArguments = ContainsSourceCredentialArgumentCandidate(credentialInput);
         redacted = preserveSourceArguments
             || credentialInput.Contains("```cs", StringComparison.OrdinalIgnoreCase)
             || ContainsMultilineCredential(credentialInput)
             ? RedactSourceCredentialMatches(credentialInput, preserveSourceArguments)
             : CredentialPattern().Replace(credentialInput, "${lead}${prefix}[REDACTED]");
+
+        // Finish with connection-string, URI, and standalone credential patterns.
         redacted = ConnectionStringPasswordPattern().Replace(redacted, match => match.Groups[1].Value + RedactLines(match.ValueSpan[match.Groups[1].Length..], "[REDACTED]"));
         redacted = UriUserInfoPattern().Replace(redacted, "$1[REDACTED]@");
         return StandaloneCredentialPattern().Replace(redacted, "[REDACTED]");
@@ -77,11 +82,13 @@ public static partial class SecretRedactor
 
     private static bool ContainsMultilineCredential(string value)
     {
+        // Avoid pattern scanning when the input cannot contain a multiline credential.
         if (value.AsSpan().IndexOfAny('\r', '\n') < 0)
         {
             return false;
         }
 
+        // Detect line breaks inside matched credential values rather than elsewhere in the input.
         foreach (var match in CredentialPattern().EnumerateMatches(value))
         {
             if (value.AsSpan(match.Index, match.Length).IndexOfAny('\r', '\n') >= 0)
@@ -108,9 +115,11 @@ public static partial class SecretRedactor
 
     private static bool ContainsSourceCredentialArgumentCandidate(string value, string key)
     {
+        // Scan each occurrence of the credential key for source named-argument syntax.
         var startIndex = 0;
         while (startIndex < value.Length)
         {
+            // Locate the next key and reject matches embedded in identifiers.
             var index = value.IndexOf(key, startIndex, StringComparison.OrdinalIgnoreCase);
             if (index < 0)
             {
@@ -123,6 +132,7 @@ public static partial class SecretRedactor
                 continue;
             }
 
+            // Require an argument prefix and a colon after any intervening whitespace.
             if (!HasSourceNamedArgumentPrefix(value, index))
             {
                 continue;
@@ -139,6 +149,7 @@ public static partial class SecretRedactor
                 continue;
             }
 
+            // Locate the argument value, allowing whitespace and an escaped identifier prefix.
             cursor++;
             while (cursor < value.Length && char.IsWhiteSpace(value[cursor]))
             {
@@ -150,6 +161,7 @@ public static partial class SecretRedactor
                 cursor++;
             }
 
+            // Accept only an identifier followed by a supported argument terminator.
             var identifierLength = ReadIdentifierLength(value.AsSpan(cursor));
             if (identifierLength == 0)
             {
@@ -168,6 +180,7 @@ public static partial class SecretRedactor
 
     private static string RedactLines(ReadOnlySpan<char> value, string replacement)
     {
+        // Count the line-break characters that must survive redaction.
         var lineBreaks = 0;
         foreach (var character in value)
         {
@@ -177,11 +190,13 @@ public static partial class SecretRedactor
             }
         }
 
+        // Use the replacement directly when there is no line structure to preserve.
         if (lineBreaks == 0)
         {
             return replacement;
         }
 
+        // Append the original line-break sequence after the replacement text.
         var characters = new char[replacement.Length + lineBreaks];
         replacement.AsSpan().CopyTo(characters);
         var offset = replacement.Length;
@@ -210,6 +225,7 @@ public static partial class SecretRedactor
 
     private static bool IsSourceFenceHeader(Match match, string input)
     {
+        // Recognize only the supported C# fence language labels.
         var value = match.Groups["value"].ValueSpan;
         if (!value.Equals("```csharp", StringComparison.OrdinalIgnoreCase)
             && !value.Equals("```cs", StringComparison.OrdinalIgnoreCase))
@@ -217,6 +233,7 @@ public static partial class SecretRedactor
             return false;
         }
 
+        // Require a bare key and colon spanning a line break before the fence.
         var prefix = match.Groups["prefix"];
         if (prefix.Index != match.Groups["key"].Index
             || !prefix.ValueSpan.Contains(':')
@@ -225,6 +242,7 @@ public static partial class SecretRedactor
             return false;
         }
 
+        // Ensure the fence header is followed only by horizontal whitespace or a line break.
         foreach (var character in input.AsSpan(match.Index + match.Length))
         {
             if (character is '\r' or '\n')
@@ -243,6 +261,7 @@ public static partial class SecretRedactor
 
     private static bool IsIdentifierEcho(Match match)
     {
+        // Limit identifier preservation to source named arguments with unquoted values.
         if (!IsSourceNamedArgumentMatch(match))
         {
             return false;
@@ -254,6 +273,7 @@ public static partial class SecretRedactor
             return false;
         }
 
+        // Remove any escaped-identifier prefix before checking the identifier characters.
         var identifier = TrimCredentialLiteral(value);
         if (!identifier.IsEmpty && identifier[0] == '@')
         {
@@ -298,11 +318,13 @@ public static partial class SecretRedactor
 
     private static bool IsIdentifierLike(ReadOnlySpan<char> value)
     {
+        // Require a valid first character before scanning the rest of the identifier.
         if (value.Length == 0 || (!char.IsLetter(value[0]) && value[0] != '_'))
         {
             return false;
         }
 
+        // Reject the candidate as soon as any character is not identifier-compatible.
         foreach (var character in value)
         {
             if (!IsIdentifierCharacter(character))
@@ -316,11 +338,13 @@ public static partial class SecretRedactor
 
     private static int ReadIdentifierLength(ReadOnlySpan<char> value)
     {
+        // A missing or invalid leading character means there is no identifier to read.
         if (value.Length == 0 || (!char.IsLetter(value[0]) && value[0] != '_'))
         {
             return 0;
         }
 
+        // Consume the remaining identifier characters and return the matched length.
         var index = 1;
         while (index < value.Length && IsIdentifierCharacter(value[index]))
         {
@@ -390,13 +414,18 @@ public sealed class DomainEventTelemetry
     /// <summary>Observes a domain event without logging its potentially sensitive payload.</summary>
     public Task ObserveAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default)
     {
+        // Validate the event and honor cancellation before emitting telemetry.
         ArgumentNullException.ThrowIfNull(domainEvent);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Trace only the discriminator, schema version, and session identity.
         var eventName = DomainEventJson.GetDiscriminator(domainEvent);
         using var activity = ThreadsmithActivity.Source.StartActivity("domain-event");
         activity?.SetTag("threadsmith.event.name", eventName);
         activity?.SetTag("threadsmith.event.schema_version", domainEvent.SchemaVersion);
         activity?.SetTag("threadsmith.session.id", domainEvent.SessionId.Value.ToString("D"));
+
+        // Emit the same metadata without retaining the event payload.
         _logger.LogInformation(
             "Observed domain event {EventName} schema {SchemaVersion} for session {SessionId}",
             eventName,

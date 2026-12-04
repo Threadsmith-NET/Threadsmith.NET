@@ -21,6 +21,8 @@ internal static partial class SkillManifestValidator
     {
         ArgumentNullException.ThrowIfNull(requirements);
         options ??= new();
+
+        // Validate an ordered semantic host-version range before capability disclosures.
         ValidateVersion(requirements.MinimumHostVersion, "minimum host version");
         ValidateVersion(requirements.MaximumHostVersion, "maximum host version");
         if (SemanticVersionComparer.Instance.Compare(
@@ -30,6 +32,7 @@ internal static partial class SkillManifestValidator
             throw new InvalidDataException("Skill host version range is inverted.");
         }
 
+        // Bound tool identifiers and reject prohibited direct execution or mutation surfaces.
         ValidateIds(requirements.RequiredTools, "required tools", options.MaximumRequiredTools, options.MaximumIdentifierCharacters);
         ValidateIds(requirements.OptionalTools, "optional tools", options.MaximumRequiredTools, options.MaximumIdentifierCharacters);
         if (requirements.RequiredTools.Concat(requirements.OptionalTools).Any(tool =>
@@ -42,6 +45,7 @@ internal static partial class SkillManifestValidator
                 "Skills cannot declare nested-skill, direct process/network/script, planning, or mutation tools.");
         }
 
+        // Validate bounded tool-contract disclosures separately from tool identifiers.
         if (requirements.ToolContractVersions.Count > options.MaximumContractVersions
             || requirements.ToolContractVersions.Any(pair =>
                 string.IsNullOrWhiteSpace(pair.Key)
@@ -52,6 +56,7 @@ internal static partial class SkillManifestValidator
             throw new InvalidDataException("Skill tool contract requirements exceed their bounds.");
         }
 
+        // Bound human-facing approval-category disclosures.
         if (requirements.ApprovalCategories.Count > options.MaximumApprovalCategories
             || requirements.ApprovalCategories.Any(item =>
                 string.IsNullOrWhiteSpace(item) || item.Length > options.MaximumIdentifierCharacters))
@@ -59,6 +64,7 @@ internal static partial class SkillManifestValidator
             throw new InvalidDataException("Skill approval disclosures exceed their bounds.");
         }
 
+        // Check model capacities and reject conflicting profile allow/deny declarations.
         var model = requirements.Model;
         if (model.MinimumContextWindow < 0
             || model.Workloads.Count > options.MaximumWorkloads
@@ -101,16 +107,19 @@ internal static partial class SkillManifestValidator
             throw new InvalidDataException("Skill workflow identity, schema, or size is invalid.");
         }
 
+        // Index unique steps and validate their declarations before resolving graph dependencies.
         var steps = new Dictionary<string, SkillWorkflowStep>(StringComparer.Ordinal);
         var assetPaths = assets.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var step in workflow.Steps)
         {
+            // Reject retired plan authority before considering the remaining step metadata.
             if (step.Kind is SkillWorkflowStepKind.ProposePlan or SkillWorkflowStepKind.AwaitPlanApproval or SkillWorkflowStepKind.ExecuteApprovedPlan
                 || step.HostAction is SkillHostActionKind.ProposePlan or SkillHostActionKind.ExecuteApprovedPlan)
             {
                 throw new InvalidDataException("Plan approval and approved-plan execution are retired. Return advisory findings to the ordinary conversation.");
             }
 
+            // Require stable identity, positive iteration bounds, and distinct dependency names.
             if (string.IsNullOrWhiteSpace(step.StepId)
                 || !steps.TryAdd(step.StepId, step)
                 || step.MaximumIterations < 1
@@ -119,6 +128,7 @@ internal static partial class SkillManifestValidator
                 throw new InvalidDataException("Skill workflow step identity, loop, or dependencies are invalid.");
             }
 
+            // Resolve only deployed prompts and declared instruction/schema assets.
             if (step.PromptFile is { } promptFile && !PromptFileNames.All.Contains(promptFile, StringComparer.Ordinal))
             {
                 throw new InvalidDataException("Skill workflow references an unknown deployed prompt.");
@@ -127,6 +137,8 @@ internal static partial class SkillManifestValidator
             ValidateOptionalAsset(step.InstructionAsset, assetPaths);
             ValidateOptionalAsset(step.InputSchemaAsset, assetPaths);
             ValidateOptionalAsset(step.OutputSchemaAsset, assetPaths);
+
+            // Model-backed steps need an instruction source and a declared output schema.
             if ((step.Kind is SkillWorkflowStepKind.InvokeProcedure
                     or SkillWorkflowStepKind.CollectEvidence
                     or SkillWorkflowStepKind.Summarize)
@@ -136,6 +148,7 @@ internal static partial class SkillManifestValidator
                     "Model-backed workflow steps require instruction and output-schema assets.");
             }
 
+            // Keep host actions compatible with their step kind and forbid repeated host-action steps.
             if (step.HostAction is not null && !ActionMatchesStep(step.Kind, step.HostAction.Value))
             {
                 throw new InvalidDataException("Workflow step declares an incompatible host action.");
@@ -148,6 +161,7 @@ internal static partial class SkillManifestValidator
             }
         }
 
+        // Resolve every dependency against the complete step index before detecting cycles.
         foreach (var step in workflow.Steps)
         {
             if (step.DependsOn.Any(id => id == step.StepId || !steps.ContainsKey(id)))
@@ -178,6 +192,7 @@ internal static partial class SkillManifestValidator
 
     private static void DetectCycles(IReadOnlyDictionary<string, SkillWorkflowStep> steps)
     {
+        // Track prerequisite counts and reverse edges without recursive graph traversal.
         var remainingDependencies = steps.ToDictionary(
             pair => pair.Key,
             pair => pair.Value.DependsOn.Count,
@@ -194,6 +209,7 @@ internal static partial class SkillManifestValidator
             }
         }
 
+        // Release zero-dependency steps to count the acyclic portion of the graph.
         var ready = new Queue<string>(remainingDependencies.Where(pair => pair.Value == 0).Select(pair => pair.Key));
         var visited = 0;
         while (ready.TryDequeue(out var id))
@@ -208,6 +224,7 @@ internal static partial class SkillManifestValidator
             }
         }
 
+        // A count shortfall means some steps could not be released because of a dependency cycle.
         if (visited != steps.Count)
         {
             throw new InvalidDataException("Skill workflow graph contains a cycle.");
@@ -281,6 +298,7 @@ internal static class SkillPathPolicy
             throw new InvalidDataException("Skill asset path must be bounded and package-relative.");
         }
 
+        // Reject traversal and ambiguous trailing characters after normalizing separators.
         var normalized = path.Replace('\\', '/');
         var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length == 0
@@ -293,6 +311,7 @@ internal static class SkillPathPolicy
     /// <summary>Resolves a package-relative path without crossing links or the package root.</summary>
     internal static string ResolveConfined(string root, string relativePath)
     {
+        // Resolve lexical confinement using the platform-appropriate package-root comparison.
         ValidateRelativePath(relativePath);
         var fullRoot = Path.GetFullPath(root);
         var candidate = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
@@ -305,6 +324,7 @@ internal static class SkillPathPolicy
             throw new UnauthorizedAccessException("Skill path escapes its package root.");
         }
 
+        // Inspect each existing path component for links and reparse points.
         var current = fullRoot;
         foreach (var segment in relativePath.Replace('\\', '/').Split('/'))
         {

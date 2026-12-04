@@ -225,6 +225,7 @@ internal sealed class CodeExploreMarkdownRenderer
             return AppendModelBudgetOmission(string.Empty, maximumBytes);
         }
 
+        // Reduce artifact and secondary evidence before removing source-bearing sections.
         if (projected.AssociatedArtifacts is { Count: > 0 })
         {
             projected = RemoveArtifactsWithContinuations(projected);
@@ -445,6 +446,7 @@ internal sealed class CodeExploreMarkdownRenderer
             return BoundMarkdownContentToUtf8Bytes(RenderUnbounded(result, query), maximumBytes);
         }
 
+        // Reserve replayable continuation output before fitting the remaining Markdown body.
         var continuationBytes = Encoding.UTF8.GetByteCount(continuationMarkdown);
         var separator = Environment.NewLine + Environment.NewLine;
         var separatorBytes = Encoding.UTF8.GetByteCount(separator);
@@ -530,6 +532,7 @@ internal sealed class CodeExploreMarkdownRenderer
             }
         }
 
+        // Drop cursor detail only after no detailed continuation prefix fits.
         for (var retainedCount = selected.Count; retainedCount >= 0; retainedCount--)
         {
             var builder = new StringBuilder();
@@ -593,6 +596,8 @@ internal sealed class CodeExploreMarkdownRenderer
         var builder = new StringBuilder();
         var usedBytes = 0;
         string? openFence = null;
+
+        // Admit complete lines while reserving any closing fence and omission footer.
         foreach (var line in markdown.ReplaceLineEndings("\n").Split('\n'))
         {
             var segment = line + newline;

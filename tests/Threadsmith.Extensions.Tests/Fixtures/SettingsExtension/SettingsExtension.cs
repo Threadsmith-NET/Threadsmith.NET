@@ -25,14 +25,18 @@ public sealed class SettingsExtension : IThreadsmithExtension
     /// <inheritdoc />
     public ValueTask ActivateAsync(IExtensionActivationContext context, CancellationToken cancellationToken)
     {
+        // Capture lifecycle controls for the configured deactivation scenarios.
         _logger = context.Logger;
         _throwOnDeactivation = context.Configuration["throwOnDeactivation"] == "true";
         _holdFirstDeactivation = context.Configuration["holdFirstDeactivation"] == "true";
+
+        // Tie the optional background worker to extension lifetime, not the activation call's token.
         if (context.Configuration["startWorker"] == "true")
         {
             _worker = RunWorkerAsync(context.Logger, context.Lifetime);
         }
 
+        // Expose the retained activation configuration and repository identity through the fixture tool.
         context.Capabilities.RegisterTool(new SettingsTool(context.Configuration, context.HostInformation.RepositoryPath));
 
         // Tests can cancel at this observable barrier. Deliberately ignore the activation token.
@@ -43,11 +47,13 @@ public sealed class SettingsExtension : IThreadsmithExtension
     /// <inheritdoc />
     public async ValueTask DeactivateAsync(IExtensionDeactivationContext context, CancellationToken cancellationToken)
     {
+        // Preserve the deliberate cleanup failure used to test host-owned failure handling.
         if (_throwOnDeactivation)
         {
             throw new InvalidOperationException("private-cleanup-detail");
         }
 
+        // Expose the cancellation barrier only on the first configured deactivation attempt.
         if (_holdFirstDeactivation)
         {
             _holdFirstDeactivation = false;
@@ -55,6 +61,7 @@ public sealed class SettingsExtension : IThreadsmithExtension
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
 
+        // Join lifetime-owned background work before reporting successful deactivation.
         if (_worker is not null)
         {
             await _worker.WaitAsync(cancellationToken);
@@ -131,6 +138,7 @@ public sealed class SettingsTool : IToolCapability
         ExtensionToolInvocationContext context,
         CancellationToken cancellationToken = default)
     {
+        // Exercise the fixture's secret-access path when a reference is configured.
         if (_configuration["reference"] is { } reference)
         {
             using var args = JsonDocument.Parse(argumentsJson);
@@ -145,6 +153,7 @@ public sealed class SettingsTool : IToolCapability
             };
         }
 
+        // Otherwise report the retained settings view and activation-time repository identity.
         return new ExtensionToolResult
         {
             Succeeded = true,

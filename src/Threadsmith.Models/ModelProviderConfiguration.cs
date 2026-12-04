@@ -290,6 +290,7 @@ public sealed class ModelProviderRegistry
             }
         });
 
+        // Combine the compiled type allowlist with provider-neutral value converters.
         var options = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,
@@ -340,6 +341,7 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
                 $"Unsupported model provider catalog schema version '{configuration.SchemaVersion}'.");
         }
 
+        // Validate registered providers and bind each enabled projected model to its factory.
         var definitions = new Dictionary<ModelProfileId, ConfiguredModelDefinition>();
         var providerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var provider in configuration.Providers)
@@ -395,6 +397,7 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
             }
         }
 
+        // Publish the selection projection and verify the configured default binding.
         Configuration = configuration;
         ModelCatalog = new ConfiguredModelCatalog(definitions.Values.Select(item => item.Profile), enforceHttps);
         _definitions = definitions;
@@ -586,6 +589,8 @@ public static class ModelProviderConfigurationLoader
         observeDiagnostic?.Invoke(new ModelProviderCatalogDiagnostic(
             "layers",
             $"Provider catalog layers discovered: user={user is not null}, repository={repository is not null}."));
+
+        // Merge discovered layers before final tree validation and allowlisted deserialization.
         var effective = user is null
             ? repository?.DeepClone().AsObject() ?? new JsonObject
             {
@@ -787,6 +792,7 @@ public static class ModelProviderConfigurationLoader
             }
         }
 
+        // Check catalog identities and aggregate counts after the generic JSON safety walk.
         var providers = GetArray(root, "providers") ?? [];
         if (providers.Count > limits.MaximumProviders)
         {
@@ -895,6 +901,7 @@ public static class ModelProviderConfigurationLoader
             positions.Add(GetRequiredString(item, "id", path), index);
         }
 
+        // Match overrides by stable identity, appending only explicitly typed new entries.
         foreach (var overrideNode in overrides)
         {
             var overrideItem = overrideNode as JsonObject
@@ -968,6 +975,7 @@ public static class ModelProviderConfigurationLoader
                 }
             }
 
+            // Preserve inherited connection and authentication settings for credentialed providers.
             if (string.Equals(path, "$.providers", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(GetString(inheritedItem, "secretKeyReference")))
             {

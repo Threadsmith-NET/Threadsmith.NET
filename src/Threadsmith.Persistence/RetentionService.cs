@@ -116,6 +116,8 @@ public sealed class RetentionService
             ? 0
             : await _skillStateStore.DeleteCheckpointsOlderThanAsync(cutoff, cancellationToken);
         var removedArtifacts = 0;
+
+        // Expire scoped ownership before sweeping shared artifact bodies through reference-aware deletion.
         await _artifactStore.PruneImageReferencesAsync(cutoff, cancellationToken);
         await _artifactStore.PruneReceiptEvidenceAsync(cutoff, cancellationToken);
         if (_artifactStore is IEvidenceArchiveStore evidenceArchive)

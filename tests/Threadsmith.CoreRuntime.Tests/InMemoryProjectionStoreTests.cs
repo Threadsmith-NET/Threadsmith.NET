@@ -33,10 +33,12 @@ public static class InMemoryProjectionStoreTests
         Assert.Equal(["first"], first.Activity);
         Assert.Equal(["first"], synchronous.Activity);
 
+        // Mutate both detached read results without changing the store-owned activity.
         Assert.IsType<string[]>(first.Activity)[0] = "changed by caller";
         Assert.IsType<string[]>(synchronous.Activity)[0] = "also changed by caller";
         Assert.Equal("first", store.GetSession(sessionId)!.Activity[0]);
 
+        // Reset the live turn while retaining the previously captured activity snapshot.
         await store.ApplyAsync(new TaskIntentRecorded(sessionId, now, "next turn"), cancellationToken);
         Assert.Empty(store.GetSession(sessionId)!.Activity);
         await store.ApplyAsync(new ModelOutputObserved(sessionId, now, "new turn"), cancellationToken);

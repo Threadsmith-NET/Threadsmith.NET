@@ -142,6 +142,7 @@ public static partial class Milestone1Tests
             Assert.Equal(DomainEventJson.Serialize(expected), DomainEventJson.Serialize(durable));
         }
 
+        // Check catalog completeness independently of the successful round trips.
         var declaredEventTypes = typeof(DomainEvent).Assembly
             .GetTypes()
             .Where(type => !type.IsAbstract && typeof(DomainEvent).IsAssignableFrom(type))
@@ -175,6 +176,7 @@ public static partial class Milestone1Tests
             DomainEventJson.Serialize(expected)));
         Assert.Equal(ApprovalRequestKind.Plan, roundTripped.Kind);
 
+        // Remove the new field to exercise an actual legacy payload rather than an explicit default.
         var legacy = expected with
         {
             Kind = ApprovalRequestKind.Unspecified,
@@ -248,6 +250,7 @@ public static partial class Milestone1Tests
             Assert.False(thirdPublish.IsCompleted);
             Assert.Equal(expected, first);
 
+            // Release the slow subscriber only after observing every blocked publication.
             releaseSecond.TrySetResult();
             await Task.WhenAll(firstPublish, secondPublish, thirdPublish)
                 .WaitAsync(TestContext.Current.CancellationToken);
@@ -286,6 +289,7 @@ public static partial class Milestone1Tests
         var runId = await harness.Dispatcher.DispatchAsync(new SubmitRequestCommand(sessionId, "request"));
         try
         {
+            // Request cancellation while terminal-event publication is deliberately blocked.
             await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
             Assert.True(await harness.Dispatcher.DispatchAsync(new CancelRunCommand(sessionId, runId)));
         }
@@ -442,6 +446,7 @@ public static partial class Milestone1Tests
             Assert.Equal(4, committed.Revision);
         }
 
+        // Contrast committed staging with cancellation against the same untouched baseline.
         await using var cancelled = new Turn(baseline);
         cancelled.Staging.Set("a", "discarded");
         await cancelled.CancelAsync();
@@ -616,6 +621,8 @@ public static partial class Milestone1Tests
 
         Assert.Equal(first, second);
         Assert.NotEqual(first, differentSeed);
+
+        // Exercise malformed JSON and valid non-object JSON separately from deterministic replay.
         var malformed = new FakeModelProvider(new ScriptedSession
         {
             Turns = [new ScriptedTurn { ToolName = "read_file", ArgumentsJson = "{" }],
@@ -1057,6 +1064,8 @@ public static partial class Milestone1Tests
             var unsupported = await action("second", "authenticate", token);
             Assert.False(unsupported.Enabled);
             Assert.Empty(manager.Changes);
+
+            // Authenticate the supported profile, optionally cancelling inside the management boundary.
             using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
             if (cancel)
             {
@@ -1976,6 +1985,8 @@ public static partial class Milestone1Tests
             var both = await surface.ToolUpdates.Reader.ReadAsync(timeout.Token);
             Assert.Equal(2, both.Count);
             Assert.Same(firstActivity, both[0]);
+
+            // Finish either invocation while retaining the other invocation's activity identity.
             var finishing = reverse ? second : first;
             var remaining = reverse ? first : second;
             await harness.EventStream.PublishAsync(
@@ -1984,6 +1995,8 @@ public static partial class Milestone1Tests
             var survivor = Assert.Single(await surface.ToolUpdates.Reader.ReadAsync(timeout.Token));
             Assert.Same(both[reverse ? 0 : 1], survivor);
             Assert.Contains(remaining.ToolName, survivor.Label, StringComparison.Ordinal);
+
+            // Complete the survivor before checking each invocation's independently rendered outcome.
             await harness.EventStream.PublishAsync(new ToolInvocationCompleted(session, DateTimeOffset.UtcNow, remaining.ToolInvocationId, true, ElapsedMilliseconds: 6100), timeout.Token);
             Assert.Empty(await surface.ToolUpdates.Reader.ReadAsync(timeout.Token));
             await surface.WaitUntilAsync(() => surface.Output.Contains($"MCP: Server/{remaining.ToolName} - completed", StringComparison.Ordinal), timeout.Token);
@@ -2210,6 +2223,8 @@ public static partial class Milestone1Tests
             Preview: null,
             MutationApprovalLevel.PolicyAutoApproved)));
         Assert.False(transcript.Apply(new RunCompleted(sessionId, occurredAt, runId, Succeeded: true)));
+
+        // Deliver late approval and mutation projections after run correlation has been released.
         Assert.True(transcript.Apply(new PlanAutoApproved(
             sessionId,
             occurredAt,
@@ -2234,6 +2249,7 @@ public static partial class Milestone1Tests
                 StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("Applied under the active approval policy", transcript.Text, StringComparison.Ordinal);
 
+        // Exercise rollback cleanup independently of run completion.
         var rolledBackRunId = RunId.New();
         var rolledBackMutationSetId = MutationSetId.New();
         Assert.True(transcript.Apply(new PlanProposed(
@@ -2287,11 +2303,13 @@ public static partial class Milestone1Tests
         ];
         var batches = new List<IReadOnlyList<IDomainEvent>>();
 
+        // Fill the bounded queue before starting its consumer to expose backpressure.
         await dispatcher.QueueAsync(expected[0]);
         await dispatcher.QueueAsync(expected[1]);
         var thirdQueue = dispatcher.QueueAsync(expected[2]);
         Assert.False(thirdQueue.IsCompleted);
 
+        // Drain batches to release the blocked producer without dropping queued events.
         var drain = dispatcher.DrainAsync((batch, _) =>
         {
             batches.Add(batch);
@@ -2741,6 +2759,7 @@ public static partial class Milestone1Tests
 
                 _initialContentEmitted.TrySetResult();
                 await _releaseAnswer.Task.WaitAsync(cancellationToken);
+
                 // Flush a complete paragraph before the verbose tail so rendering fails
                 // while the producer still has work, rather than after Markdown buffering.
                 yield return new ModelChunk { Text = _trailingChunkCount > 0 ? "answer\n\n" : "answer" };
@@ -3290,6 +3309,7 @@ public static partial class Milestone1Tests
                 }
             }
 
+            // Convert recorded presentation items into the segments written by the test surface.
             foreach (var item in items)
             {
                 var segments = item switch
@@ -3309,6 +3329,7 @@ public static partial class Milestone1Tests
                 }
             }
 
+            // Signal reasoning presentation only after its segments have been written.
             if (items.OfType<PresentationTextItem>().Any(item => item.Segments.Any(segment => segment.Role == PresentationTextRole.Reasoning)))
             {
                 _reasoningPresented.TrySetResult();
@@ -4300,6 +4321,8 @@ public static partial class Milestone1Tests
                 events.Add(domainEvent);
                 return Task.CompletedTask;
             });
+
+            // Compose session execution after both event observers are attached.
             var executionBudget = budget ?? new ExecutionBudget(
                 new BudgetDimensions(100000, 1000, TimeSpan.MaxValue));
             var usage = new SessionUsageProjection();

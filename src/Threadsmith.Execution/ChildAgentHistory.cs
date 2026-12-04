@@ -47,13 +47,16 @@ internal sealed class ChildAgentHistory
         RecordGroup(messages, round, evidenceIds);
     }
 
-    /// <summary>Includes inherited evidence in history without making it eligible before delivery.</summary>
+    /// <summary>Includes parent-observed evidence eligible for compaction before the child's first request.</summary>
     public void RecordInitialEvidence(IReadOnlyList<EvidenceId> evidenceIds)
     {
         if (evidenceIds.Count > 0)
         {
             var message = Messages.Single(message => message.SectionId == "child-initial-evidence");
             RecordGroup([message], 0, evidenceIds);
+
+            // Parent-observed evidence can be summarized before the child's first request.
+            _groups[^1] = _groups[^1] with { WasDeliveredVerbatim = true };
         }
     }
 
@@ -104,8 +107,13 @@ internal sealed class ChildAgentHistory
             return;
         }
 
+        var initialEvidenceOnly = _groups.Count == 1 && _groups[0].Messages.All(
+            message => message.SectionId == "child-initial-evidence");
         var prefix = ActiveTurnCompactionCutSelector.SelectEligiblePrefix(
-            _groups, _options.Summary, Math.Max(1, _options.RecentTokens));
+            _groups,
+            _options.Summary,
+            Math.Max(1, _options.RecentTokens),
+            retainRecentGroup: !initialEvidenceOnly);
         if (prefix.Count == 0 || prefix.Sum(group => (long)group.EstimatedTokens) <= _options.MinimumSavingsTokens)
         {
             return;
@@ -158,6 +166,7 @@ internal sealed class ChildAgentHistory
                 return;
             }
 
+            // Accept only a summary whose cumulative coverage matches the selected oldest exchanges.
             var selected = prefix.TakeWhile(group => group.Sequence <= summary.ThroughGroupSequence).ToArray();
             if (selected.Length == 0
                 || !summary.CoveredGroupSequences.SequenceEqual(
@@ -168,9 +177,17 @@ internal sealed class ChildAgentHistory
 
             var sources = _archivedSources.Concat(selected.SelectMany(group => group.Sources)).Distinct().ToArray();
             var summaryMessage = ActiveTurnSummaryFormatter.CreateMessage(summary.Version, summary.Content, _prompts);
+
+            // Initial evidence remains user context, including its summary and lookup index.
+            // An assistant tail here would become invalid prefilling for providers using thinking.
+            if (initialEvidenceOnly)
+            {
+                summaryMessage = summaryMessage with { Role = ModelMessageRole.User };
+            }
+
             var indexMessage = new ModelMessage
             {
-                Role = ModelMessageRole.Assistant,
+                Role = summaryMessage.Role,
                 SectionId = "child-evidence-index",
                 Content =
                 [
@@ -208,6 +225,7 @@ internal sealed class ChildAgentHistory
                 }
             }
 
+            // Validate replay rebinding and total savings on an isolated replacement before activation.
             using var replayProjection = replayRequest?.TransientState is { HasResponses: true } replay
                 ? replay.CreateHistoryRewrite(replayRequest, replayRequest with
                 {
@@ -222,6 +240,7 @@ internal sealed class ChildAgentHistory
                 return;
             }
 
+            // Adopt the validated replay state and replacement messages only after savings admission succeeds.
             if (replayProjection is not null)
             {
                 replayRequest?.TransientState?.AdoptHistoryRewrite(replayProjection);

@@ -208,6 +208,7 @@ public sealed class ProcessManager : IProcessManager
                 "Only host-owned tracked processes may use a qualified executable path.");
         }
 
+        // Resolve against the effective child environment and verify any frozen launch binding.
         var childEnvironment = request.PreparedLaunch?.Environment ?? ProcessLaunchResolver.EnvironmentFor(request.EnvironmentVariables);
         var resolvedExecutable = ProcessLaunchResolver.Resolve(request.FileName, childEnvironment);
         if (request.PreparedLaunch is { } binding && (request.FileName != binding.FileName || !request.Arguments.SequenceEqual(binding.Arguments)))
@@ -237,6 +238,7 @@ public sealed class ProcessManager : IProcessManager
             }
         }
 
+        // Replace inherited variables with the exact environment used for executable resolution.
         startInfo.Environment.Clear();
         foreach (var (key, value) in childEnvironment)
         {
@@ -345,6 +347,7 @@ public sealed class ProcessManager : IProcessManager
                 throw;
             }
 
+            // Join captured output and sanitize according to its framing before returning exit metadata.
             var stdout = stdoutTask is null ? scriptOutput : await stdoutTask;
             var stderr = await stderrTask;
             var sanitizedStandardOutput = request.StandardOutputFormat switch
@@ -406,6 +409,8 @@ public sealed class ProcessManager : IProcessManager
         cancellationToken.ThrowIfCancellationRequested();
         request.MarkScriptDispatched?.Invoke();
         await ScriptWorkerProtocol.WriteAsync(writer, ScriptFrameKind.Start, 0, start, 64 * 1024 * 1024, cancellationToken);
+
+        // Process sequenced tool requests under one shared result budget until the final frame arrives.
         var bytesRemaining = ScriptWorkerProtocol.ResultBytes;
         for (var sequence = 1; ; sequence++)
         {
@@ -428,6 +433,7 @@ public sealed class ProcessManager : IProcessManager
             var reply = new ScriptToolReply(false, null, false, "Denied", "Tool unavailable or arguments too large.");
             if (call.ToolId is not null && call.ArgumentsJson is not null && Encoding.UTF8.GetByteCount(call.ArgumentsJson) <= ScriptWorkerProtocol.ArgumentBytes && request.ScriptHandlers?.TryGetValue(call.ToolId, out var handler) == true)
             {
+                // Race the admitted handler against worker exit, retaining cleanup ownership for unfinished work.
                 using var exitWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var exit = process.WaitForExitAsync(exitWait.Token);
                 var handlerLifetime = new CancellationTokenSource();
@@ -536,6 +542,8 @@ public sealed class ProcessManager : IProcessManager
         var buffer = new char[4096];
         var truncated = false;
         int read;
+
+        // Continue draining after retention fills so bounded capture does not block the child process.
         while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
         {
             var remaining = maximumCharacters - builder.Length;

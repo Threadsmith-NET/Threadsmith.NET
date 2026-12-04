@@ -62,6 +62,7 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
             }
         }
 
+        // Join all creators before draining queued workers so no later publication escapes disposal.
         await _shutdown.CancelAsync();
         await _creatorsStopped.Task.WaitAsync(CancellationToken.None);
         while (_ready.Reader.TryRead(out var worker))
@@ -167,6 +168,7 @@ internal sealed class ScriptWorkerPool<T> : IAsyncDisposable
                     error = exception;
                 }
 
+                // Publish successful preparation only while the pool still owns this creator's slot.
                 lock (_gate)
                 {
                     if (_disposed)

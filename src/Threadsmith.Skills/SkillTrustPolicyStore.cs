@@ -90,6 +90,8 @@ public sealed class FileSkillTrustPolicyProvider : ISkillTrustPolicyProvider
     {
         ArgumentNullException.ThrowIfNull(candidate);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Derive exact package identifiers and the proposed update from a locked policy snapshot.
         var selector = SkillPolicyIdentity.FormatSelector(candidate);
         var allowlistEntry = SkillPolicyIdentity.FormatAllowlistEntry(candidate);
         UserSkillPolicy next;
@@ -98,6 +100,8 @@ public sealed class FileSkillTrustPolicyProvider : ISkillTrustPolicyProvider
             var allowlisted = _userPolicy.AllowlistedPackages.ToHashSet(StringComparer.Ordinal);
             var enabledSelectors = _userPolicy.EnabledSelectors.ToHashSet(StringComparer.Ordinal);
             var disabled = _userPolicy.DisabledSelectors.ToHashSet(StringComparer.Ordinal);
+
+            // Toggle enablement without discarding the exact package allowlist entry on disable.
             if (enabled)
             {
                 allowlisted.Add(allowlistEntry);
@@ -110,6 +114,7 @@ public sealed class FileSkillTrustPolicyProvider : ISkillTrustPolicyProvider
                 disabled.Add(selector);
             }
 
+            // Preserve stable ordinal ordering in the proposed persisted policy sets.
             next = new UserSkillPolicy
             {
                 SchemaVersion = 1,
@@ -119,6 +124,7 @@ public sealed class FileSkillTrustPolicyProvider : ISkillTrustPolicyProvider
             };
         }
 
+        // Validate structure and encoded capacity before touching policy storage.
         ValidatePolicy(next);
         var content = JsonSerializer.Serialize(next, JsonOptions) + Environment.NewLine;
         if (System.Text.Encoding.UTF8.GetByteCount(content) > _limits.MaximumPolicyFileBytes)
@@ -126,12 +132,14 @@ public sealed class FileSkillTrustPolicyProvider : ISkillTrustPolicyProvider
             throw new InvalidDataException("User skill policy exceeds its byte limit.");
         }
 
+        // Prepare the user-policy directory without publishing the proposed in-memory snapshot.
         var directory = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
+        // Replace through a temporary file and update memory only after the move succeeds.
         var temporary = _path + $".{Guid.NewGuid():N}.tmp";
         try
         {
@@ -182,12 +190,14 @@ public sealed class FileSkillTrustPolicyProvider : ISkillTrustPolicyProvider
             return new UserSkillPolicy();
         }
 
+        // Reject oversized persisted policy before reading and deserializing it.
         var info = new FileInfo(path);
         if (info.Length > _limits.MaximumPolicyFileBytes)
         {
             throw new InvalidDataException("User skill policy exceeds its byte limit.");
         }
 
+        // Accept the loaded snapshot only after its version and collection bounds are checked.
         var policy = JsonSerializer.Deserialize<UserSkillPolicy>(File.ReadAllText(path))
             ?? throw new InvalidDataException("User skill policy is empty.");
         ValidatePolicy(policy);

@@ -67,6 +67,7 @@ public static class ChoicePromptTests
             modal.HandleKey(KeyEvent.Special(KeyCode.Backspace));
         }
 
+        // Switch from provider filtering to a model name shared across both groups.
         modal.HandlePaste("shared");
         var large = new CellBuffer(100, 30);
         modal.Render(new BufferSurface(large));
@@ -216,6 +217,8 @@ public static class ChoicePromptTests
         Assert.Contains("TARGETTAIL", new string([.. last.Where(char.IsLetterOrDigit)]), StringComparison.Ordinal);
         Assert.DoesNotContain('\u001b', last);
         Assert.False(modal.IsClosed);
+
+        // Resize the details view before returning to choices and dismissing without approval.
         modal.Render(new BufferSurface(new CellBuffer(40, 12)));
         modal.Render(new BufferSurface(cells));
         modal.HandleKey(KeyEvent.Special(KeyCode.F2));

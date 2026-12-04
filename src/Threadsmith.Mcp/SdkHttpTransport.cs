@@ -126,6 +126,8 @@ internal sealed class SdkHttpTransport : IMcpTransport
                     client,
                     profile,
                     cancellationToken);
+
+                // Publish connection ownership only after initial capability discovery succeeds.
                 _transport = transport;
                 _client = client;
                 _capabilityChanges = capabilityChanges;
@@ -305,6 +307,7 @@ internal sealed class SdkHttpTransport : IMcpTransport
             }
         }
 
+        // Start every cleanup before waiting so deadline expiry cannot prevent later resources from being attempted.
         var completedWithinDeadline = true;
         foreach (var disposal in disposals)
         {
@@ -355,6 +358,8 @@ internal sealed class SdkHttpTransport : IMcpTransport
                 })
             .Select(DiscoverFamilyAsync)
             .ToArray();
+
+        // Join family discovery before rejecting identity collisions across the combined inventory.
         var results = await Task.WhenAll(tasks);
         cancellationToken.ThrowIfCancellationRequested();
         var capabilities = results.SelectMany(result => result).ToArray();

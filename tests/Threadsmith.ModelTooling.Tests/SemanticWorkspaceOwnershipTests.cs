@@ -72,6 +72,7 @@ public static class SemanticWorkspaceOwnershipTests
             await QueueAsync(firstAlias, shared);
             await QueueAsync(secondAlias, shared);
 
+            // Retire the initializer's owner before releasing queued aliases and unrelated work.
             await observer.ReleaseSessionAsync(owner, ct);
             await QueueAsync(later, WorkspaceId.New());
             loader.Continue.TrySetResult();
@@ -81,6 +82,7 @@ public static class SemanticWorkspaceOwnershipTests
                 Assert.Equal(nameof(SemanticConfidenceLevel.FullSemantic), result.Confidence);
             }
 
+            // Release surviving aliases individually to verify last-owner workspace cleanup.
             Assert.Equal(ownerIsActive, loader.LoadedSessions.Contains(owner));
             Assert.DoesNotContain(shared, backend.Released);
             await observer.ReleaseSessionAsync(firstAlias, ct);

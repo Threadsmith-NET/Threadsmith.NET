@@ -144,6 +144,7 @@ internal sealed class InteractionOperationActivities
                     return skill.InvokingToolInvocationId is null && _entries.Remove(skill.InvocationId);
                 }
 
+                // Tool-invoked skills share their tool's activity; only standalone skills create a new one.
                 var owner = Owner(skill);
                 if (!_entries.ContainsKey(owner) && skill.InvokingToolInvocationId is null)
                 {

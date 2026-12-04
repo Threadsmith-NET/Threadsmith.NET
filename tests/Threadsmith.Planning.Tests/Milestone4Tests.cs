@@ -359,6 +359,8 @@ public static class Milestone4Tests
         await evidence.AddAsync(stale);
         evidence.QueueInvalidation(sessionId, "semantic", "confidence demoted");
         Assert.False(evidence.Snapshot(sessionId).Single(item => item.EvidenceId == stale.EvidenceId).IsStale);
+
+        // Measure fixed framing separately before constraining evidence admission.
         var baseline = await CreateAssembler(events, new EvidenceStore(events, new SecretOutputSanitizer())).AssembleAsync(
             CreateAssemblyRequest(sessionId, runId));
         var assembler = CreateAssembler(events, evidence, maximumTokens: baseline.Inspection.EstimatedTokens + 400);
@@ -474,6 +476,7 @@ public static class Milestone4Tests
         Assert.True(evidence.Snapshot(sessionId).Single(item => item.EvidenceId == semantic.EvidenceId).IsStale);
         Assert.False(evidence.Snapshot(sessionId).Single(item => item.EvidenceId == listing.EvidenceId).IsStale);
 
+        // Change the repository after semantic invalidation to exercise the remaining dependency boundary.
         await events.PublishAsync(new RepositoryOpened(
             sessionId,
             DateTimeOffset.UtcNow,
@@ -619,6 +622,8 @@ public static class Milestone4Tests
             Assert.Equal(ModelCorrectionCategory.ToolBatch, correction.Category);
             Assert.Equal(1, correction.AttemptNumber);
             Assert.Contains("counting_read", correction.SafeReason, StringComparison.Ordinal);
+
+            // Inspect rejected-call correlation independently of the batch's execution count.
             var correctionRequest = model.Requests[1];
             var correctionMessages = correctionRequest.Messages.ToList();
             ModelMessage[] assistantCalls = [.. correctionRequest.Messages
@@ -663,6 +668,7 @@ public static class Milestone4Tests
             var evidence = new EvidenceStore(events, sanitizer);
             await using var recordedEvidence = new EvidenceRecorder(events, evidence);
             var budget = new ExecutionBudget(new BudgetDimensions(100000, 100, TimeSpan.MaxValue));
+
             // Admit current fixed framing while keeping the first tool result larger than capacity.
             const int inputBudget = 3500;
             var registry = new ToolRegistry(
@@ -2009,6 +2015,8 @@ public static class Milestone4Tests
                 observed.Add(domainEvent);
                 return Task.CompletedTask;
             });
+
+            // Compose conversation execution after attaching projection and event capture.
             var sanitizer = new SecretOutputSanitizer();
             var evidence = new EvidenceStore(stream, sanitizer);
             var assembler = CreateAssembler(stream, evidence);

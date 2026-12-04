@@ -171,6 +171,7 @@ public sealed class DeployedPromptLoader : IPromptLoader
             }
         }
 
+        // Build generic and model-specific views with one shared bounded override cache.
         var cache = new OverrideCache();
         var generic = await LoadOverrideViewAsync(availableRoots, repositoryPath, null, cache, cancellationToken);
         var models = new Dictionary<ModelProfileId, DeployedPromptLoader>();
@@ -242,6 +243,7 @@ public sealed class DeployedPromptLoader : IPromptLoader
             }
         }
 
+        // Substitute markers from the captured template without rescanning inserted token values.
         var builder = new StringBuilder(prompt.Content.Length);
         var cursor = 0;
         foreach (var marker in EnumerateMarkers(prompt.Content, promptFileName))
@@ -289,6 +291,7 @@ public sealed class DeployedPromptLoader : IPromptLoader
         ValidateCatalogDefinitions(catalog);
         ValidatePhysicalNameCollisions(promptRoot);
 
+        // Admit every required asset before exposing an immutable catalog.
         var loaded = new Dictionary<string, LoadedPrompt>(StringComparer.Ordinal);
         var metadata = new List<LoadedPromptAssetMetadata>(catalog.Length);
         long totalBytes = 0;
@@ -320,6 +323,7 @@ public sealed class DeployedPromptLoader : IPromptLoader
             });
         }
 
+        // Derive deterministic catalog identity only after all required assets have loaded.
         cancellationToken.ThrowIfCancellationRequested();
         var orderedMetadata = metadata
             .OrderBy(asset => asset.FileName, StringComparer.Ordinal)
@@ -343,6 +347,8 @@ public sealed class DeployedPromptLoader : IPromptLoader
     {
         var loaded = new Dictionary<string, LoadedPrompt>(_prompts, StringComparer.Ordinal);
         var metadata = Assets.ToDictionary(asset => asset.FileName, StringComparer.Ordinal);
+
+        // Select the first available replacement in root order, preferring model-specific files within each root.
         foreach (var definition in PromptAssetCatalog.All)
         {
             cancellationToken.ThrowIfCancellationRequested();

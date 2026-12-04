@@ -248,6 +248,8 @@ public static partial class Milestone5Tests
             Assert.False(capture.IsCompleted);
             Assert.Equal(0, workspace.RetainedBaselineBytes);
             Assert.Equal(0, measurements.First);
+
+            // Change authority or cancellation while captured bytes remain behind the publication barrier.
             if (change == "generation")
             {
                 binding.Publish(policy with { Generation = 2 });
@@ -411,6 +413,8 @@ public static partial class Milestone5Tests
         Assert.Equal(original.LongLength + 6, workspace.RetainedBaselineBytes);
         await workspace.CommitAsync(set.MutationSetId, new MutationApproval { Level = MutationApprovalLevel.EntireSet, ApprovalId = staged.ApprovalId }, ct);
         Assert.Equal(original, await File.ReadAllBytesAsync(repository.PathOf("delete.txt"), ct));
+
+        // Undo the ordered delete and move using the exact hydrated original bytes.
         await workspace.RollbackAsync(set.MutationSetId, ct);
         Assert.Equal(original, await File.ReadAllBytesAsync(repository.PathOf("move.txt"), ct));
         Assert.Equal("delete", await File.ReadAllTextAsync(repository.PathOf("delete.txt"), ct));
@@ -455,6 +459,8 @@ public static partial class Milestone5Tests
         Assert.Equal(3, workspace.RetainedBaselineBytes);
         Assert.Equal(3, measurements.First);
         Assert.Equal(0, measurements.Refresh);
+
+        // Reject an oversized promotion without replacing the already published baseline.
         await File.WriteAllTextAsync(repository.PathOf("first.txt"), "too long", ct);
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.PromoteBaselineAsync(repository.WorkspaceId, ["other.txt", "first.txt"], ct));
         Assert.Equal(3, measurements.First);

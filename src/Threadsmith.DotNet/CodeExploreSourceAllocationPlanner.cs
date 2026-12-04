@@ -22,6 +22,7 @@ internal static class CodeExploreSourceAllocationPlanner
             return CodeExploreSourceAllocationPlan.Empty;
         }
 
+        // Rank candidates and apply the relevance cliff before reserving any source characters.
         var strongestRawWeight = candidates.Max(EffectiveWeight);
         var ranked = candidates
             .OrderByDescending(candidate => candidate.IsPinned)
@@ -44,6 +45,7 @@ internal static class CodeExploreSourceAllocationPlanner
             return CodeExploreSourceAllocationPlan.Empty;
         }
 
+        // Reserve a demand-capped fairness share, then distribute remaining capacity by weight.
         var sourcePool = totalCharacters;
         var usefulFloor = Math.Min(MinimumAdmittedSourceCharacters, sourcePool / admitted.Count);
         var reservations = admitted.ToDictionary(

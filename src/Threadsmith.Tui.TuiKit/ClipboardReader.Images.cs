@@ -76,6 +76,7 @@ internal static partial class ClipboardReader
             return DecodeCapture(bytes, limits);
         }
 
+        // Probe supported image formats before falling back to the ordinary text reader.
         foreach (var (executable, _) in ResolveLinuxCommands())
         {
             foreach (var mediaType in new[] { "image/png", "image/jpeg" })

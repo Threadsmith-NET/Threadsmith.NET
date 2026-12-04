@@ -52,6 +52,8 @@ public sealed class SessionRestorer : ISessionRestorer
         var legacy = 0;
         var warnings = new List<string>();
         var questions = new Dictionary<Guid, UserQuestionStateChanged>();
+
+        // Replay migratable events in order while isolating individual payload and projection failures.
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -129,6 +131,7 @@ public sealed class SessionRestorer : ISessionRestorer
             }
         }
 
+        // Persist interruption for outstanding questions rather than resuming their prior tool calls.
         foreach (var question in questions.Values)
         {
             var interrupted = question with { OccurredAt = DateTimeOffset.UtcNow, Result = new(UserQuestionStatus.Interrupted, []) };
@@ -146,6 +149,7 @@ public sealed class SessionRestorer : ISessionRestorer
                 replayed);
         }
 
+        // Attach archive metadata without loading conversation bodies during event restoration.
         var conversation = _conversationStore is null
             ? null
             : await _conversationStore.GetSnapshotAsync(

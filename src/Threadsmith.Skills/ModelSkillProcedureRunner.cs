@@ -51,6 +51,8 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
         ArgumentNullException.ThrowIfNull(sanitizer);
         ArgumentNullException.ThrowIfNull(toolContext);
         ArgumentNullException.ThrowIfNull(prompts);
+
+        // Bind shared provider/tool/context services and validate effective procedure limits.
         _questions = questions;
         _limits = limits ?? new();
         _limits.Validate();
@@ -87,6 +89,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
             throw new InvalidOperationException("Skill procedure has no compatible configured model.");
         }
 
+        // Bind the planned profile to its ordinary or trusted provider and prompt scope.
         var profileId = plan.ModelProfileId.Value;
         using var promptScope = _prompts.BeginModelScope(profileId);
         var usesTrustedCatalog = plan.Request.ModelUsesTrustedCatalog;
@@ -98,11 +101,15 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
             : _catalog;
         var profile = catalog?.Get(profileId);
         var providerInstructions = (usesTrustedCatalog ? _trustedProviderInstructionResolver : _providerInstructionResolver)?.Resolve(profileId);
+
+        // Own model/tool/correction counters within the effective workflow resource envelope.
         var maximumRounds = Math.Max(1, plan.EffectiveBudget.ModelTurns);
         var maximumToolCalls = plan.EffectiveBudget.ToolCalls;
         var toolCalls = 0;
         var corrections = 0;
         var formattingOnly = false;
+
+        // Compile selected output constraints and any maintained authoring input policy.
         var schemas = new BoundedJsonSchemaValidator();
         var outputSchemaContent = content.SingleOrDefault(segment =>
             string.Equals(segment.AssetPath, step.OutputSchemaAsset, StringComparison.OrdinalIgnoreCase));
@@ -112,10 +119,14 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
         var inputSchemaContent = authoring is null ? null : content.Single(segment =>
             string.Equals(segment.AssetPath, step.InputSchemaAsset, StringComparison.OrdinalIgnoreCase));
         var authoringInputSchema = inputSchemaContent is null ? null : schemas.Compile(inputSchemaContent.Content);
+
+        // Prepare verified script paths once and bind integrity to the ordinary tool context.
         var initialContext = await CreateToolContextAsync(plan, cancellationToken);
         var scripts = await SkillScriptAssets.PrepareForWorkflowAsync(plan, initialContext, cancellationToken);
         var scriptIntegrity = SkillScriptAssets.BindIntegrity(plan, scripts, initialContext);
         initialContext = initialContext with { ScriptSourceIntegrity = scriptIntegrity };
+
+        // Build the initial message from shipped prompt assets and admitted skill content.
         var prompt = BuildPrompt(plan, step, iteration, content, inputJson, scripts);
         var messages = new List<ModelMessage>
         {
@@ -132,11 +143,15 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
         await using var questionRun = plan.Request.CallerToolSnapshotId is null
             ? _questions?.BeginRun(plan.Request.SessionId, plan.Request.RunId) : null;
         using var transientState = new ModelRequestTransientState();
+
+        // Pin required registrations to the invoking model snapshot or current host registry.
         var callerTools = plan.Request.CallerToolSnapshotId is { } initialCallerSnapshot
             ? _snapshots.Resolve(initialCallerSnapshot, plan.Request.SessionId, plan.Request.RunId) : null;
         var requiredRegistrations = plan.Compatibility.AvailableRequiredTools.Select(toolId =>
             callerTools?.FirstOrDefault(item => item.Tool.Definition.Id.Equals(toolId, StringComparison.OrdinalIgnoreCase))
                 ?? _tools.GetRegistration(toolId, initialContext)).ToArray();
+
+        // Borrow the caller operation scope or own one here, retaining observed invocation effects.
         await using var ownedScope = initialContext.OperationScope is null ? new ToolOperationScope(cancellationToken) : null;
         var operationScope = initialContext.OperationScope ?? ownedScope
             ?? throw new InvalidOperationException("Skill procedure operation scope was unavailable.");
@@ -147,17 +162,22 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
         UserQuestionRequest? undeliveredQuestion = null;
         IUserQuestionCoordinator? deliveryOwner = null;
 
+        // Keep round history and interruption evidence inside one connected cleanup boundary.
         var seenCalls = new ToolCallHistory();
         try
         {
             for (var round = 0; round < maximumRounds; round++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Refresh live restrictions while retaining operation scope and script integrity.
                 var roundContext = (await CreateToolContextAsync(plan, cancellationToken)) with { OperationScope = operationScope, ScriptSourceIntegrity = scriptIntegrity };
                 var modelContext = operationScope.RefreshCommandPolicy(roundContext);
                 var callerRegistrations = plan.Request.CallerToolSnapshotId is { } callerSnapshot
                     ? _snapshots.Resolve(callerSnapshot, plan.Request.SessionId, plan.Request.RunId)
                     : null;
+
+                // Reject required registration replacement before constructing this round's tool exposure.
                 foreach (var required in requiredRegistrations)
                 {
                     var current = _tools.GetRegistration(required.Tool.Definition.Id, modelContext);
@@ -167,6 +187,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                     }
                 }
 
+                // Reconcile inherited/required tools, withholding all tools for formatting-only repair.
                 var candidateRegistrations = (callerRegistrations
                     ?? _tools.GetRegistrations(plan.Request.SessionId, plan.Request.RunId, modelContext))
                     .Where(item => !plan.Compatibility.AvailableRequiredTools.Contains(item.Tool.Definition.Id, StringComparer.OrdinalIgnoreCase))
@@ -186,12 +207,15 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                     throw new InvalidOperationException("A required skill tool is no longer permitted or available.");
                 }
 
+                // Capture round registration identity and response accumulators before request preparation.
                 var registrations = available.Registrations.ToDictionary(
                     item => item.Tool.Definition.Id,
                     StringComparer.OrdinalIgnoreCase);
                 var modelTools = BuildToolDefinitions(available.Definitions);
                 var text = new StringBuilder();
                 var toolRequests = new List<ToolRequestModelOutput>();
+
+                // Estimate the complete conversation, native tool schemas, and provider output reserve.
                 var outputReserveTokens = profile?.EffectiveRequestOutputTokenReserve ?? 0;
                 var canonicalModelTools = ModelToolCanonicalizer.Canonicalize(modelTools);
                 var wireEstimate = ModelWireEstimator.Estimate(
@@ -201,6 +225,8 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                     stablePrefixMessageCount: 0,
                     outputReserveTokens,
                     providerInstructions);
+
+                // Use shared provider preparation with selected capabilities and no exposed reasoning text.
                 var modelRequest = ModelRequestPreparation.Prepare(
                     models,
                     new ModelStreamRequest
@@ -235,6 +261,8 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         IncludeReasoningText = false,
                         TransientState = transientState,
                     });
+
+                // Admit the prepared request's final capacity before capturing model-visible authority.
                 wireEstimate = modelRequest.WireEstimate
                     ?? throw new InvalidOperationException("The prepared skill procedure request has no capacity estimate.");
                 if (profile is not null && wireEstimate.TotalCapacityTokens > profile.ContextWindow)
@@ -243,6 +271,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         "The complete skill procedure request exceeds the selected model context window.");
                 }
 
+                // Own this advertised-tool snapshot through streaming/result delivery and release on every exit.
                 var snapshotId = _snapshots.Capture(
                     plan.Request.SessionId,
                     plan.Request.RunId,
@@ -254,6 +283,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                     });
                 try
                 {
+                    // Observe prepared-request usage and validate retained transient provider history.
                     var usageRequestId = new ModelRequestUsageId(plan.Request.RunId, "skill-procedure", round, Guid.NewGuid());
                     modelRequest = _sessionUsage?.ObservePreparedRequest(
                         plan.Request.SessionId,
@@ -263,12 +293,15 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                     transientState.ValidateHistory(modelRequest);
                     ModelUsage? reportedUsage = null;
                     var receivedEnvelope = false;
+
+                    // Keep streamed usage/envelopes/output and missing-usage cleanup in one request lifecycle.
                     try
                     {
                         await foreach (var chunk in models.StreamAsync(
                             modelRequest,
                             cancellationToken))
                         {
+                            // Retain usage and continuation envelopes before processing model output.
                             if (chunk.Usage is { } usage)
                             {
                                 reportedUsage = usage;
@@ -281,6 +314,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                                 receivedEnvelope = true;
                             }
 
+                            // Bound accumulated response text independently of structured tool requests.
                             if (chunk.Text is { } delta)
                             {
                                 text.Append(delta);
@@ -290,6 +324,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                                 }
                             }
 
+                            // Admit only tool-request structured output under formatting and remaining-call limits.
                             if (chunk.Output is ToolRequestModelOutput requested)
                             {
                                 if (formattingOnly)
@@ -319,6 +354,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         }
                     }
 
+                    // Validate terminal JSON; invalid answers may retry only with tools withheld.
                     if (toolRequests.Count == 0)
                     {
                         var output = ModelJsonCleanup.Clean(text.ToString());
@@ -350,6 +386,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                                     exception);
                             }
 
+                            // Preserve completed effects and spend another round solely on formatting repair.
                             formattingOnly = true;
                             corrections++;
                             var correction = _prompts.Render(
@@ -380,6 +417,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             continue;
                         }
 
+                        // Recheck packaged citations against live bundle policy before returning an answer.
                         if (PackagedDocumentationPolicy.IsDocumentationSkill(
                             plan.Scope,
                             plan.Package.SkillId.Value))
@@ -391,6 +429,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                                 cancellationToken);
                         }
 
+                        // Recheck the authoring repository binding before accepting a completed answer.
                         if (authoring is not null)
                         {
                             _ = await CreateToolContextAsync(plan, cancellationToken);
@@ -400,6 +439,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         return new SkillProcedureResult(output, round + 1, toolCalls, sideEffects.ToArray());
                     }
 
+                    // Bind ordinary tool calls to snapshot identity, live restrictions, and nested-call budgets.
                     var latestContext = await CreateToolContextAsync(plan, cancellationToken);
                     var context = latestContext with
                     {
@@ -416,6 +456,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             seenCalls,
                             Reserve: () =>
                             {
+                                // Reserve nested script calls against the same procedure-wide tool budget.
                                 lock (seenCalls)
                                 {
                                     if (toolCalls >= maximumToolCalls)
@@ -436,11 +477,15 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         ModelRemainingInputBudgetTokens = profile is null
                             ? null : (int)Math.Clamp(profile.ContextWindow - wireEstimate.TotalCapacityTokens, 0L, int.MaxValue),
                     };
+
+                    // Bind every queued request before the central pipeline's whole-batch preflight.
                     var batch = new List<ToolBatchRequest>(toolRequests.Count);
                     ToolBatchPreflightResult? bindingFailure = null;
                     for (var ordinal = 0; ordinal < toolRequests.Count; ordinal++)
                     {
                         var toolRequest = toolRequests[ordinal];
+
+                        // Bind maintained authoring examples and retain the first argument-binding rejection.
                         if (authoring is not null && toolRequest.ToolName.Equals("validate_command_policy", StringComparison.OrdinalIgnoreCase))
                         {
                             try
@@ -461,6 +506,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             }
                         }
 
+                        // Enforce the declared skill ceiling and the current advertised registration boundary.
                         if (!plan.AvailableToolIds.Contains(toolRequest.ToolName, StringComparer.OrdinalIgnoreCase))
                         {
                             throw new UnauthorizedAccessException("Skill procedure requested an undeclared tool.");
@@ -485,6 +531,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             }));
                     }
 
+                    // Resolve one preflight outcome before duplicate admission or dispatch.
                     var preflight = bindingFailure ?? _toolPipeline.PreflightBatch(batch);
                     string? failureSummary = null;
                     IReadOnlyList<ToolBatchResult> results = [];
@@ -512,6 +559,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                     }
                     else
                     {
+                        // Validate duplicate rules in temporary history before committing any sibling calls.
                         var batchCalls = new ToolCallHistory(seenCalls);
                         for (var ordinal = 0; ordinal < toolRequests.Count; ordinal++)
                         {
@@ -546,6 +594,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                                 }
                             }
 
+                            // Dispatch only prepared accepted requests and retain partial results on cancellation.
                             try
                             {
                                 results = await _toolPipeline.InvokePreparedBatchAsync(preflight.Preparation, cancellationToken);
@@ -558,6 +607,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         }
                     }
 
+                    // Observe returned ordinals and effects before propagating any batch interruption.
                     var resultsByOrdinal = results.ToDictionary(result => result.Ordinal, result => result.Result);
                     foreach (var batchRequest in batch)
                     {
@@ -568,11 +618,13 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             continue;
                         }
 
+                        // Rejected batch summaries invalidate authoring evidence rather than proving validation.
                         if (authoring is not null && toolRequest.ToolName.Equals("validate_command_policy", StringComparison.OrdinalIgnoreCase))
                         {
                             authoring.Observe(batchRequest.Invocation.ArgumentsJson, failureSummary is null ? result : null);
                         }
 
+                        // Complete governed clarification while retaining an owner for interrupted delivery.
                         var suspendedQuestion = result?.Suspension;
                         if (suspendedQuestion is not null && result is not null)
                         {
@@ -594,6 +646,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             authoring?.ObserveAnswer(result, value => schemas.Validate(authoringInputSchema, value));
                         }
 
+                        // Update duplicate outcomes and observed writes before building continuation messages.
                         if (result is not null && registrations.TryGetValue(toolRequest.ToolName, out var completedRegistration))
                         {
                             seenCalls.ObserveResult(completedRegistration.Tool.Definition, canonicalArguments[batchRequest.Ordinal], result);
@@ -606,6 +659,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             operationState.AddSideEffect(plan.Request.InvocationId, sideEffect);
                         }
 
+                        // Pair tool output or batch correction with matching assistant/tool correlation identity.
                         var boundedResult = failureSummary is not null
                             ? _prompts.Render(
                                 preflight.FailedOrdinal is null || preflight.FailedOrdinal == batchRequest.Ordinal
@@ -649,6 +703,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             transientState.BindToolCall(round, batchRequest.Ordinal, toolCallId);
                         }
 
+                        // Consume clarification only after its answer has entered the conversation history.
                         if (suspendedQuestion is not null && context.UserQuestions is IUserQuestionCoordinator deliveryCoordinator)
                         {
                             await deliveryCoordinator.ConsumeAsync(suspendedQuestion, cancellationToken);
@@ -666,6 +721,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                             });
                     }
 
+                    // Retain observed sibling results/effects before propagating interruption or sealing history.
                     if (interruptedBatch is not null)
                     {
                         throw interruptedBatch;
@@ -714,6 +770,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
             return false;
         }
 
+        // Parse write receipts as artifact evidence; malformed JSON cannot establish a side effect.
         try
         {
             using var document = JsonDocument.Parse(result.ResultJson);
@@ -724,6 +781,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                 return false;
             }
 
+            // Retain an optional byte count without inventing one when the receipt omits it.
             long? bytesWritten = null;
             if (TryGetProperty(document.RootElement, "BytesWritten", out var bytesElement)
                 && bytesElement.ValueKind == JsonValueKind.Number
@@ -732,6 +790,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                 bytesWritten = bytes;
             }
 
+            // Preserve invocation/path provenance for interruption recovery and artifact-claim checks.
             sideEffect = new SkillSideEffectRecord
             {
                 Kind = "artifact",
@@ -779,10 +838,13 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
         SkillInvocationPlan plan,
         CancellationToken cancellationToken)
     {
+        // Borrow model-snapshot authority when present; manual procedures resolve live host context.
         var context = plan.Request.CallerToolSnapshotId is { } callerSnapshot
             ? _snapshots.ResolveContext(callerSnapshot, plan.Request.SessionId, plan.Request.RunId)
                 ?? throw new InvalidOperationException("The invoking model request has no tool authority snapshot.")
             : await _toolContext(plan.Request, cancellationToken);
+
+        // Authoring additionally requires a live repository/workspace match despite snapshotted authority.
         if (CommandPolicyAuthoringPolicy.Applies(plan.Scope, plan.Package.SkillId.Value))
         {
             var live = await _toolContext(plan.Request, cancellationToken);
@@ -794,12 +856,14 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
             }
         }
 
+        // Narrow documentation procedures to the shipped read-only bundle before intersecting tool access.
         context = PackagedDocumentationPolicy.IsDocumentationSkill(
             plan.Scope,
             plan.Package.SkillId.Value)
                 ? PackagedDocumentationPolicy.BindToBundle(context, AppContext.BaseDirectory)
                 : context;
 
+        // Intersect inherited allow/deny policy and never raise the request's repository trust.
         var allowedTools = plan.AvailableToolIds.Where(toolId =>
             !context.DenyAllTools
             && (context.AllowedToolIds.Count == 0
@@ -827,6 +891,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
         string inputJson,
         IReadOnlyList<SkillScriptPath> scripts)
     {
+        // Frame admitted asset content with its exact path/digest provenance.
         var skillAssets = new StringBuilder();
         foreach (var segment in content)
         {
@@ -835,6 +900,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
             skillAssets.AppendLine("</skill_asset>");
         }
 
+        // Render shipped prompt contracts with host context, invocation identity, and unchanged input/assets.
         return _prompts.Get(PromptFileNames.SkillProcedureSystem).ReplaceLineEndings(Environment.NewLine)
             + PromptAssetRenderer.RenderWithPlatformLineEndings(
                 _prompts,

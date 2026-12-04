@@ -42,6 +42,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 }
             }
 
+            // Expand only missing natural-language terms, preserving exact code-identifier matching.
             var exactTerms = vocabulary.ToHashSet(StringComparer.Ordinal);
             var pending = terms.Where(term => term.Length >= 5
                     && !RepositoryMemoryLexicalTerms.IsCodeIdentifier(term) && !exactTerms.Contains(term))
@@ -65,6 +66,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 };
             }
 
+            // Bound expansions to this snapshot's vocabulary and retain exact results ahead of fuzzy additions.
             var expansions = pending.SelectMany(term => resolution.Matches.Where(match => match.Query == term && exactTerms.Contains(match.Term))
                 .DistinctBy(match => match.Term).OrderBy(match => match.Distance).ThenBy(match => match.Term, StringComparer.Ordinal)
                 .Take(options.MaximumExpansionsPerTerm)).Take(options.MaximumExpansions).ToArray();

@@ -17,6 +17,7 @@ internal static class JiraComposition
         IPromptLoader prompts,
         out HttpClient? client)
     {
+        // Skip transport creation when no Jira account is enabled.
         var options = JiraOptions.FromConfiguration(configuration, trustedConfiguration);
         client = null;
         if (!options.Providers.Values.Any(provider => provider.Enabled))
@@ -24,6 +25,7 @@ internal static class JiraComposition
             return null;
         }
 
+        // Confine the shared transport to public addresses without redirects, cookies, or proxies.
         client = new HttpClient(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -44,6 +46,8 @@ internal static class JiraComposition
             },
         })
         { Timeout = Timeout.InfiniteTimeSpan };
+
+        // Build the ordinary Jira tool while leaving client disposal with the caller.
         return new JiraTool(new JiraCloudClient(client, secrets, options), options, prompts);
     }
 }

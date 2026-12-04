@@ -132,6 +132,8 @@ public sealed class DomainEventStreamTests
         try
         {
             Assert.Same(entered.Task, await Task.WhenAny(entered.Task, committed).WaitAsync(ct));
+
+            // Expire delivery only after the subscriber has entered its blocked handler.
             clock.Advance(bound);
             var failure = await Assert.ThrowsAsync<CommittedDomainEventDeliveryException>(() => committed.WaitAsync(ct));
             Assert.IsType<TimeoutException>(failure.InnerException);

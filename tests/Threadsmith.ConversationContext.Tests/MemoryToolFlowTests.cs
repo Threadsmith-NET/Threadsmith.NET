@@ -42,6 +42,7 @@ public static class MemoryToolFlowTests
                 yield break;
             }
 
+            // Inspect the collision evidence before choosing an update or a distinct addition.
             var result = request.Messages.Last(message => message.Role == ModelMessageRole.Tool).GetModelVisibleContent();
             using var document = JsonDocument.Parse(result);
             var body = document.RootElement;

@@ -38,6 +38,8 @@ public static class CSharpScriptToolOutcomeTests
             AllowedExecutables = ["dotnet"],
             Scratchpad = new ScratchpadSessionCapability { IsActive = true, RootPath = Path.Combine(repository, ".threadsmith", ".scratchpad", Guid.NewGuid().ToString("N")) },
         };
+
+        // Feed the scripted worker outcome through ordinary conversation and goal execution.
         var evidence = new EvidenceStore(events, sanitizer);
         var assembler = new ContextAssembler(evidence, new TokenEstimator(), new ContextPolicy(), new PromptAppendLoader(sanitizer), sanitizer, events, prompts);
         var model = new ScriptCallerModel();

@@ -46,6 +46,7 @@ internal sealed class ModelAnswerCollector
             return null;
         }
 
+        // Flush the buffered prefix and stream the rest of this answer as safe source.
         _sourceStreaming = true;
         var source = _source.ToString();
         _source.Clear();
@@ -71,6 +72,7 @@ internal sealed class ModelAnswerCollector
             return null;
         }
 
+        // Detach and reset the completed answer before rendering or falling back to source.
         var source = _source.ToString();
         _answerVisible = false;
         _source.Clear();

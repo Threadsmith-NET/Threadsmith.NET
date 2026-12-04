@@ -112,6 +112,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         Assert.DoesNotContain(diff, toolResult.GetModelVisibleContent(), StringComparison.Ordinal);
         Assert.Contains("startColumn=", toolResult.GetModelVisibleContent(), StringComparison.Ordinal);
         Assert.DoesNotContain("fixture-pr-secret", toolResult.GetModelVisibleContent(), StringComparison.Ordinal);
+
+        // Exercise explicit ranges and scope rejection against the same captured snapshot.
         var reader = new ChildAgentEvidenceTool(
             evidence,
             plan.Provenance.SessionId,

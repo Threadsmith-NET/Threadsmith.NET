@@ -90,11 +90,15 @@ public static class ContextUsageTests
         var prepared = usage.GetRequestStatus(dispatcher.SessionId)?.ContextUsage;
         Assert.NotNull(prepared);
         Assert.False(prepared.DispatchStarted);
+
+        // Advance dispatch state without mutating the previously captured request snapshot.
         observed.SubmissionObserver?.Invoke();
         var submitted = usage.GetRequestStatus(dispatcher.SessionId)?.ContextUsage;
         Assert.NotNull(submitted);
         Assert.True(submitted.DispatchStarted);
         Assert.False(prepared.DispatchStarted);
+
+        // Child preparation must not replace the session's submitted conversation snapshot.
         var child = RunId.New();
         usage.RegisterChild(dispatcher.SessionId, child);
         usage.ObservePreparedRequest(dispatcher.SessionId, identity with { RunId = child, InvocationId = Guid.NewGuid() }, Request(child), 8000);
@@ -184,6 +188,7 @@ public static class ContextUsageTests
                 Assert.Equal(InteractionInputKind.ContextMap, (await read).Kind);
             }
 
+            // Dismiss the map while presentation continues, then recover any unsubmitted draft.
             var modal = surface.ShowContextUsageAsync(Snapshot(Request(RunId.New()).WireEstimate!), token);
             await surface.PresentAsync(new PresentationBatch([new PresentationTextItem([new("execution still flows\n", PresentationTextRole.Default)])]), token);
             backend.FeedInput("\u001b[27u");

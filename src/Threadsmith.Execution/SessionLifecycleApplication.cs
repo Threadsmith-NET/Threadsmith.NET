@@ -250,6 +250,7 @@ public sealed class SessionLifecycleApplication :
                 return;
             }
 
+            // Checkpoint the source and prepare the new binding, restoring source identity if preparation fails.
             var previousIdentity = _repositoryIdentity;
             var previousDisplayName = _repositoryDisplayName;
             var source = _active;
@@ -453,6 +454,7 @@ public sealed class SessionLifecycleApplication :
             ? []
             : await _prepareNewSession(cancellationToken);
 
+        // Register and persist the destination before seeding repository state or committing external bindings.
         var now = _timeProvider.GetUtcNow();
         var sessionId = await _sessions.CreateRegisteredSessionAsync("Interactive", cancellationToken);
         _preparedWorkspaceSession = sessionId;
@@ -559,6 +561,7 @@ public sealed class SessionLifecycleApplication :
             }
         }
 
+        // Restore durable usage and checkpoint current writability before publishing the resumed session.
         var usage = await _lifecycleStore.GetUsageAsync(sessionId, cancellationToken);
         _usage.Restore(sessionId, usage);
         entry = entry with
@@ -627,6 +630,8 @@ public sealed class SessionLifecycleApplication :
             destination,
             cloneUsage,
             cancellationToken);
+
+        // Attach independent evidence, usage, and repository projections after the durable clone succeeds.
         await _evidenceStore.CopySessionAsync(source.SessionId, destinationId, cancellationToken);
         _sessions.RegisterRestoredSession(destinationId);
         _usage.Restore(destinationId, cloneUsage);

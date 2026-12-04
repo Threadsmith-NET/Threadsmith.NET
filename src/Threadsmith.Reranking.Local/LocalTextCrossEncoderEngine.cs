@@ -28,6 +28,8 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(vocabulary);
         ArgumentOutOfRangeException.ThrowIfZero(model.Length, nameof(model));
+
+        // Configure lowercasing tokenization and the requested sequential CPU session without spinning.
         var tokenizer = BertTokenizer.Create(vocabulary, new BertOptions { LowerCaseBeforeTokenization = true });
         using var options = new SessionOptions
         {
@@ -38,6 +40,8 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
         };
         options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
         options.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
+
+        // Validate native metadata before retaining session ownership, disposing on failed construction.
         var session = new InferenceSession(model, options);
         try
         {
@@ -86,10 +90,13 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
         bool useRecallQuery = false,
         string? taskIntent = null)
     {
+        // Prepare one shared query and complete document pairs before native execution.
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         var preparedQuery = PrepareQuery(_tokenizer, query, useRecallQuery, taskIntent);
         var pairs = documents.Select(document => Encode(_tokenizer, preparedQuery, document)).ToArray();
+
+        // Pad the batch to its longest pair while preserving each row's mask and segment identifiers.
         var sequenceLength = pairs.Max(pair => pair.InputIds.Length);
         var batchSize = pairs.Length;
         var elementCount = checked(batchSize * sequenceLength);
@@ -104,6 +111,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
             pairs[row].TokenTypeIds.CopyTo(types, offset);
         }
 
+        // Bind cancellation to native termination and supply the dynamic batch tensors.
         using var options = new RunOptions();
         using var registration = cancellationToken.Register(() => options.Terminate = true);
         NamedOnnxValue[] inputs =
@@ -113,6 +121,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
             NamedOnnxValue.CreateFromTensor("token_type_ids", new DenseTensor<long>(types, [batchSize, sequenceLength])),
         ];
 
+        // Keep native output ownership, result validation, and cancellation translation together.
         try
         {
             inferenceStarted?.Invoke();
@@ -125,6 +134,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
                 throw new TextCrossEncoderUnavailableException("Local cross-encoder model returned an incompatible score count.");
             }
 
+            // Preserve input order and full token accounting while rejecting nonfinite logits.
             var scores = new TextCrossEncoderScore[batchSize];
             for (var index = 0; index < batchSize; index++)
             {
@@ -151,17 +161,20 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
 
     private static PreparedQuery PrepareQuery(BertTokenizer tokenizer, string query, bool useRecallQuery, string? taskIntent)
     {
+        // Tokenize current instructions and optional historical task intent without boundary tokens.
         var first = tokenizer.EncodeToIds(query, addSpecialTokens: false);
         var context = useRecallQuery && !string.IsNullOrWhiteSpace(taskIntent)
             && !query.Contains(taskIntent, StringComparison.Ordinal)
             ? tokenizer.EncodeToIds(taskIntent, addSpecialTokens: false) : [];
         var originalQueryTokens = first.Count + context.Count;
+
         if (useRecallQuery)
         {
             // Keep current instructions ahead of historical context, using the same
             // document-independent question across every scoring batch.
             if (first.Count > RecallQueryTokens)
             {
+                // Locate opening and closing sentence boundaries before reducing an oversized instruction.
                 var firstEnd = query.Length;
                 var lastStart = 0;
                 for (var index = 0; index < query.Length - 1; index++)
@@ -185,6 +198,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
                     }
                 }
 
+                // Retain instruction endpoints within the fixed recall-query budget.
                 var opening = tokenizer.EncodeToIds(query[..firstEnd], addSpecialTokens: false);
                 var closing = tokenizer.EncodeToIds(query[lastStart..], addSpecialTokens: false);
                 first = [.. opening.Take(RecallQueryTokens / 2), .. closing.TakeLast(RecallQueryTokens / 2)];
@@ -200,6 +214,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
 
     private static EncodedPair Encode(BertTokenizer tokenizer, PreparedQuery query, string document)
     {
+        // Reject complete-pair overflow rather than silently clipping document content.
         var first = query.Tokens;
         var second = tokenizer.EncodeToIds(document, addSpecialTokens: false);
         var fullCount = checked(first.Count + second.Count + 3);
@@ -208,18 +223,22 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
             throw new TextCrossEncoderInputException(first.Count, second.Count, MaximumTokens);
         }
 
+        // Allocate matching token, mask, and segment arrays for the accepted pair.
         var length = fullCount;
         var ids = new long[length];
         var mask = new long[length];
         var types = new long[length];
         var position = 0;
         var segment = 0L;
+
+        // Frame the prepared query as the first BERT segment.
         Add(ClassificationTokenId);
         foreach (var token in first)
         {
             Add(token);
         }
 
+        // Switch to the complete document after the query separator.
         Add(SeparatorTokenId);
         segment = 1;
         foreach (var token in second)
@@ -227,6 +246,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
             Add(token);
         }
 
+        // Close the document segment and retain original versus used query accounting.
         Add(SeparatorTokenId);
         return new EncodedPair(ids, mask, types, fullCount, false)
         {
@@ -246,6 +266,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
 
     private static void ValidateMetadata(InferenceSession session)
     {
+        // Require the pinned integer input names and dynamic sequence shapes.
         foreach (var name in (string[])["input_ids", "attention_mask", "token_type_ids"])
         {
             if (!session.InputMetadata.TryGetValue(name, out var input)
@@ -256,6 +277,7 @@ internal sealed class LocalTextCrossEncoderEngine : IDisposable
             }
         }
 
+        // Accept exactly one compatible float logit output for the configured batch.
         if (session.InputMetadata.Count != 3 || session.OutputMetadata.Count != 1
             || !session.OutputMetadata.TryGetValue("logits", out var output)
             || output.ElementType != typeof(float) || output.Dimensions.Length is not (1 or 2)

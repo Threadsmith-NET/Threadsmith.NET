@@ -36,10 +36,13 @@ internal sealed class AnthropicUsageAccumulator
             throw new MalformedModelOutputException("Anthropic usage must be a JSON object.");
         }
 
+        // Merge cumulative token categories without double-counting successive reports.
         UpdateCounter(usage, "input_tokens", ref _input);
         UpdateCounter(usage, "output_tokens", ref _output);
         UpdateCounter(usage, "cache_creation_input_tokens", ref _writes);
         UpdateCounter(usage, "cache_read_input_tokens", ref _reads);
+
+        // Retain final-output provenance and its included reasoning-token count.
         if (finalOutput && usage.TryGetProperty("output_tokens", out var output) && output.ValueKind == JsonValueKind.Number)
         {
             _hasFinalOutput = true;
@@ -51,12 +54,14 @@ internal sealed class AnthropicUsageAccumulator
     /// <summary>Provides the bounded native protocol operation or metadata for this adapter.</summary>
     internal ModelUsage Snapshot(long estimatedOutput)
     {
+        // Include cache categories in total input with explicit overflow admission.
         var input = _input ?? _estimatedInput;
         if ((_writes ?? 0) > long.MaxValue - input || (_reads ?? 0) > long.MaxValue - input - (_writes ?? 0))
         {
             throw new ModelProviderException("Anthropic usage counters overflowed the host accounting limit.");
         }
 
+        // Project reported cache semantics and distinguish final output from estimates.
         input += (_writes ?? 0) + (_reads ?? 0);
         var output = _hasFinalOutput ? _output ?? estimatedOutput : Math.Max(_output ?? 0, estimatedOutput);
         var cache = new ModelCacheUsage
@@ -71,6 +76,8 @@ internal sealed class AnthropicUsageAccumulator
         {
             ReasoningTokens = _hasFinalOutput ? _reasoning : null,
         };
+
+        // Require reviewed rates before pricing exact categories or a conservative fallback.
         var prices = _compatibility.Prices;
         if (!prices.IsComplete)
         {

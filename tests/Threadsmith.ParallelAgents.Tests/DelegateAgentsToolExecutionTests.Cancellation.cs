@@ -54,6 +54,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         try
         {
             var deliveryToken = await entered.Task.WaitAsync(ct);
+
             // Fail deterministically for the regression before waiting on cancellation.
             Assert.Equal(cancellation.Token, deliveryToken);
             cancelling = cancellation.CancelAsync();

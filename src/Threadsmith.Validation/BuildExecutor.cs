@@ -38,6 +38,7 @@ public sealed partial class DiagnosticNormalizer
                 continue;
             }
 
+            // Retain a source path only when it resolves inside the repository.
             var fileValue = match.Groups["file"].Value.Trim();
             string? relativeFile = null;
             if (fileValue.Length > 0)
@@ -179,6 +180,8 @@ public sealed class BuildExecutor
         }
 
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.Baseline.RepositoryPath));
+
+        // Expand the selected solution or affected projects into per-framework build invocations.
         var invocations = new List<(string Target, string ProjectName, string TargetFramework)>();
         if (request.Projects.Count == 0)
         {
@@ -201,6 +204,7 @@ public sealed class BuildExecutor
             }
         }
 
+        // Admit every target before publishing build start or launching any process.
         foreach (var invocation in invocations)
         {
             if (!IsWithinRoot(invocation.Target, root) || !File.Exists(invocation.Target))
@@ -270,6 +274,7 @@ public sealed class BuildExecutor
                 throw new InvalidOperationException($"Could not start dotnet build for '{invocation.Target}'.");
             }
 
+            // Drain both pipes while bounding process termination and abandonment on cancellation.
             var standardOutput = DrainAsync(process.StandardOutput);
             var standardError = DrainAsync(process.StandardError);
             var exitTask = process.WaitForExitAsync(CancellationToken.None);
@@ -327,6 +332,7 @@ public sealed class BuildExecutor
                 throw new OperationCanceledException(cancellationToken);
             }
 
+            // Collect diagnostics only after normal completion and the final cancellation check.
             var output = await standardOutput;
             var error = await standardError;
             succeeded &= process.ExitCode == 0;
@@ -353,6 +359,8 @@ public sealed class BuildExecutor
     {
         var buffer = new char[4096];
         var captured = new StringBuilder();
+
+        // Keep draining after the capture limit so a full pipe cannot block process completion.
         while (true)
         {
             var count = await reader.ReadAsync(buffer);

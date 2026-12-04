@@ -26,11 +26,14 @@ public sealed class LocalTextEmbeddingGeneratorTests
     {
         using var vocabulary = new MemoryStream(Encoding.UTF8.GetBytes("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\na\n"));
         var tokenizer = MiniLmEmbedderEngine.CreateTokenizer(vocabulary);
+
         // Compatibility with the supplied engine includes both the tokenizer's and
         // engine's boundary tokens. Count all four before truncation admission.
         var single = MiniLmEmbedderEngine.Encode(tokenizer, "a");
         Assert.Equal([2L, 2L, 5L, 3L, 3L], single.Ids);
         Assert.Equal(5, single.FullTokenCount);
+
+        // Compare the exact sequence boundary with one additional token.
         var exact = MiniLmEmbedderEngine.Encode(tokenizer, string.Join(' ', Enumerable.Repeat("a", 252)));
         var overflow = MiniLmEmbedderEngine.Encode(tokenizer, string.Join(' ', Enumerable.Repeat("a", 253)));
         Assert.Equal(256, exact.FullTokenCount);

@@ -117,6 +117,8 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
         SkillCatalogOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
+
+        // Capture bounded metadata policy before validating source provenance.
         _sources = sources.ToArray();
         _options = options ?? new SkillCatalogOptions();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaximumRequiredTools);
@@ -133,6 +135,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             throw new ArgumentException("At least one skill catalog source is required.", nameof(sources));
         }
 
+        // Keep repository-controlled source locations in repository scope.
         foreach (var source in _sources)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(source.RootPath);
@@ -164,11 +167,15 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
+
+        // Rebind repository-controlled locations without changing external source configuration.
         var canonicalRepository = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot));
         var previous = _sources;
         SkillCatalogSource[] rebound = [.. previous.Select(source => source.IsRepositoryControlled
             ? source with { RootPath = Path.Combine(canonicalRepository, ".threadsmith", "skills") }
             : source)];
+
+        // Publish provisionally and restore previous sources if metadata refresh fails.
         _sources = rebound;
         try
         {
@@ -184,6 +191,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
     /// <inheritdoc />
     public async Task<SkillCatalogSnapshot> RefreshAsync(CancellationToken cancellationToken = default)
     {
+        // Discover bounded native manifest metadata without opening declared package asset bodies.
         var candidates = new List<SkillCatalogCandidate>();
         foreach (var source in _sources
             .OrderBy(item => item.Scope)
@@ -195,6 +203,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
                 continue;
             }
 
+            // Scan immediate package directories deterministically within the shared candidate ceiling.
             foreach (var directory in Directory.EnumerateDirectories(source.RootPath)
                 .OrderBy(item => item, StringComparer.Ordinal))
             {
@@ -210,6 +219,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
                     continue;
                 }
 
+                // Validate metadata and derive exact manifest identity while leaving package trust unresolved.
                 var metadata = await ReadBoundedMetadataAsync(manifestPath, cancellationToken);
                 ValidateMetadata(metadata, _options);
                 var digest = SkillCanonicalJson.ComputeManifestDigest(metadata);
@@ -236,6 +246,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             }
         }
 
+        // Reject duplicate scoped identities before publishing a sorted next-generation snapshot.
         RejectDuplicateSourceIdentities(candidates);
         SkillCatalogSnapshot next;
         lock (_gate)
@@ -266,6 +277,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             throw new ArgumentOutOfRangeException(nameof(query), "Skill search result limit must be 1-500.");
         }
 
+        // Filter current metadata only; searching never activates declared assets.
         var text = string.IsNullOrWhiteSpace(query.Text) ? null : query.Text.Trim();
         return Snapshot.Candidates
             .Where(candidate =>
@@ -284,6 +296,8 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
     public SkillCatalogCandidate Resolve(string selector)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(selector);
+
+        // Match every explicit selector component against the current snapshot.
         var parsed = SkillSelector.Parse(selector);
         SkillCatalogCandidate[] matches =
         [
@@ -299,6 +313,8 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
                             parsed.Digest,
                             StringComparison.OrdinalIgnoreCase))),
         ];
+
+        // Require one match rather than choosing an implicit version, scope, or digest.
         if (matches.Length == 0)
         {
             throw new KeyNotFoundException($"Skill selector '{selector}' was not found.");
@@ -317,6 +333,8 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
     public SkillCatalogCandidate UpdateCandidate(SkillCatalogCandidate candidate)
     {
         ArgumentNullException.ThrowIfNull(candidate);
+
+        // Locate the exact existing identity while holding the snapshot publication lock.
         lock (_gate)
         {
             var index = _snapshot.Candidates
@@ -329,6 +347,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
                 throw new KeyNotFoundException("The verified skill candidate is no longer in the catalog snapshot.");
             }
 
+            // Copy the candidate array before publishing its replacement without rediscovery.
             SkillCatalogCandidate[] updated = [.. _snapshot.Candidates];
             updated[index] = candidate;
             _snapshot = _snapshot with { Candidates = updated };
@@ -375,6 +394,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             throw new NotSupportedException($"Skill manifest schema {metadata.SchemaVersion} is unsupported.");
         }
 
+        // Validate normalized identities and semantic-version syntax before descriptive metadata.
         ValidateId(metadata.SkillId.Value, "skill id", options.MaximumTextCharacters);
         ValidateId(metadata.PackageId, "package id", options.MaximumTextCharacters);
         if (!SemanticVersionRegex().IsMatch(metadata.Version))
@@ -382,6 +402,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             throw new InvalidDataException("Skill version must be bounded semantic version text.");
         }
 
+        // Bound human-readable metadata and each tag before accepting asset declarations.
         ValidateText(metadata.DisplayName, nameof(metadata.DisplayName), options.MaximumTextCharacters);
         ValidateText(metadata.Description, nameof(metadata.Description), options.MaximumTextCharacters);
         ValidateText(metadata.Publisher, nameof(metadata.Publisher), options.MaximumTextCharacters);
@@ -391,12 +412,14 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             throw new InvalidDataException("Skill tags exceed their bounds.");
         }
 
+        // Bound asset count before validating individual integrity declarations.
         if (metadata.Assets.Count is < 1
             || metadata.Assets.Count > options.MaximumAssetsPerPackage)
         {
             throw new InvalidDataException("Skill asset count is outside the supported bound.");
         }
 
+        // Require unique normalized paths, portable script declarations, and bounded integrity metadata.
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var asset in metadata.Assets)
         {
@@ -412,10 +435,13 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             }
         }
 
+        // Validate cross-asset workflow contracts and aggregate budgets before signature-envelope syntax.
         SkillManifestValidator.ValidateRequirements(metadata.Requirements, options);
         SkillManifestValidator.ValidateBudget(metadata.Budget);
         SkillManifestValidator.ValidateWorkflow(metadata.Workflow, metadata.Assets);
         SkillManifestValidator.ValidateWorkflowBudget(metadata.Workflow, metadata.Budget);
+
+        // Check detached-signature envelope shape without making a signer trust decision.
         if (metadata.Signature is not null)
         {
             ValidateText(metadata.Signature.SignerId, "signer id", options.MaximumTextCharacters);
@@ -535,9 +561,13 @@ public static class SkillCanonicalJson
     public static string ComputeManifestDigest(SkillManifestMetadata metadata)
     {
         ArgumentNullException.ThrowIfNull(metadata);
+
+        // Exclude detached-signature metadata from the canonical bytes identifying the manifest.
         var unsigned = metadata with { Signature = null };
         var node = JsonSerializer.SerializeToNode(unsigned, SerializeOptions)
             ?? throw new InvalidDataException("Skill manifest cannot be canonicalized.");
+
+        // Finish writer output before hashing only the populated portion of the buffer.
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = false }))
         {
@@ -551,12 +581,16 @@ public static class SkillCanonicalJson
     public static string CanonicalizeValue(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
+
+        // Parse strict JSON under a fixed depth ceiling before canonical projection.
         var node = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions
         {
             AllowTrailingCommas = false,
             CommentHandling = JsonCommentHandling.Disallow,
             MaxDepth = 32,
         }) ?? throw new InvalidDataException("JSON value is empty.");
+
+        // Decode only populated canonical bytes, excluding spare buffer capacity.
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
         {
@@ -573,6 +607,8 @@ public static class SkillCanonicalJson
             case null:
                 writer.WriteNullValue();
                 break;
+
+            // Sort object members ordinally and recursively canonicalize their values.
             case JsonObject objectNode:
                 writer.WriteStartObject();
                 foreach (var property in objectNode
@@ -584,6 +620,8 @@ public static class SkillCanonicalJson
 
                 writer.WriteEndObject();
                 break;
+
+            // Preserve array order while recursively canonicalizing each element.
             case JsonArray array:
                 writer.WriteStartArray();
                 foreach (var item in array)
@@ -616,6 +654,7 @@ internal sealed record SkillSelector(
     /// <summary>Parses a bounded scope/id/version/digest selector.</summary>
     internal static SkillSelector Parse(string selector)
     {
+        // Peel a recognized scope prefix before processing digest and version suffixes.
         var value = selector.Trim();
         SkillScope? scope = null;
         var scopeSeparator = value.IndexOf(':', StringComparison.Ordinal);
@@ -626,6 +665,7 @@ internal sealed record SkillSelector(
             value = value[(scopeSeparator + 1)..];
         }
 
+        // Remove the exact digest suffix before splitting version syntax.
         string? digest = null;
         var digestSeparator = value.IndexOf('+', StringComparison.Ordinal);
         if (digestSeparator > 0)
@@ -634,6 +674,7 @@ internal sealed record SkillSelector(
             value = value[..digestSeparator];
         }
 
+        // Preserve version and digest casing while separating the final version suffix.
         string? version = null;
         var versionSeparator = value.LastIndexOf('@');
         if (versionSeparator > 0)
@@ -642,6 +683,7 @@ internal sealed record SkillSelector(
             value = value[..versionSeparator];
         }
 
+        // Require an id and normalize only its casing for catalog identity matching.
         if (string.IsNullOrWhiteSpace(value))
         {
             throw new ArgumentException("Skill selector is invalid.", nameof(selector));
@@ -660,6 +702,7 @@ internal sealed class SemanticVersionComparer : IComparer<string>
     /// <inheritdoc />
     public int Compare(string? left, string? right)
     {
+        // Resolve reference equality and null ordering before parsing version components.
         if (ReferenceEquals(left, right))
         {
             return 0;
@@ -675,6 +718,7 @@ internal sealed class SemanticVersionComparer : IComparer<string>
             return 1;
         }
 
+        // Compare numeric major/minor/patch components before considering prerelease status.
         var leftParts = ParseCore(left);
         var rightParts = ParseCore(right);
         for (var index = 0; index < 3; index++)
@@ -686,6 +730,7 @@ internal sealed class SemanticVersionComparer : IComparer<string>
             }
         }
 
+        // Prefer releases over prereleases on equal numeric cores, then use ordinal tie-breaking.
         var leftPrerelease = left.Contains('-', StringComparison.Ordinal);
         var rightPrerelease = right.Contains('-', StringComparison.Ordinal);
         if (leftPrerelease != rightPrerelease)

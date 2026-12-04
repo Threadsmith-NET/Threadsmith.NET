@@ -62,11 +62,13 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
     /// <summary>Cancels pending work and releases native resources without an unbounded terminal shutdown.</summary>
     public async ValueTask DisposeAsync()
     {
+        // Publish disposal once before cancelling queued or active inference.
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
+        // Bound the native cleanup wait; an admitted worker retains eventual cleanup ownership.
         await _shutdown.CancelAsync().ConfigureAwait(false);
         if (await _inferenceGate.WaitAsync(_disposalTimeout).ConfigureAwait(false))
         {
@@ -88,6 +90,7 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
         string? taskIntent,
         CancellationToken cancellationToken)
     {
+        // Validate the invocation lifetime and complete document batch before copying caller input.
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(documents);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -107,6 +110,7 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
             ArgumentNullException.ThrowIfNull(documents[index]);
         }
 
+        // Capture immutable batch membership and serialize admission against shutdown.
         var documentCopy = documents.ToArray();
         var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         try
@@ -119,6 +123,7 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
             throw;
         }
 
+        // The worker keeps the gate and native lifetime even when its caller abandons the wait.
         var worker = Task.Run(() => ScoreOnWorker(query, documentCopy, useRecallQuery, taskIntent, linked), CancellationToken.None);
         return await worker.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -130,6 +135,7 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
         string? taskIntent,
         CancellationTokenSource linked)
     {
+        // Keep scoring, failure translation, and eventual native/gate cleanup in one owned boundary.
         try
         {
             var cancellationToken = linked.Token;
@@ -179,6 +185,7 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
             return;
         }
 
+        // Verify application model and vocabulary bytes before constructing the native engine.
         using var manifestStream = typeof(LocalTextCrossEncoder).Assembly.GetManifestResourceStream(
             "Threadsmith.Reranking.Local.crossencoder-assets.json")
             ?? throw new TextCrossEncoderUnavailableException("The application cross-encoder asset manifest is missing.");
@@ -186,9 +193,13 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
         var artifacts = manifest.RootElement.GetProperty("artifacts");
         var model = ReadVerifiedArtifact(artifacts, "model.onnx", cancellationToken);
         var vocabulary = ReadVerifiedArtifact(artifacts, "vocab.txt", cancellationToken);
+
+        // Configure the CPU engine only after both pinned artifacts have passed verification.
         using var vocabularyStream = new MemoryStream(vocabulary, writable: false);
         cancellationToken.ThrowIfCancellationRequested();
         var engine = new LocalTextCrossEncoderEngine(model, vocabularyStream, _cpuThreads);
+
+        // Publish only a still-needed engine and dispose it if cancellation wins the handoff.
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -203,6 +214,7 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
 
     private byte[] ReadVerifiedArtifact(JsonElement artifacts, string name, CancellationToken cancellationToken)
     {
+        // Require the manifest's exact file size and reject reparse points before reading.
         var artifact = artifacts.EnumerateArray().Single(entry => entry.GetProperty("name").GetString() == name);
         var path = Path.Combine(_assetDirectory, name);
         var info = new FileInfo(path);
@@ -212,6 +224,7 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
             throw new TextCrossEncoderUnavailableException("A required bundled cross-encoder asset is missing or has an unexpected size. Reinstall the complete release.");
         }
 
+        // Accept only bytes whose SHA-256 digest matches the embedded application manifest.
         cancellationToken.ThrowIfCancellationRequested();
         var bytes = File.ReadAllBytes(path);
         var actual = Convert.ToHexStringLower(SHA256.HashData(bytes));

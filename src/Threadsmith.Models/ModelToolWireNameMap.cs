@@ -36,6 +36,8 @@ public sealed class ModelToolWireNameMap
     {
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumWireNameCharacters, 16);
+
+        // Allocate unique aliases while building both directions of the mapping.
         var canonicalToWire = new Dictionary<string, string>(StringComparer.Ordinal);
         var wireToCanonical = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var tool in tools)
@@ -86,6 +88,7 @@ public sealed class ModelToolWireNameMap
             return canonicalName;
         }
 
+        // Sanitize unsupported characters before enforcing the wire-length bound.
         var builder = new StringBuilder(canonicalName.Length);
         foreach (var character in canonicalName)
         {

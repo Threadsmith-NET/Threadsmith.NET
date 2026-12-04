@@ -60,6 +60,8 @@ public static class RepositoryLifecycleTests
             ct);
         await facts.Entered.Task.WaitAsync(ct);
         Assert.Throws<UnauthorizedAccessException>(() => binding.Current);
+
+        // Release trust lookup only after checking that no candidate policy is exposed.
         facts.Release.SetResult();
         if (failLookup)
         {
@@ -337,6 +339,8 @@ public static class RepositoryLifecycleTests
             await facts.InitializeAsync();
             var eventStore = new SqliteEventStore($"Data Source={databasePath};Pooling=False");
             await eventStore.InitializeAsync();
+
+            // Attach event capture and durable projections after initializing their storage.
             var events = new DomainEventStream();
             var observedEvents = new List<IDomainEvent>();
             var projections = new InMemoryProjectionStore();
@@ -347,6 +351,8 @@ public static class RepositoryLifecycleTests
             });
             var persistenceSubscription = events.Subscribe(eventStore.AppendAsync);
             var projectionSubscription = events.Subscribe(projections.ApplyAsync);
+
+            // Compose semantic lifecycle observation over the same repository event stream.
             var semanticEngines = new SemanticEngineRegistry(events, NullLoggerFactory.Instance, TestPromptLoader.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
             var semanticObserver = new SemanticLifecycleObserver(
                 semanticEngines,
@@ -379,6 +385,8 @@ public static class RepositoryLifecycleTests
             await _persistenceSubscription.DisposeAsync();
             await _projectionSubscription.DisposeAsync();
             await Events.DisposeAsync();
+
+            // Remove fixture storage only after all subscriptions and semantic owners have retired.
             if (File.Exists(_databasePath))
             {
                 File.Delete(_databasePath);
@@ -508,6 +516,7 @@ public static class RepositoryLifecycleTests
                 Directory.Delete(LinkPath);
             }
 
+            // Validate the owned target independently of removing the directory link itself.
             var fullTargetPath = Path.GetFullPath(TargetPath);
             var tempPath = Path.GetFullPath(Path.GetTempPath());
             if (!fullTargetPath.StartsWith(tempPath, StringComparison.OrdinalIgnoreCase)
@@ -607,6 +616,8 @@ public static class RepositoryLifecycleTests
                   "prohibitedPaths": [ "**/*.env", ".threadsmith/secrets/" ]
                 }
                 """;
+
+            // Publish the complete project, configuration, source and generated-file fixture.
             await File.WriteAllTextAsync(solutionPath, solutionContent);
             await File.WriteAllTextAsync(Path.Combine(appDirectory, "App.csproj"), appProjectContent);
             await File.WriteAllTextAsync(Path.Combine(libDirectory, "Lib.csproj"), libProjectContent);

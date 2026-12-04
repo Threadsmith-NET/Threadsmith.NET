@@ -98,6 +98,7 @@ public sealed class ValidateCommandPolicyTool : Tool<CommandPolicyValidationRequ
             warnings.Add("OuterExecutableEligibilityUnassessed");
         }
 
+        // Parse and compile only the supplied candidate against empty surrounding policy layers.
         var parseStatus = input.PolicyJson is null ? "NotSupplied" : "Succeeded";
         var compileStatus = "NotAttempted";
         var candidateDigest = input.PolicyJson is null ? null
@@ -142,6 +143,7 @@ public sealed class ValidateCommandPolicyTool : Tool<CommandPolicyValidationRequ
             }
         }
 
+        // Prepare bounded examples without execution and compare each complete action set with its expectation.
         var results = new List<CommandPolicyValidationExampleResult>(examples.Length);
         var sharedActions = new Dictionary<string, string>(StringComparer.Ordinal);
         var sharedExpectationsDiffer = false;
@@ -229,6 +231,7 @@ public sealed class ValidateCommandPolicyTool : Tool<CommandPolicyValidationRequ
             warnings.Add("ActionCoverageLimitExceeded");
         }
 
+        // Bind result identity and validation status to the captured examples, resolved actions, and coverage.
         var exampleSetId = PolicyJson.Fingerprint(new
         {
             Version = 1,

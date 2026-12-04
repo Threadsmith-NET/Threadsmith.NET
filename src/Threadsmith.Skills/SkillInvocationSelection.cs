@@ -12,6 +12,7 @@ internal static class SkillInvocationSelection
         string selector,
         CancellationToken cancellationToken)
     {
+        // Honor persisted exact pins only for unqualified selectors.
         if (selector.IndexOfAny([':', '@', '+']) < 0)
         {
             var pin = await state.GetPinAsync(new SkillId(selector), cancellationToken);
@@ -28,6 +29,7 @@ internal static class SkillInvocationSelection
             }
         }
 
+        // Delegate unpinned or qualified selectors to the catalog's ordinary resolution path.
         return catalog is IAsyncSkillCatalog asynchronous
             ? await asynchronous.ResolveAsync(selector, cancellationToken)
             : catalog.Resolve(selector);

@@ -153,6 +153,7 @@ internal static class TestAnthropic
             body.Append(Block(index, new { type = "text", text = "original visible text" })).Append(Close(index++));
         }
 
+        // Follow optional reasoning blocks with a tool whose argument JSON arrives in two fragments.
         body.Append(Block(index, new { type = "tool_use", id = "wire_one", name = "lookup", input = new { } }));
         if (arguments.Length > 0)
         {

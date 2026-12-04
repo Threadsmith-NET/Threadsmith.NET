@@ -34,6 +34,7 @@ internal sealed partial class TuiKitSurface : IUserQuestionSurface
                     throw new InvalidOperationException("Question presentation requires the shared modal input owner.");
                 }
 
+                // Publish the pending question before attempting the optional attention bell.
                 _questionDraft = new QuestionDraft(request, _limits);
                 _questionCompletion = completion;
                 ShowQuestion();

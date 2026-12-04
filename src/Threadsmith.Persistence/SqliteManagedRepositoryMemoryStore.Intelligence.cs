@@ -101,6 +101,8 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                   AND (c.path = managed_memory_supports.path OR substr(managed_memory_supports.path, 1, length(c.path) + 1) = c.path || '/'));
             """;
         await using var command = CreateCommand(connection, transaction, reconcile, repositoryIdentity);
+
+        // Reconcile captured observations without clearing evidence of changes newer than the checkpoint.
         command.Parameters.AddWithValue("$checkpoint", checkpoint);
         var path = command.Parameters.Add("$path", SqliteType.Text);
         var hash = command.Parameters.Add("$hash", SqliteType.Text);
@@ -193,6 +195,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             retrievalChanged |= await command.ExecuteNonQueryAsync(cancellationToken) > 0;
         }
 
+        // Invalidate ranking caches only when support freshness changed, not for bookkeeping alone.
         if (retrievalChanged)
         {
             await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, cancellationToken);

@@ -109,6 +109,7 @@ public sealed class McpAdapter : IMcpAdapter
                 $"MCP profile '{profile.Id}' command must be a bare executable name (§22.4).");
         }
 
+        // Resolve scoped environment values within the same startup deadline used by the transport.
         using var startupCancellationDeadline = new CancellationTokenSource(profile.StartupTimeout, _timeProvider);
         using var startupCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, startupCancellationDeadline.Token);
         IReadOnlyDictionary<string, string> environment;
@@ -125,6 +126,7 @@ public sealed class McpAdapter : IMcpAdapter
             return CreateFailedConnectionResult(profile, exception);
         }
 
+        // Start and discover privately, stopping the transport if startup or catalog admission fails.
         var transport = _transportFactory(profile);
         IReadOnlyList<McpImportedCapability> capabilities;
         var startupStarted = _timeProvider.GetTimestamp();
@@ -148,6 +150,7 @@ public sealed class McpAdapter : IMcpAdapter
                     $"The MCP server advertises more than {_limits.MaximumCapabilities} total capabilities."));
         }
 
+        // Bind imported tools to this connection's capability generation before registry publication.
         var connection = new Connection(transport, profile, capabilities);
         var capabilityGeneration = connection.CapabilityGeneration;
         var importedTools = new List<McpImportedTool>();
@@ -201,6 +204,7 @@ public sealed class McpAdapter : IMcpAdapter
             _tools[tool.Definition.Id] = tool;
         }
 
+        // Claim live connection ownership, removing this attempt's tools and transport if another startup won.
         if (!_connections.TryAdd(profile.Id, connection))
         {
             foreach (var tool in importedTools)
@@ -297,6 +301,7 @@ public sealed class McpAdapter : IMcpAdapter
             }
         }
 
+        // Give transport shutdown only the budget remaining after the invocation-drain window.
         var elapsedDrain = _timeProvider.GetElapsedTime(drainStarted);
         var remaining = connection.Profile.DrainKillTimeout - elapsedDrain;
         if (remaining <= TimeSpan.Zero)
@@ -489,6 +494,8 @@ public sealed class McpAdapter : IMcpAdapter
                     connection.Profile.Id,
                     StringComparison.Ordinal)),
             ];
+
+            // Block new invocation admission while registering proxies for the replacement generation.
             var replacementGeneration = connection.BeginCapabilityReplacement();
             var replacementCompleted = false;
             try
@@ -515,6 +522,7 @@ public sealed class McpAdapter : IMcpAdapter
                 connection.CompleteCapabilityReplacement(replacementGeneration);
                 replacementCompleted = true;
 
+                // Reconcile discovery entries and snapshot metadata after activating the replacement generation.
                 var replacementIds = replacementTools
                 .Select(tool => tool.Definition.Id)
                 .ToHashSet(StringComparer.Ordinal);

@@ -51,6 +51,8 @@ internal static class Neo4jArguments
         ArgumentNullException.ThrowIfNull(settings);
         using var document = Parse(argumentsJson);
         var root = Root(document);
+
+        // Accept only executable statement text and bounded parameters, never connection overrides.
         string? cypher = null;
         IReadOnlyDictionary<string, object?> parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var field in root.EnumerateObject())
@@ -70,6 +72,7 @@ internal static class Neo4jArguments
             }
         }
 
+        // Require statement text before attaching generation-owned retention limits.
         if (cypher is null)
         {
             throw new Neo4jArgumentException("'cypher' is required and must be a non-empty string.");
@@ -96,6 +99,8 @@ internal static class Neo4jArguments
         ArgumentNullException.ThrowIfNull(settings);
         using var document = Parse(argumentsJson);
         var root = Root(document);
+
+        // Start with generation defaults and accept only the declared schema request fields.
         IReadOnlyList<string> sections = _defaultSections;
         var forceRefresh = false;
         var sampleLimit = settings.SchemaSampleLimit;
@@ -157,6 +162,7 @@ internal static class Neo4jArguments
 
     private static string ReadCypher(JsonElement value)
     {
+        // Require actual nonblank text rather than coercing another JSON value to Cypher.
         if (value.ValueKind != JsonValueKind.String)
         {
             throw new Neo4jArgumentException("'cypher' must be a string.");
@@ -168,6 +174,7 @@ internal static class Neo4jArguments
             throw new Neo4jArgumentException("'cypher' is required and must be a non-empty string.");
         }
 
+        // Keep the complete executable statement within the operator-review capacity.
         if (cypher.Length > MaximumCypherLength)
         {
             throw new Neo4jArgumentException(string.Create(
@@ -185,6 +192,7 @@ internal static class Neo4jArguments
             throw new Neo4jArgumentException("'parameters' must be a JSON object.");
         }
 
+        // Bound top-level entries while recursively validating each parameter value.
         var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var parameter in value.EnumerateObject())
         {
@@ -203,6 +211,7 @@ internal static class Neo4jArguments
 
     private static object? ReadValue(JsonElement value, int depth)
     {
+        // Enforce recursive depth before descending into any parameter container.
         if (depth > MaximumParameterDepth)
         {
             throw new Neo4jArgumentException(string.Create(
@@ -210,6 +219,7 @@ internal static class Neo4jArguments
                 $"Parameters must nest at most {MaximumParameterDepth} levels deep."));
         }
 
+        // Preserve JSON scalar types and delegate bounded container conversion.
         return value.ValueKind switch
         {
             JsonValueKind.Null => null,
@@ -304,6 +314,7 @@ internal static class Neo4jArguments
             throw new Neo4jArgumentException("'sections' must be an array of section names.");
         }
 
+        // Validate known section names and preserve their first-requested order without duplicates.
         List<string> sections = [];
         foreach (var item in value.EnumerateArray())
         {

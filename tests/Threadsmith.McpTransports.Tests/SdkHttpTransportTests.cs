@@ -117,6 +117,8 @@ public sealed class SdkHttpTransportTests
             return response;
         }))
         { Timeout = Timeout.InfiniteTimeSpan };
+
+        // Share the controlled SDK client across both discovery implementations.
         var profile = CreateProfile("https://mcp.example.test/mcp", McpTransport.Http) with
         {
             AllowedCapabilities = [McpCapabilityKind.Tool, McpCapabilityKind.Resource, McpCapabilityKind.ResourceTemplate, McpCapabilityKind.Prompt],
@@ -397,6 +399,8 @@ public sealed class SdkHttpTransportTests
                     var invocation = transport.InvokeAsync("echo", "{}", cancellation.Token);
                     await Task.WhenAny(invocationReceived.Task, invocation).WaitAsync(testCancellation);
                     Assert.True(invocationReceived.Task.IsCompletedSuccessfully);
+
+                    // Cancel the admitted call without ending the shared SSE connection.
                     await cancellation.CancelAsync();
                     try
                     {
@@ -409,6 +413,7 @@ public sealed class SdkHttpTransportTests
 
                     Assert.True(invocation.IsCanceled);
 
+                    // Deliver a capability notification after cancellation to verify the stream remains usable.
                     await WriteEventAsync(
                         "message",
                         """{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}""",
@@ -439,6 +444,7 @@ public sealed class SdkHttpTransportTests
                     };
                 }
 
+                // Accept posted requests while delivering correlated responses through the SSE pipe.
                 Assert.Equal(HttpMethod.Post, request.Method);
                 Assert.Equal("/messages", request.RequestUri?.AbsolutePath);
                 using var message = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
@@ -479,6 +485,8 @@ public sealed class SdkHttpTransportTests
         Assert.Equal(1, blocked.DisposeCount);
         Assert.Equal(1, completed.DisposeCount);
         Assert.Equal(1, failed.DisposeCount);
+
+        // End the shared cleanup wait only after every owned resource has started disposal.
         await cancellation.CancelAsync();
         Assert.False(await shutdown);
         blocked.Complete();

@@ -53,6 +53,7 @@ public sealed class ChildAgentInstructionProvider : IChildAgentInstructionProvid
             throw new UnauthorizedAccessException("The assignment does not belong to this delegation.");
         }
 
+        // Require the complete configured append set before resolving instructions for the frozen scope.
         var promptAppends = await _promptAppends.LoadAsync(
             new PromptAppendLoadRequest(
                 parentContext.RepositoryPath,

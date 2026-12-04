@@ -110,6 +110,7 @@ internal sealed class MutationDiffEvidence
             return new(null, true);
         }
 
+        // Verify retained evidence against the complete bounded diff before reporting it as available.
         var rendered = diff.ToString();
         var artifact = await _artifacts.PublishAsync(sessionId, "executionFinalDiff", rendered, cancellationToken);
         return new(artifact, await _artifacts.ReadAsync(artifact, cancellationToken) == rendered);

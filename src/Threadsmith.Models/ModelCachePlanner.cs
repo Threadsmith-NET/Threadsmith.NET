@@ -21,6 +21,7 @@ public static class ModelCachePlanner
             return new ModelCachePlan([]);
         }
 
+        // Select stable host boundaries in deterministic order within the provider's marker limit.
         ModelCacheBreakpoint[] candidates =
         [
             new(ModelCacheBreakpointClass.HostPolicy, 0),
@@ -52,6 +53,7 @@ public static class ModelContinuationValidator
             return ModelContinuationReassemblyReason.ModelOrLayoutChanged;
         }
 
+        // Compare authoritative policy and content generations in reassembly-priority order.
         if (frozen.Phase != current.Phase)
         {
             return ModelContinuationReassemblyReason.PhaseChanged;
@@ -94,6 +96,7 @@ public static class ModelContinuationValidator
             return ModelContinuationReassemblyReason.TrustOrPolicyChanged;
         }
 
+        // Require the final stateless projection to remain identical after generation checks.
         if (!string.Equals(
             frozen.StatelessRequestDigest,
             current.StatelessRequestDigest,

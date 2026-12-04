@@ -36,12 +36,15 @@ public sealed class FixtureTool : IToolCapability
     /// <summary>Initializes a new instance of the <see cref="FixtureTool"/> class.</summary>
     public FixtureTool(string descriptorId, string definitionId, int maximumOutputBytes)
     {
+        // Keep capability identity independent of the tool definition under publication testing.
         Descriptor = new CapabilityDescriptor
         {
             Id = descriptorId,
             Kind = CapabilityKind.Tool,
             DisplayName = descriptorId,
         };
+
+        // Preserve the supplied output bound, including the invalid value used to reject publication.
         Definition = new ExtensionToolDefinition
         {
             Id = definitionId,

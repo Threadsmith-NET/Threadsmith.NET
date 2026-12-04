@@ -158,6 +158,7 @@ public sealed class RepositoryPermissionStore
                 var previous = ConfigurationDocument.ReadContent(path, MaximumBytes);
                 var snapshot = ParseSnapshot(repositoryPath, previous);
 
+                // Preserve unrelated settings while advancing the revision and applying the explicit permission edit.
                 var root = previous is null
                     ? new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true })
                     {
@@ -175,6 +176,7 @@ public sealed class RepositoryPermissionStore
                     throw new InvalidDataException("Repository permissions exceed their byte limit.");
                 }
 
+                // Revalidate the complete document and path before handing exact prior bytes to the shared writer.
                 _ = ParseSnapshot(repositoryPath, content);
                 EnsureOwnedPath(path);
                 return Task.FromResult<RepositorySettingsUpdate?>(new(content)

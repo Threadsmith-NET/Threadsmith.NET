@@ -176,6 +176,7 @@ public sealed class CommandPolicyCoordinator : IApprovalPolicy
                 []);
         }
 
+        // Combine assessed actions using the strongest approval requirement before deriving shared identity and choices.
         var outcome = mandatoryReview || decisions.Any(decision => decision.Outcome == PolicyOutcome.ApprovalAlwaysRequired)
             ? PolicyOutcome.ApprovalAlwaysRequired
             : decisions.Any(decision => decision.Outcome == PolicyOutcome.ApprovalRequiredSession) ? PolicyOutcome.ApprovalRequiredSession

@@ -125,6 +125,7 @@ internal sealed partial class TranscriptView
             return;
         }
 
+        // Render block state and expose copying only while retained source authority remains valid.
         var block = frame.Block;
         var part = frame.Part;
         var borderStyle = ResolveStyle(PresentationTextRole.MarkdownTableBorder);

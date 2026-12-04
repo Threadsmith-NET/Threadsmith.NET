@@ -38,11 +38,13 @@ internal static class SessionResumeCommand
         string databasePath,
         string artifactDirectory)
     {
+        // Emit a resume command only for a session belonging to this repository.
         if (session is null || session.RepositoryIdentity != RepositoryIdentity.Create(repositoryPath))
         {
             return null;
         }
 
+        // Build the executable and repository/solution arguments for the relaunch.
         var executable = processPath ?? "dotnet";
         var arguments = new List<string> { executable };
         if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
@@ -68,6 +70,7 @@ internal static class SessionResumeCommand
             return null;
         }
 
+        // Require a supported shell dialect before choosing its literal quoting strategy.
         if (shell == ResumeShell.Unknown)
         {
             return null;
@@ -85,12 +88,14 @@ internal static class SessionResumeCommand
             return string.Join(' ', arguments.Select(argument => "\"" + argument + "\""));
         }
 
+        // Use literal single-quote escaping for PowerShell and POSIX shell arguments.
         return (shell == ResumeShell.PowerShell ? "& " : string.Empty)
             + string.Join(' ', arguments.Select(argument => Quote(argument, shell)));
     }
 
     private static string Quote(string value, ResumeShell shell)
     {
+        // POSIX quoting escapes embedded apostrophes by temporarily leaving the quoted string.
         if (shell != ResumeShell.PowerShell)
         {
             return "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";

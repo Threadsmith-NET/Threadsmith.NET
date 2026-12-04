@@ -129,6 +129,8 @@ public sealed class SqliteSkillStateStore : ISkillStateStore
             (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
+
+        // Create only when absent, or replace exactly the caller's expected generation and status.
         command.CommandText = expectedVersion is null
             ? """
                 INSERT INTO skill_workflow_checkpoints(

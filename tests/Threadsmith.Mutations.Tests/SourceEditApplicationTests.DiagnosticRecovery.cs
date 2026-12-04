@@ -62,6 +62,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(JsonValueKind.Null, projected.RootElement.GetProperty("OmittedDiagnosticCount").ValueKind);
         Assert.Equal(JsonValueKind.Null, projected.RootElement.GetProperty("TotalMatchingDiagnostics").ValueKind);
         Assert.Equal(analysis.Diagnostics, analyzer.Analysis.Diagnostics);
+
+        // Remove the file filter without broadening authorization beyond the repository.
         var unrestricted = await tool.ExecuteAsync(input with { File = null, DiagnosticOffset = 128 }, context, ct);
         Assert.Equal(3, unrestricted.Value.EditAnalysis!.Diagnostics.Count);
         Assert.DoesNotContain(unrestricted.Value.EditAnalysis.Diagnostics, item => item.File == "../Outside.cs");
@@ -120,6 +122,7 @@ public sealed partial class SourceEditApplicationTests
             });
         }
 
+        // Publish the flood at the selected response boundary for same-run or carried feedback.
         provider.FirstResponseObserved = completesDuringResponse ? PublishFeedbackFlood : null;
         await using var subscription = fixture.Events.Subscribe((item, _) =>
         {

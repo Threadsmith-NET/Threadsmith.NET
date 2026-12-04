@@ -53,6 +53,8 @@ internal static class RasterImageValidator
         using var compressed = new MemoryStream();
         var offset = 8;
         var ended = false;
+
+        // Validate chunk framing and checksums while collecting the compressed image payload.
         while (offset <= bytes.Length - 12)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -102,6 +104,7 @@ internal static class RasterImageValidator
             throw new InvalidDataException("PNG image is incomplete.");
         }
 
+        // Bound decompression against admitted dimensions before the full raster decoder runs.
         compressed.Position = 0;
         using var inflater = new ZLibStream(compressed, CompressionMode.Decompress);
         var buffer = new byte[8192];

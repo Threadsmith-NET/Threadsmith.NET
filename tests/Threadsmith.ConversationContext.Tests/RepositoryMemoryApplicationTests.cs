@@ -41,6 +41,8 @@ public static class RepositoryMemoryApplicationTests
         Assert.Equal(ownership, service.Request?.Ownership);
         Assert.Equal(1, service.Request?.ExpectedRevision);
         Assert.Equal(RepositoryMemoryOrigin.Manual, service.Request?.Origin);
+
+        // Resolve the stored partition independently for removal as well as update.
         await application.HandleAsync(new ForgetRepositoryMemoryCommand(SessionId.New(), entry.RepositoryIdentity, entry.Id), ct);
         Assert.Equal("remove", service.Request?.Action);
         Assert.Equal(ownership, service.Request?.Ownership);

@@ -76,6 +76,7 @@ public sealed record JiraOptions
             throw new InvalidOperationException($"At most {MaximumProviders} Jira providers may be configured.");
         }
 
+        // Take account bindings only from trusted configuration; effective configuration may only disable them.
         var providers = new Dictionary<string, JiraProviderOptions>(StringComparer.OrdinalIgnoreCase);
         foreach (var section in providerSections)
         {

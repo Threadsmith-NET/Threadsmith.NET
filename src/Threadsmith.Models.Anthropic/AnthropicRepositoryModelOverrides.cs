@@ -9,6 +9,7 @@ public static class AnthropicRepositoryModelOverrides
     public static AnthropicProviderConfiguration Apply(
         AnthropicProviderConfiguration trusted, AnthropicProviderConfiguration candidate)
     {
+        // Preserve trusted provider identity, credentials, and discovery authority.
         ArgumentNullException.ThrowIfNull(trusted);
         ArgumentNullException.ThrowIfNull(candidate);
         if (!string.Equals(candidate.Id, trusted.Id, StringComparison.OrdinalIgnoreCase)
@@ -20,6 +21,7 @@ public static class AnthropicRepositoryModelOverrides
             throw new InvalidOperationException("Repository configuration cannot change Anthropic provider credentials, identity, or discovery policy.");
         }
 
+        // Permit model policy changes only within the trusted hard limits and capabilities.
         var known = trusted.Models.ToDictionary(model => model.Id);
         foreach (var model in candidate.Models)
         {

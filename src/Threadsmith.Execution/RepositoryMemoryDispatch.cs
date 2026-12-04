@@ -71,6 +71,7 @@ internal static class RepositoryMemoryDispatch
                 logger.LogWarning(exception, "Repository memory inclusion accounting failed for run {RunId}; provider dispatch will not be retried for accounting.", request.RunId.Value);
             }
 
+            // Publish accounting status independently so diagnostic failure cannot retry provider dispatch.
             if (contextAssembler is not null)
             {
                 try

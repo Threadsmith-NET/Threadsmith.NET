@@ -151,6 +151,8 @@ public sealed partial class SkillSubsystemTests
         var waiting = await workflow.InvokeAsync(request);
         Assert.Equal(SkillInvocationStatus.AwaitingHost, waiting.Status);
         Assert.Empty(model.Requests);
+
+        // Release caller ownership before resuming against current session authority.
         snapshots.Release(callerId);
 
         var completed = await workflow.ContinueAsync(waiting.InvocationId, "{}");

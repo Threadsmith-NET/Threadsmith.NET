@@ -28,6 +28,7 @@ public sealed partial class InteractionCoordinator
                     operation.Token);
             }
 
+            // Race operation completion against active-run cancellation input.
             var operationTask = execute(operation.Token);
             while (!operationTask.IsCompleted && activeInputTask is not null)
             {
@@ -47,6 +48,7 @@ public sealed partial class InteractionCoordinator
                 activeInputTask = activeInput!.ReadAsync(operation.Token);
             }
 
+            // Observe the operation after input arbitration and distinguish local cancellation.
             try
             {
                 return await operationTask;
@@ -101,6 +103,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Fall back to sequential package and action selection when action toggles are unavailable.
         while (!cancellationToken.IsCancellationRequested)
         {
             var entries = candidates.ToArray();
@@ -152,6 +155,7 @@ public sealed partial class InteractionCoordinator
                 failure = "Skill action failed; showing current state. Use /skills inspect for details.";
             }
 
+            // Refresh actual state after failure using the selector lifetime rather than the action token.
             if (failure is not null)
             {
                 using var refresh = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

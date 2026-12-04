@@ -299,6 +299,7 @@ public sealed class ExtensionReviewRemediationTests
                 Path.Combine(package, "threadsmith.extension.json"),
                 """{"Id":"fixture","Name":"Fixture","EntryAssembly":"Tool.dll"}""",
                 token);
+
             // Use one placeholder so the test needs neither a real assembly nor a case-sensitive directory.
             await File.WriteAllTextAsync(Path.Combine(package, "Tool.dll"), string.Empty, token);
             var request = new ExtensionLoadRequest
@@ -338,6 +339,8 @@ public sealed class ExtensionReviewRemediationTests
             host.SetDiscoveryDirectory(root);
             IExtensionManager manager = host;
             var selected = Assert.Single(await manager.DiscoverAsync(token));
+
+            // Remove the discovered package before loading to isolate staging-failure correlation.
             Directory.Delete(package, recursive: true);
             var session = SessionId.New();
 

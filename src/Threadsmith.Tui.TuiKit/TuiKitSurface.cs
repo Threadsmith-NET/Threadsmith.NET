@@ -182,6 +182,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         _limits = limits;
         _theme = theme;
         _backend = backend ?? new TuiKitConsoleBackend();
+
+        // Defer workspace construction so startup configuration can supply the effective limits.
         _ordinaryWorkspace = new(CreateComposer);
         _secondaryWorkspace = new(CreateComposer);
         _steeringWorkspace = new(CreateComposer);
@@ -202,6 +204,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             throw new UnsupportedTerminalException("--tui=tuikit requires an interactive terminal with cursor support.");
         }
 
+        // Configure the retained terminal runtime after admitting the backend's interactive capabilities.
         _interrupt = interrupt;
         _suppressStyles = TuiThemeResolver.ShouldSuppressStyles(false, Environment.GetEnvironmentVariable("NO_COLOR"), Environment.GetEnvironmentVariable("TERM"));
         _styles = new TuiKitStyles(theme, _suppressStyles);
@@ -316,6 +319,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 _attachmentSession = request.SessionId;
             }
 
+            // Hand input from startup to the requested composer, preserving any submitted steering draft.
             _read = completion;
             DismissStartupModal();
             _startupBlocked = false;
@@ -724,6 +728,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
         finally
         {
+            // Reject further updates and settle queued callers before restoring the terminal.
             _updates.Writer.TryComplete();
             while (_updates.Reader.TryRead(out var update))
             {
@@ -1398,6 +1403,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 return;
             }
 
+            // Deliver captured text only if the original modal filter or composer epoch still matches.
             var text = capture.Text;
             await EnqueueAsync(
                 () =>

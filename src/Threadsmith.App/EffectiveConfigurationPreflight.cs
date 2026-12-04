@@ -39,6 +39,7 @@ internal sealed class EffectiveConfigurationPreflight
         TextWriter output,
         CancellationToken cancellationToken)
     {
+        // Capture preflight settings and reject malformed section shapes.
         cancellationToken.ThrowIfCancellationRequested();
         var selections = new List<EffectiveConfigurationSelection>();
         var errors = new List<string>();
@@ -50,6 +51,7 @@ internal sealed class EffectiveConfigurationPreflight
             errors.Add("Preflight requires a roles string and an expect object.");
         }
 
+        // Collect requested child roles from the comma-separated role list.
         foreach (var name in (section["roles"] ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (AgentRoleNames.TryParse(name, out var role))
@@ -62,6 +64,7 @@ internal sealed class EffectiveConfigurationPreflight
             }
         }
 
+        // Include expectation targets and reject unsupported preflight fields.
         var expectations = section.GetSection("expect").GetChildren().ToArray();
         foreach (var expectation in expectations)
         {
@@ -82,6 +85,7 @@ internal sealed class EffectiveConfigurationPreflight
             errors.Add("Preflight allows only roles and expect settings.");
         }
 
+        // Capture the active parent and preview child routing without invoking providers.
         if (_parent is null)
         {
             errors.Add("No active configured parent model is available.");
@@ -101,6 +105,8 @@ internal sealed class EffectiveConfigurationPreflight
             foreach (var role in roles.Order())
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Keep selection failures in the report rather than aborting the remaining roles.
                 try
                 {
                     var child = _children.Preview(role, parent.Profile.Id, parent.ReasoningLevel, _budget);
@@ -123,6 +129,7 @@ internal sealed class EffectiveConfigurationPreflight
             }
         }
 
+        // Compare each expected field with the effective selection metadata.
         foreach (var expectation in expectations)
         {
             var actual = selections.FirstOrDefault(item => string.Equals(item.Target, expectation.Key, StringComparison.OrdinalIgnoreCase));
@@ -157,6 +164,7 @@ internal sealed class EffectiveConfigurationPreflight
             }
         }
 
+        // Emit one machine-readable report and gate submission on its outcome.
         var report = new EffectiveConfigurationReport(
             "effective-configuration/1", errors.Count == 0, selections, errors);
         await output.WriteLineAsync(JsonSerializer.Serialize(report).AsMemory(), cancellationToken);

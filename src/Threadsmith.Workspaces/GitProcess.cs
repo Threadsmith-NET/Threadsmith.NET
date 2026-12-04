@@ -24,6 +24,8 @@ internal static class GitProcess
                 CreateNoWindow = true,
             },
         };
+
+        // Apply query-only environment and formatting settings before caller-supplied arguments.
         if (readOnly)
         {
             if (!preserveOutputFormat)
@@ -90,6 +92,7 @@ internal static class GitProcess
                 process.StandardInput.Close();
             }
 
+            // Join exit and both readers so a capture failure reaches the shared cleanup path.
             var exit = process.WaitForExitAsync(cancellationToken);
             var pending = new List<Task> { output, error, exit };
             while (pending.Count > 0)

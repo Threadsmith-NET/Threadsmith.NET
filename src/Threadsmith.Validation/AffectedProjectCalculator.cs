@@ -27,6 +27,8 @@ public sealed class AffectedProjectCalculator
             .ToDictionary(group => group.Key, group => group.First(), comparer);
         var direct = new HashSet<string>(comparer);
         var unmapped = new List<string>();
+
+        // Confine changed paths and assign each to the most specific project directory.
         foreach (var configuredPath in changedFiles)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(configuredPath);
@@ -57,6 +59,7 @@ public sealed class AffectedProjectCalculator
             direct.Add(Path.GetFullPath(owner.FilePath));
         }
 
+        // Reverse resolved project references so changes can propagate to their dependents.
         var dependents = projectByPath.Keys.ToDictionary(path => path, _ => new HashSet<string>(comparer), comparer);
         foreach (var project in projects)
         {
@@ -94,6 +97,7 @@ public sealed class AffectedProjectCalculator
             }
         }
 
+        // Expand the directly changed set transitively, visiting each affected project once.
         var affected = new HashSet<string>(direct, comparer);
         var queue = new Queue<string>(direct.OrderBy(path => path, comparer));
         while (queue.TryDequeue(out var path))

@@ -105,10 +105,13 @@ public static class AnthropicCatalogHydrator
             throw new ModelProviderException("Anthropic discovery exceeds the model count limit.");
         }
 
+        // Resolve exact trusted overrides and retain per-model eligibility diagnostics.
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var overrides = provider.ModelOverrides.ToDictionary(item => item.ModelId, StringComparer.Ordinal);
         var hydrated = new List<ModelConfiguration>(discoveredModels.Count);
         var diagnostics = new List<AnthropicModelEligibility>(discoveredModels.Count);
+
+        // Hydrate only safe unique discoveries, excluding incomplete models individually.
         foreach (var discovered in discoveredModels)
         {
             if (!IsSafeMetadata(discovered) || !seen.Add(discovered.ModelId))
@@ -135,6 +138,7 @@ public static class AnthropicCatalogHydrator
             });
         }
 
+        // Publish immutable eligible models and diagnostics without inventing acquisition evidence.
         var snapshot = provider.CatalogSnapshot ?? new AnthropicCatalogSnapshot { Status = "metadata hydrated" };
         return provider with
         {
@@ -163,6 +167,7 @@ public static class AnthropicCatalogHydrator
 
         ValidateDefaults(provider.Defaults);
 
+        // Admit exact override identities and validate any model-specific defaults.
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var model in provider.ModelOverrides)
         {
@@ -213,6 +218,7 @@ public static class AnthropicCatalogHydrator
     private static AnthropicModelConfiguration? CreateModel(
         string providerId, AnthropicDiscoveredModel discovered, AnthropicModelCompatibility? policy, AnthropicModelDefaults defaults, AnthropicModelOverrideConfiguration? modelOverride, out string reason)
     {
+        // Require dated exact-model protocol evidence and complete pricing before admission.
         reason = "reviewed compatibility or pricing unavailable";
         if (policy is null || !string.Equals(policy.ModelId, discovered.ModelId, StringComparison.Ordinal)
             || !DateOnly.TryParseExact(policy.SourceDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
@@ -223,6 +229,7 @@ public static class AnthropicCatalogHydrator
             return null;
         }
 
+        // Prefer explicit API limits and fit the request reserve within the effective capacity.
         var input = discovered.MaximumInputTokens ?? policy.MaximumInputTokens;
         var output = discovered.MaximumOutputTokens ?? policy.MaximumOutputTokens;
         var requestOutputTokenReserve = output is > 0
@@ -236,6 +243,7 @@ public static class AnthropicCatalogHydrator
             return null;
         }
 
+        // Reconcile reviewed thinking policy with explicit API mode restrictions.
         var api = discovered.Capabilities;
         var thinking = api?.Thinking == false ? AnthropicThinkingMode.Disabled : policy.ThinkingMode;
         if ((thinking == AnthropicThinkingMode.Adaptive && api?.AdaptiveThinking == false)
@@ -245,6 +253,7 @@ public static class AnthropicCatalogHydrator
             return null;
         }
 
+        // Derive supported levels and require complete thinking and caching policy.
         ReasoningLevel[] levels = thinking switch
         {
             AnthropicThinkingMode.Disabled => [ReasoningLevel.None],
@@ -261,6 +270,7 @@ public static class AnthropicCatalogHydrator
             return null;
         }
 
+        // Add an admitted off mode and choose a supported configured or fallback default.
         if (thinking != AnthropicThinkingMode.Disabled && policy.SupportsReasoningOff)
         {
             levels = [ReasoningLevel.None, .. levels.Where(level => level != ReasoningLevel.None)];
@@ -274,6 +284,7 @@ public static class AnthropicCatalogHydrator
             return null;
         }
 
+        // Freeze the effective protocol policy and reviewed rates before projecting the model.
         policy = policy with
         {
             SupportsStrictSchemas = api?.StructuredOutputs ?? policy.SupportsStrictSchemas,

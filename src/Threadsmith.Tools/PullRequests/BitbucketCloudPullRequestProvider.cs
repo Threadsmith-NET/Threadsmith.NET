@@ -90,6 +90,7 @@ public sealed class BitbucketCloudPullRequestProvider : PullRequestProvider
             yield break;
         }
 
+        // Retrieve the provider's raw PR comparison only after the file inventory is complete.
         await foreach (var page in ReadDiffAsync(target, target.ApiPath + "/diff", "text/plain", options, cancellationToken))
         {
             yield return page;

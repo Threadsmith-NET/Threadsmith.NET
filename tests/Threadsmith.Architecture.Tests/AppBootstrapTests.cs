@@ -300,6 +300,8 @@ public static partial class AppBootstrapTests
         await events.PublishAsync(new ToolInvocationStarted(session, now, invocation, "memories"), TestContext.Current.CancellationToken);
         await events.PublishAsync(new ToolInvocationCompleted(session, now, invocation, true, "{\"StandingPreferenceWarning\":\"You now have 4 preference memories. You may want to consider adding some of these to AGENTS.md for the repo.\"}"), TestContext.Current.CancellationToken);
         await events.PublishAsync(new ToolInvocationCompleted(session, now, invocation, true, "{\"StandingPreferenceWarning\":\"You now have 5 preference memories.\"}"), TestContext.Current.CancellationToken);
+
+        // Exercise extension, failed, and malformed completions without admitting another warning.
         var external = ToolInvocationId.New();
         await events.PublishAsync(new ToolInvocationStarted(session, now, external, "memories", Source: new ToolActivitySource(ToolActivitySourceKind.Extension)), TestContext.Current.CancellationToken);
         await events.PublishAsync(new ToolInvocationCompleted(session, now, external, true, "{\"StandingPreferenceWarning\":\"You now have 6 preference memories.\"}", Source: new ToolActivitySource(ToolActivitySourceKind.Extension)), TestContext.Current.CancellationToken);
@@ -800,6 +802,7 @@ public static partial class AppBootstrapTests
                 TestContext.Current.CancellationToken);
         }
 
+        // Hold every writer at the shared barrier before allowing concurrent appends.
         Task[] writes =
         [
             .. Enumerable.Range(0, writerCount).Select(AppendAsync),
@@ -815,6 +818,7 @@ public static partial class AppBootstrapTests
 
         await Task.WhenAll(writes);
 
+        // Inspect the persisted records only after every append has completed.
         var lines = await File.ReadAllLinesAsync(path, TestContext.Current.CancellationToken);
         Assert.Equal(writerCount, lines.Length);
         foreach (var line in lines)

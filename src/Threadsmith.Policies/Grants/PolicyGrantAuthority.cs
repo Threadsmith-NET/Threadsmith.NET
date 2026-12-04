@@ -29,6 +29,7 @@ public sealed class PolicyGrantAuthority
     {
         lock (_gate)
         {
+            // Preserve only the matching operation's unrefreshed continuation across this transition.
             _persistent.TryGetValue(authorityTransitionId ?? Guid.Empty, out var pending);
             var retained = pending is { Refreshed: false } && pending.Epoch == _epoch ? pending : null;
             _epoch++;
@@ -36,6 +37,8 @@ public sealed class PolicyGrantAuthority
             _once.Clear();
             _responded.Clear();
             _persistent.Clear();
+
+            // Rebind the retained continuation to the new epoch without granting execution authority.
             if (retained is not null && authorityTransitionId is { } operation)
             {
                 _persistent.Add(operation, retained with { Epoch = _epoch, Refreshed = true });
@@ -146,6 +149,7 @@ public sealed class PolicyGrantAuthority
                 _session.Add(Key(request.ContextFingerprint, ruleFingerprint));
             }
 
+            // Mark the response used and issue one final admission, independently of session retention.
             _responded.Add(request.RequestId);
             _once.Add(request.RequestId, (request.ContextFingerprint, _epoch));
             return true;

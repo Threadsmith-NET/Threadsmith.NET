@@ -17,12 +17,15 @@ internal static class Neo4jFailureTranslator
     internal static GraphFailure Translate(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
+
+        // Preserve only an allow-listed server code when classifying driver-owned failures.
         if (exception is Neo4jException neo4j)
         {
             var code = Sanitize(neo4j.Code);
             return new GraphFailure(Classify(neo4j, code), code);
         }
 
+        // Non-driver failures use fixed classifications and explanations, never exception messages.
         return exception switch
         {
             TimeoutException => new GraphFailure(GraphFailureKind.Timeout, null, "The client deadline expired."),
@@ -33,6 +36,7 @@ internal static class Neo4jFailureTranslator
 
     private static string Classify(Neo4jException exception, string? code)
     {
+        // Prefer driver type classifications before considering optional sanitized server codes.
         if (exception is ServiceUnavailableException or SessionExpiredException)
         {
             return GraphFailureKind.Unavailable;
@@ -48,6 +52,7 @@ internal static class Neo4jFailureTranslator
             return GraphFailureKind.Database;
         }
 
+        // Distinguish authentication failures from other security-denial codes.
         if (code.Contains(".Security.Unauthorized", StringComparison.Ordinal)
             || code.Contains(".Security.AuthenticationRateLimit", StringComparison.Ordinal)
             || code.Contains(".Security.CredentialsExpired", StringComparison.Ordinal))
@@ -60,6 +65,7 @@ internal static class Neo4jFailureTranslator
             return GraphFailureKind.Authorization;
         }
 
+        // Recognize deadline and statement rejections before falling back to a generic database failure.
         if (code.Contains("TransactionTimedOut", StringComparison.Ordinal)
             || code.Contains("Timeout", StringComparison.Ordinal))
         {

@@ -34,6 +34,7 @@ public static class ReviewFindingValidator
             throw new InvalidDataException("Review identity, schema, role, generation, or count is invalid.");
         }
 
+        // Validate each finding independently after admitting the review's identity and generation.
         var ids = new HashSet<Guid>();
         foreach (var finding in review.Findings)
         {

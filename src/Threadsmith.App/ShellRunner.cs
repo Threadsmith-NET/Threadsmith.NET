@@ -22,8 +22,10 @@ internal static class ShellRunner
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(processCancellation);
 
+        // Keep shell execution and user-cancellation translation within one terminal boundary.
         try
         {
+            // Emit startup display warnings on stderr when no interactive surface owns them.
             if (!context.CommandLine.UseInteractiveTerminal)
             {
                 foreach (var warning in context.Applications.StartupDisplayWarnings)
@@ -32,6 +34,7 @@ internal static class ShellRunner
                 }
             }
 
+            // MCP management uses its own single machine-readable result projection.
             if (context.CommandLine.McpAction is not null)
             {
                 var mcpShell = new HeadlessShell(
@@ -44,6 +47,7 @@ internal static class ShellRunner
                 return await mcpShell.WriteMcpResultAsync(mcpRequest, processCancellation.Token);
             }
 
+            // Run the selected frontend and translate unsupported-terminal failures locally.
             if (context.CommandLine.UseInteractiveTerminal)
             {
                 try
@@ -60,6 +64,7 @@ internal static class ShellRunner
                 return 0;
             }
 
+            // Keep headless memory warnings and optional reasoning delivery scoped to this run.
             await using var memoryWarningSubscription = SubscribeMemoryWarnings(context.Events, Console.Error);
             await using var thinkingSubscription = context.Events.Subscribe(async (domainEvent, token) =>
             {
@@ -69,6 +74,7 @@ internal static class ShellRunner
                 }
             });
 
+            // Build the headless surface and gate eligible requests on configuration preflight.
             var headlessShell = new HeadlessShell(
                 context.Dispatcher,
                 context.Projections,
@@ -93,6 +99,7 @@ internal static class ShellRunner
                 }
             }
 
+            // Catalog operations use host commands rather than creating a conversational run.
             if (isCatalogCommand)
             {
                 return await RunModelCatalogCommandAsync(
@@ -104,6 +111,7 @@ internal static class ShellRunner
                     processCancellation.Token);
             }
 
+            // Route explicit skill use through the governed skill invocation path.
             var skillArguments = request.Split((char[]?)null, 4, StringSplitOptions.RemoveEmptyEntries);
             if (skillArguments.Length >= 3
                 && string.Equals(skillArguments[0], "/skills", StringComparison.OrdinalIgnoreCase)
@@ -117,6 +125,7 @@ internal static class ShellRunner
                     processCancellation.Token);
             }
 
+            // Repository options and intelligence commands require the repository-aware path.
             if (context.CommandLine.RepositoryOptionsSpecified || request.TrimStart().StartsWith("/intelligence", StringComparison.OrdinalIgnoreCase))
             {
                 if (context.CommandLine.RequestArguments.Count > 0)
@@ -138,6 +147,7 @@ internal static class ShellRunner
                     processCancellation.Token);
             }
 
+            // Discover the repository when no input remains; otherwise submit the ordinary request.
             if (context.CommandLine.RequestArguments.Count == 0)
             {
                 return await headlessShell.InspectRepositoryAsync(
@@ -171,11 +181,14 @@ internal static class ShellRunner
         TextWriter error,
         CancellationToken cancellationToken)
     {
+        // Validate the command surface and output sinks before dispatching catalog operations.
         ArgumentNullException.ThrowIfNull(shell);
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Status and refresh remain available for provider discovery and recovery.
         if (arguments.Count == 3 && string.Equals(arguments[1], "status", StringComparison.OrdinalIgnoreCase))
         {
             var status = await shell.GetModelCatalogStatusAsync(arguments[2], cancellationToken);
@@ -190,6 +203,7 @@ internal static class ShellRunner
             return result.Refreshed ? 0 : 1;
         }
 
+        // Offline listing produces an empty catalog when no active model service is available.
         if (arguments.Count == 1)
         {
             var json = activeModelsAvailable
@@ -199,6 +213,7 @@ internal static class ShellRunner
             return 0;
         }
 
+        // Reject unsupported catalog command shapes with the documented usage.
         await error.WriteLineAsync("Usage: /models [preflight|status <provider-id>|refresh <provider-id>]".AsMemory(), cancellationToken);
         return 2;
     }
@@ -206,11 +221,15 @@ internal static class ShellRunner
     /// <summary>Subscribes headless stderr delivery to memory operations and operational diagnostics.</summary>
     internal static IDomainEventSubscription SubscribeMemoryWarnings(IDomainEventStream events, TextWriter output)
     {
+        // Track built-in memory invocations so only their results can produce preference warnings.
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(output);
         var memoryInvocations = new HashSet<ToolInvocationId>();
+
+        // Deliver memory context and selected operational diagnostics on the headless output sink.
         return events.Subscribe(async (domainEvent, cancellationToken) =>
         {
+            // Render recalled memory context without repeating standing preferences.
             if (domainEvent is MemoriesIncluded memories)
             {
                 var memoryText = ContextUsageFormatter.FormatMemoryContext(memories.Items, includeStandingPreferences: false);
@@ -223,6 +242,7 @@ internal static class ShellRunner
                 return;
             }
 
+            // Encode provider and intelligence diagnostic text before terminal delivery.
             if (domainEvent is DiagnosticObserved { Code: "ModelProviderBusy" } busy)
             {
                 await output.WriteLineAsync((Environment.NewLine + TerminalControlEncoder.Encode(busy.Message)).AsMemory(), cancellationToken);
@@ -235,6 +255,7 @@ internal static class ShellRunner
                 return;
             }
 
+            // Correlate built-in memory tool starts with successful completions that carry a warning.
             if (domainEvent is ToolInvocationStarted { ToolName: "memories" } started
                 && started.Source is not { Kind: not ToolActivitySourceKind.BuiltIn })
             {
@@ -255,6 +276,7 @@ internal static class ShellRunner
 
     private static McpManagementRequest ParseMcpRequest(CommandLineOptions options)
     {
+        // Translate the CLI action name into the host-owned MCP operation.
         ArgumentNullException.ThrowIfNull(options);
         var actionText = options.McpAction
             ?? throw new InvalidOperationException("A headless MCP action is required.");
@@ -278,6 +300,8 @@ internal static class ShellRunner
             "diagnose" => McpManagementAction.Diagnose,
             _ => throw new InvalidOperationException($"Unknown MCP action '{actionText}'."),
         };
+
+        // Resolve positional targets and any optional capability-kind filter.
         var profileId = options.RequestArguments.ElementAtOrDefault(0);
         var capabilityId = action is McpManagementAction.InspectCapability
             or McpManagementAction.EnableTool
@@ -302,12 +326,14 @@ internal static class ShellRunner
             argumentStart = 2;
         }
 
+        // Only resource and prompt requests can carry additional key/value arguments.
         if (action is not (McpManagementAction.ReadResource or McpManagementAction.GetPrompt)
             && options.RequestArguments.Count > argumentStart)
         {
             throw new InvalidOperationException("This MCP action does not accept additional arguments.");
         }
 
+        // Reject malformed or duplicate payload keys before constructing the request.
         var arguments = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var argument in options.RequestArguments.Skip(argumentStart))
         {
@@ -325,6 +351,7 @@ internal static class ShellRunner
             }
         }
 
+        // Preserve the caller's explicit confirmation and identity-cleanup choices.
         return new McpManagementRequest
         {
             Action = action,

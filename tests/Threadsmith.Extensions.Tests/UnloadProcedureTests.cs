@@ -188,6 +188,7 @@ public static class UnloadProcedureTests
             Assert.Same(extension, generation.Instance);
             Assert.Contains("cleanup or verification", Assert.Single(events.Published.OfType<ExtensionUnloadFailed>()).Reason, StringComparison.Ordinal);
 
+            // Retry while the original deactivation is blocked, then release its retained cleanup.
             retry = procedure.UnloadAsync(generation, session, cancellationToken);
             Assert.False(retry.IsCompleted);
             release.SetResult();
@@ -242,6 +243,7 @@ public static class UnloadProcedureTests
         {
             await drainingStarted.Task.WaitAsync(cancellationToken);
             clock.Advance(TimeSpan.FromSeconds(10));
+
             // Only the final failure publisher supplies this token. Its delivery cannot finish
             // until release is signaled, even when its own deadline expires.
             var outcomeDeadline = await failureInDelivery.Task.WaitAsync(cancellationToken);

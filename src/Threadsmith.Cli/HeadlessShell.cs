@@ -30,14 +30,19 @@ public sealed class HeadlessShell
         TimeSpan? semanticReadinessTimeout = null,
         TimeProvider? timeProvider = null)
     {
+        // Validate the required host services before storing dependencies.
         ArgumentNullException.ThrowIfNull(dispatcher);
         ArgumentNullException.ThrowIfNull(projections);
         ArgumentNullException.ThrowIfNull(output);
+
+        // Retain the command, projection, and authorization boundaries.
         _dispatcher = dispatcher;
         _projections = projections;
         _output = output;
         _webFetchAuthorization = webFetchAuthorization;
         _repositoryRoot = repositoryRoot;
+
+        // Resolve and validate the semantic-readiness timing settings.
         _semanticReadinessTimeout = semanticReadinessTimeout ?? TimeSpan.FromSeconds(30);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_semanticReadinessTimeout, TimeSpan.Zero, nameof(semanticReadinessTimeout));
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -220,6 +225,7 @@ public sealed class HeadlessShell
         RunId runId,
         CancellationToken cancellationToken = default)
     {
+        // Retrieve the inspection and leave output untouched when it is unavailable.
         var inspection = await _dispatcher.DispatchAsync(
             new GetContextInspectionCommand(runId),
             cancellationToken);
@@ -228,6 +234,7 @@ public sealed class HeadlessShell
             return false;
         }
 
+        // Emit the available inspection as one JSON record.
         var json = JsonSerializer.Serialize(inspection);
         await _output.WriteLineAsync(json.AsMemory(), cancellationToken);
         return true;
@@ -542,8 +549,11 @@ public sealed class HeadlessShell
         string inputJson,
         CancellationToken cancellationToken = default)
     {
+        // Establish the session and its repository authority.
         var sessionId = await _dispatcher.DispatchAsync(new CreateSessionCommand("Headless skill"), cancellationToken);
         await _dispatcher.DispatchAsync(new OpenRepositoryCommand(sessionId, repositoryPath, trustLevel), cancellationToken);
+
+        // Invoke the selected skill with a fresh invocation and run identity.
         var result = await InvokeSkillAsync(
             new SkillInvocationRequest
             {
@@ -558,6 +568,8 @@ public sealed class HeadlessShell
                 HostBudget = new SkillBudget(),
             },
             cancellationToken);
+
+        // Stream the response in bounded chunks and map completion to an exit code.
         var text = result.Response ?? JsonSerializer.Serialize(result);
         for (var offset = 0; offset < text.Length; offset += 2048)
         {
@@ -612,6 +624,7 @@ public sealed class HeadlessShell
         DelegationId delegationId,
         CancellationToken cancellationToken = default)
     {
+        // Retrieve the checkpoint and report when no delegation is available.
         var checkpoint = await _dispatcher.DispatchAsync(
             new GetDelegationCommand(delegationId),
             cancellationToken);
@@ -620,6 +633,7 @@ public sealed class HeadlessShell
             return false;
         }
 
+        // Write the available checkpoint as one JSON record.
         await _output.WriteLineAsync(
             JsonSerializer.Serialize(checkpoint).AsMemory(),
             cancellationToken);
@@ -653,11 +667,15 @@ public sealed class HeadlessShell
         string request,
         CancellationToken cancellationToken = default)
     {
+        // Keep scripted execution and cancellation exit handling in one boundary.
         try
         {
+            // Create the session before submitting its request.
             var sessionId = await _dispatcher.DispatchAsync(
                 new CreateSessionCommand(sessionName),
                 cancellationToken);
+
+            // Submit the request and render the completed run.
             var runId = await _dispatcher.DispatchAsync(
                 new SubmitRequestCommand(sessionId, request),
                 cancellationToken);
@@ -678,13 +696,17 @@ public sealed class HeadlessShell
         string request,
         CancellationToken cancellationToken = default)
     {
+        // Translate repository execution failures into headless exit codes.
         try
         {
+            // Create the session and determine whether semantic loading is needed.
             var sessionId = await _dispatcher.DispatchAsync(
                 new CreateSessionCommand(sessionName),
                 cancellationToken);
             var intelligenceRequest = request.Trim().Equals("/intelligence", StringComparison.OrdinalIgnoreCase)
                 || request.TrimStart().StartsWith("/intelligence ", StringComparison.OrdinalIgnoreCase);
+
+            // Open the repository and stop if the required setup cannot complete.
             var repositoryReady = await OpenRepositoryForHeadlessRunAsync(
                 sessionId,
                 repositoryPath,
@@ -697,11 +719,13 @@ public sealed class HeadlessShell
                 return 2;
             }
 
+            // Require semantic readiness only for ordinary repository requests.
             if (!intelligenceRequest && !await EnsureSemanticRequestReadinessAsync(sessionId, cancellationToken))
             {
                 return 2;
             }
 
+            // Dispatch the prepared request through the shared input path.
             return await RunRepositoryInputAsync(sessionId, repositoryPath, request, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -793,11 +817,15 @@ public sealed class HeadlessShell
         string? solutionPath = null,
         CancellationToken cancellationToken = default)
     {
+        // Inspect through the shared repository path and translate failures to exit codes.
         try
         {
+            // Establish a session for repository discovery.
             var sessionId = await _dispatcher.DispatchAsync(
                 new CreateSessionCommand(sessionName),
                 cancellationToken);
+
+            // Open the repository, select its solution, and capture its baseline.
             return await OpenRepositoryForHeadlessRunAsync(
                 sessionId,
                 repositoryPath,
@@ -823,6 +851,7 @@ public sealed class HeadlessShell
 
     private async Task<int> RunRepositoryInputAsync(SessionId sessionId, string repositoryPath, string request, CancellationToken cancellationToken)
     {
+        // Parse any intelligence command before submitting a model request.
         var operation = RepositoryIntelligenceOperation.None;
         int? historyDepth = null;
         var parts = request.Trim().Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
@@ -830,11 +859,13 @@ public sealed class HeadlessShell
         {
             var action = parts.Length > 1 ? parts[1].ToLowerInvariant() : "status";
 
+            // Keep destructive reset confirmation on the interactive surface.
             if (action == "reset")
             {
                 throw new InvalidOperationException("Run /intelligence reset in the interactive terminal (--tui) and confirm Yes to reset repository intelligence.");
             }
 
+            // Handle metadata and enablement commands without starting a run.
             if (action is "status" or "enable" or "disable")
             {
                 var status = await _dispatcher.DispatchAsync(new ManageRepositoryIntelligenceCommand(sessionId, repositoryPath, action), cancellationToken);
@@ -842,6 +873,7 @@ public sealed class HeadlessShell
                 return 0;
             }
 
+            // Translate collection commands into their operation and request text.
             operation = action switch
             {
                 "onboard" => RepositoryIntelligenceOperation.Onboard,
@@ -856,6 +888,7 @@ public sealed class HeadlessShell
             }
         }
 
+        // Run the request and consume any follow-up refresh requested after a commit.
         while (true)
         {
             var runId = await _dispatcher.DispatchAsync(new SubmitRequestCommand(sessionId, request) { IntelligenceOperation = operation, IntelligenceHistoryDepth = historyDepth }, cancellationToken);
@@ -865,6 +898,7 @@ public sealed class HeadlessShell
                 return result;
             }
 
+            // Prepare the next iteration as a refresh rather than repeating the original request.
             request = "Refresh repository intelligence after an observed commit.";
             operation = RepositoryIntelligenceOperation.Refresh;
             historyDepth = null;
@@ -876,6 +910,7 @@ public sealed class HeadlessShell
         RunId runId,
         CancellationToken cancellationToken)
     {
+        // Observe run completion while monitoring for edits that need interactive approval.
         var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
         var completion = _dispatcher.DispatchAsync(new WaitForRunCommand(runId), cancellationToken);
         var approvalRequired = false;
@@ -884,6 +919,7 @@ public sealed class HeadlessShell
             var current = await _projections.GetAsync<MutationStatusProjection>(key, cancellationToken);
             if (current is { IsApplied: false, IsRolledBack: false, RequiredApproval: not MutationApprovalLevel.PolicyAutoApproved } pending)
             {
+                // Treat a review that disappeared during lookup as unavailable.
                 StagedMutationSet? review;
                 try
                 {
@@ -894,11 +930,14 @@ public sealed class HeadlessShell
                     review = null;
                 }
 
+                // Stop only when the pending review belongs to this run.
                 if (review?.MutationSet.RunId == runId)
                 {
                     approvalRequired = true;
                     await _output.WriteLineAsync("Exact edit approval is required. This headless run stopped without applying the pending edit; earlier applied edits remain recorded.".AsMemory(), cancellationToken);
                     await _dispatcher.DispatchAsync(new CancelRunCommand(sessionId, runId), cancellationToken);
+
+                    // Wait for cancellation to release the owned review and staging.
                     try
                     {
                         await completion;
@@ -915,6 +954,7 @@ public sealed class HeadlessShell
             await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
         }
 
+        // Resolve the outcome and retrieve the final session projection.
         var succeeded = !approvalRequired && await completion;
         var state = await _projections.GetAsync<SessionProjection>(key, cancellationToken);
         if (state is null)
@@ -922,6 +962,7 @@ public sealed class HeadlessShell
             return 1;
         }
 
+        // Render session activity followed by this run's tool results.
         foreach (var line in state.Activity)
         {
             await _output.WriteAsync(line.AsMemory(), cancellationToken);
@@ -950,6 +991,7 @@ public sealed class HeadlessShell
             }
         }
 
+        // Report pending approvals and the current plan.
         foreach (var approval in state.PendingApprovals)
         {
             await _output.WriteLineAsync(
@@ -971,6 +1013,7 @@ public sealed class HeadlessShell
             }
         }
 
+        // Include context usage and diagnostic details when available.
         if (state.ContextInspection is { } inspection)
         {
             await _output.WriteLineAsync(
@@ -993,6 +1036,7 @@ public sealed class HeadlessShell
                 cancellationToken);
         }
 
+        // Report recorded test validation and its selection rationale.
         if (state.TestValidation is { } tests)
         {
             await _output.WriteLineAsync(
@@ -1007,6 +1051,7 @@ public sealed class HeadlessShell
             }
         }
 
+        // Render mutation lifecycle details and the exact preview diff.
         if (state.Mutation is { } mutation)
         {
             await _output.WriteLineAsync(
@@ -1031,6 +1076,7 @@ public sealed class HeadlessShell
                 cancellationToken);
         }
 
+        // Prefer the specific authorization exit code over generic run outcomes.
         var directAuthorizationRequired = state.ToolActivity.Any(tool =>
             tool.RunId == runId
             && !tool.Succeeded
@@ -1048,6 +1094,7 @@ public sealed class HeadlessShell
         bool requireSemantic,
         CancellationToken cancellationToken)
     {
+        // Open the repository and report its trust and detected SDK.
         var opened = await _dispatcher.DispatchAsync(
             new OpenRepositoryCommand(sessionId, repositoryPath, trustLevel),
             cancellationToken);
@@ -1064,6 +1111,7 @@ public sealed class HeadlessShell
                 cancellationToken);
         }
 
+        // Require read trust before proceeding to solution selection and baseline capture.
         if (opened.Trust.Level < RepositoryTrustLevel.TrustedRead)
         {
             await _output.WriteLineAsync(
@@ -1077,11 +1125,13 @@ public sealed class HeadlessShell
             return false;
         }
 
+        // Repository-only operations do not need a semantic workspace.
         if (!requireSemantic)
         {
             return true;
         }
 
+        // Resolve the requested or remembered solution and reject ambiguous discovery.
         var useRememberedSolution = solutionPath is null
             && !string.IsNullOrWhiteSpace(opened.Configuration.SolutionPath);
         var effectiveSolutionPath = solutionPath ?? opened.Configuration.SolutionPath;
@@ -1100,6 +1150,7 @@ public sealed class HeadlessShell
             return false;
         }
 
+        // Choose the sole remaining candidate and identify remembered selections.
         var selectedPath = effectiveSolutionPath
             ?? opened.SolutionCandidates.SingleOrDefault()
             ?? throw new InvalidOperationException("No solution or project candidate was found.");
@@ -1110,6 +1161,7 @@ public sealed class HeadlessShell
                 cancellationToken);
         }
 
+        // Load the solution, capture its baseline, and report the selected workspace.
         var selected = await _dispatcher.DispatchAsync(
             new SelectSolutionCommand(sessionId, opened.WorkspaceId, selectedPath),
             cancellationToken);
@@ -1130,10 +1182,13 @@ public sealed class HeadlessShell
         SessionId sessionId,
         CancellationToken cancellationToken)
     {
+        // Wait for semantic loading and report the confidence it reached.
         var semanticConfidence = await WaitForSemanticReadinessAsync(sessionId, cancellationToken);
         await _output.WriteLineAsync(
             $"Semantic confidence: {semanticConfidence}".AsMemory(),
             cancellationToken);
+
+        // Reject submission when semantic tools cannot meet their minimum confidence.
         if (semanticConfidence < SemanticConfidenceLevel.PartialCompilation)
         {
             await _output.WriteLineAsync(
@@ -1149,12 +1204,16 @@ public sealed class HeadlessShell
         SessionId sessionId,
         CancellationToken cancellationToken)
     {
+        // Track readiness, progress cadence, and the bounded waiting period.
         var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
         var started = _timeProvider.GetTimestamp();
         var nextProgress = TimeSpan.Zero;
         var confidence = SemanticConfidenceLevel.None;
+
+        // Observe semantic progress until loading completes or the wait expires.
         while (true)
         {
+            // Return when confidence is sufficient or loading has finished below the threshold.
             cancellationToken.ThrowIfCancellationRequested();
             var state = await _projections.GetAsync<SessionProjection>(key, cancellationToken);
             if (state is not null)
@@ -1174,6 +1233,7 @@ public sealed class HeadlessShell
                 }
             }
 
+            // Stop waiting when the configured readiness deadline is reached.
             var elapsed = _timeProvider.GetElapsedTime(started);
             if (elapsed >= _semanticReadinessTimeout)
             {
@@ -1183,6 +1243,7 @@ public sealed class HeadlessShell
                 return confidence;
             }
 
+            // Periodically report progress without flooding the headless output.
             if (elapsed >= nextProgress)
             {
                 await _output.WriteLineAsync(
@@ -1191,6 +1252,7 @@ public sealed class HeadlessShell
                 nextProgress = elapsed + TimeSpan.FromSeconds(5);
             }
 
+            // Bound the next poll by the remaining wait and honor cancellation.
             var remaining = _semanticReadinessTimeout - elapsed;
             await Task.Delay(
                 remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100),

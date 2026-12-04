@@ -63,6 +63,7 @@ public static class TestTimingArchitectureTests
 
     private static IEnumerable<SyntaxNode> FindViolations(string source, CancellationToken cancellationToken = default)
     {
+        // Index initializer evidence used to recognize indirect durations and measurements.
         var root = CSharpSyntaxTree.ParseText(source, cancellationToken: cancellationToken).GetRoot(cancellationToken);
         var initializers = root.DescendantNodes().OfType<VariableDeclaratorSyntax>()
             .Where(variable => variable.Initializer is not null)
@@ -86,6 +87,7 @@ public static class TestTimingArchitectureTests
             || node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(identifier =>
                 initializers.TryGetValue(identifier.Identifier.ValueText, out var values) && values.Any(value => value is InvocationExpressionSyntax or MemberAccessExpressionSyntax && ContainsClockMeasurement(value)));
 
+        // Check waits, cancellation scheduling, and assertions against elapsed time.
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
             if (invocation.Expression is not MemberAccessExpressionSyntax member)
@@ -114,6 +116,7 @@ public static class TestTimingArchitectureTests
             }
         }
 
+        // Detect cancellation deadlines supplied through explicit or target-typed construction.
         foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
         {
             var type = creation is ObjectCreationExpressionSyntax explicitCreation
@@ -127,6 +130,7 @@ public static class TestTimingArchitectureTests
             }
         }
 
+        // Reject runner-level deadlines independently of executable timing calls.
         foreach (var attribute in root.DescendantNodes().OfType<AttributeSyntax>())
         {
             if (attribute.Name.ToString() is "Fact" or "Theory"
@@ -136,6 +140,7 @@ public static class TestTimingArchitectureTests
             }
         }
 
+        // Catch polling loops bounded by elapsed measurements or wall-clock readings.
         foreach (var condition in root.DescendantNodes().OfType<WhileStatementSyntax>())
         {
             if (IsMeasured(condition.Condition)

@@ -25,6 +25,8 @@ public static class ToggleNoticeTests
         modal.Reconcile("ask_user", new(false, reason));
         modal.Render(new BufferSurface(cells));
         Assert.Equal(1, TUIKit.Testing.Snapshot.ToText(cells).Split(reason, StringSplitOptions.None).Length - 1);
+
+        // Change selection before reconciling the original tool to distinguish stale-notice paths.
         modal.HandleKey(KeyEvent.Special(KeyCode.Down));
         modal.Render(new BufferSurface(cells));
         Assert.DoesNotContain(reason, TUIKit.Testing.Snapshot.ToText(cells), StringComparison.Ordinal);
@@ -32,6 +34,8 @@ public static class ToggleNoticeTests
         modal.Reconcile("ask_user", new(true) { UpdatedOption = option with { Enabled = true, Reason = null } });
         modal.Render(new BufferSurface(cells));
         Assert.DoesNotContain(reason, TUIKit.Testing.Snapshot.ToText(cells), StringComparison.Ordinal);
+
+        // Reflow the details view without resurrecting the cleared reason.
         modal.HandleKey(KeyEvent.Special(KeyCode.F2));
         modal.Render(new BufferSurface(new CellBuffer(40, 12)));
         modal.Render(new BufferSurface(cells));

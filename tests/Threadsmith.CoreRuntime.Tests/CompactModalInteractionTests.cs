@@ -58,6 +58,7 @@ public static class CompactModalInteractionTests
             var content = WorkspaceLayout.ModalContent(new Size(bounds.Width, bounds.Height));
             var blankX = bounds.X + content.Right - 1;
 
+            // Probe trailing whitespace before activating any painted action label.
             modal.HandleMouse(new(MouseEventKind.Press, MouseButton.Left, blankX, cancelRow, KeyModifiers.None, 1));
             Assert.False(modal.IsClosed);
             modal.HandleMouse(new(MouseEventKind.Press, MouseButton.Left, blankX, saveRow, KeyModifiers.None, 1));
@@ -68,6 +69,8 @@ public static class CompactModalInteractionTests
             modal.HandleMouse(new(MouseEventKind.Press, MouseButton.Left, saveX, saveRow, KeyModifiers.None, 1));
             Assert.True(modal.Saves.TryRead(out var saved));
             Assert.Equal("Draft", saved);
+
+            // Keep editing and retry available even when failure prose overflows the viewport.
             modal.SaveFailed("Try again: " + new string('x', 2000));
             modal.Render(new BufferSurface(cells));
             modal.HandleKey(KeyEvent.Char('a', KeyModifiers.Ctrl));

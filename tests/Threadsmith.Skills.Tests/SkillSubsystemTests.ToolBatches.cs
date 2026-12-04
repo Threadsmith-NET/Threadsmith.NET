@@ -47,6 +47,8 @@ public sealed partial class SkillSubsystemTests
         try
         {
             await Task.WhenAll(first.Started.Task, second.Started.Task).WaitAsync(TestContext.Current.CancellationToken);
+
+            // Complete the second invocation first while keeping the first blocked.
             second.Release.TrySetResult();
             await second.Completed.Task.WaitAsync(TestContext.Current.CancellationToken);
             Assert.False(first.Completed.Task.IsCompleted);

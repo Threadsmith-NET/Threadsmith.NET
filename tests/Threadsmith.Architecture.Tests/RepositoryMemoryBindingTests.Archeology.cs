@@ -102,6 +102,7 @@ public static partial class RepositoryMemoryBindingTests
                 yield break;
             }
 
+            // Exercise failure, authority, and cancellation branches only after evidence arrives.
             Assert.Contains(request.Messages, message => message.Role == ModelMessageRole.Tool && message.GetModelVisibleContent().Contains("Revise source behavior", StringComparison.Ordinal));
             if (_attack == "failure")
             {

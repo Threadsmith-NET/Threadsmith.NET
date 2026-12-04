@@ -95,6 +95,7 @@ public static class PromptAssetRenderer
             }
         }
 
+        // Normalize only the template, substituting token values without rescanning their contents.
         var template = prompts.Get(promptFileName).ReplaceLineEndings(Environment.NewLine);
         var rendered = new StringBuilder(template.Length);
         var cursor = 0;
@@ -1570,6 +1571,7 @@ public static class PromptAssetCatalog
             PromptFileNames.AdapterMcpImportedToolFallbackDescription,
         };
 
+        // Bind every declared filename to its owner and token contract before exposing the read-only catalog.
         var definitions = PromptFileNames.All.Select(fileName => new PromptAssetDefinition
         {
             FileName = fileName,

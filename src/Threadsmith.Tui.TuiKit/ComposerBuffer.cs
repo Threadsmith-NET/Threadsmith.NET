@@ -216,6 +216,7 @@ internal sealed class ComposerBuffer
             lines[index] = unindent ? lines[index][removed..] : "    " + lines[index];
         }
 
+        // Apply one edit and retain the transformed selection in its redo state.
         var replacement = string.Join('\n', lines);
         var revision = Revision;
         Replace(start, end, replacement);
@@ -311,6 +312,7 @@ internal sealed class ComposerBuffer
             return;
         }
 
+        // Admit the replacement's UTF-8 size before changing text or history.
         var removed = Text[start..end];
         var removedUtf8Bytes = _strictUtf8.GetByteCount(removed);
         var insertedUtf8Bytes = GetValidatedByteCount(inserted);
@@ -320,6 +322,7 @@ internal sealed class ComposerBuffer
             throw new InvalidOperationException($"Composer input exceeds the configured {_limits.MaximumDraftBytes:N0}-byte limit.");
         }
 
+        // Reindex the updated draft before placing the caret at a valid grapheme boundary.
         var text = string.Concat(Text.AsSpan(0, start), inserted, Text.AsSpan(end));
         var beforeCaret = Caret;
         var beforeAnchor = Anchor;
@@ -338,6 +341,8 @@ internal sealed class ComposerBuffer
             beforeAnchor,
             Caret,
             Anchor);
+
+        // Retire the redo branch before retaining and trimming the new undo entry.
         foreach (var discarded in _redo)
         {
             _historyBytes -= discarded.Bytes;

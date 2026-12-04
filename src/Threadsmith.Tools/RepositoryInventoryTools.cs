@@ -317,6 +317,8 @@ public sealed class GitShowTool : Tool<GitShowInput, GitShowResult>
             request,
             cancellationToken);
         result = RepositoryInventoryToolPolicy.Confine(result, request, context.Invocation);
+
+        // Remove the largest batch bodies until the confined result fits the tool's output limit.
         while (result.Files.Any(file => file.Content is not null)
             && Encoding.UTF8.GetByteCount(JsonSerializer.SerializeToElement(result).GetRawText()) > Definition.MaximumOutputBytes)
         {
@@ -324,6 +326,7 @@ public sealed class GitShowTool : Tool<GitShowInput, GitShowResult>
             result = result with { Files = result.Files.Select(file => ReferenceEquals(file, largest) ? file with { Content = null, IsTruncated = true } : file).ToArray() };
         }
 
+        // Record historical support only for complete text retained in the delivered immutable revision.
         if (context.Invocation.IntelligenceSourceObserver is { } intelligence
             && result.Revision.Length is 40 or 64 && result.Revision.All(Uri.IsHexDigit))
         {

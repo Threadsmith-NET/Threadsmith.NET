@@ -103,6 +103,8 @@ public static class RepositoryMemoryModalTests
         Assert.False(edit.Delete);
         modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
         Assert.False(modal.Changes.TryRead(out _));
+
+        // Complete the pending edit before allowing another change to the same selected identity.
         modal.CompleteChange(new([first, second with { Text = "Changed text" }], []));
         Assert.Contains("Changed text", Render(modal), StringComparison.Ordinal);
         modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
@@ -128,6 +130,8 @@ public static class RepositoryMemoryModalTests
         modal.HandleKey(KeyEvent.Special(KeyCode.Down));
         modal.HandleKey(KeyEvent.Special(KeyCode.Down));
         Render(modal);
+
+        // Remove an earlier row and revise another while keeping the third memory selected.
         modal.CompleteChange(new([second with { Text = "Revised second", Revision = 2 }, third], ["New warning"]));
         var rendered = Render(modal);
         Assert.Contains("Revised second", rendered, StringComparison.Ordinal);

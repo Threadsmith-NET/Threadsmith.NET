@@ -35,6 +35,7 @@ public static partial class RepositoryMemoryBindingTests
         collection.InitializeSurvey([first, second]);
         Assert.Equal("investigated", collection.Coverage.Single(item => item.Key == first.Key).Status);
 
+        // Restoring the checkpoint reopens prior dispositions for revalidation.
         var restored = new RepositoryMemoryCollection(collection.Baseline, true, 0);
         restored.Restore(new RepositoryIntelligenceCheckpoint
         {

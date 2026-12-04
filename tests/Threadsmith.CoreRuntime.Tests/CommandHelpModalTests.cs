@@ -29,6 +29,8 @@ public static class CommandHelpModalTests
             await surface.PresentAsync(new PresentationBatch([]), token);
             await helpCancellation.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => help);
+
+            // Reacquire composer input after cancellation releases the help modal.
             var read = surface.ReadComposerAsync(new ComposerRequest("Threadsmith > "), token);
             await surface.PresentAsync(new PresentationBatch([]), token);
             backend.FeedInput("ready\r");

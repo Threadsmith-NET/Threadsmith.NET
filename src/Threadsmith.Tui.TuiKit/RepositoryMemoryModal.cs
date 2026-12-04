@@ -235,6 +235,7 @@ internal sealed class RepositoryMemoryModal : Modal
                 return;
             }
 
+            // Preserve selection by memory identity while retiring layouts for removed entries.
             var id = Selected?.Id;
             var retained = -1;
             var currentIds = entries.Select(entry => entry.Id).ToHashSet();

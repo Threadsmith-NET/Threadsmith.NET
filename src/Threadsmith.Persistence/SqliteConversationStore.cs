@@ -63,6 +63,7 @@ public sealed class SqliteConversationStore : IConversationStore
             }
         }
 
+        // Sanitize before hashing or storing either inline content or an overflow artifact.
         cancellationToken.ThrowIfCancellationRequested();
         var sanitized = _sanitizer.Sanitize(message.Content ?? string.Empty);
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sanitized)));
@@ -79,6 +80,7 @@ public sealed class SqliteConversationStore : IConversationStore
             inlineBody = null;
         }
 
+        // Serialize per-session sequence allocation and insertion after preparing the stored content.
         var archiveGate = _archiveGates.GetOrAdd(message.SessionId, static _ => new SemaphoreSlim(1, 1));
         await archiveGate.WaitAsync(cancellationToken);
         try
@@ -229,6 +231,7 @@ public sealed class SqliteConversationStore : IConversationStore
             await transaction.CommitAsync(cancellationToken);
         }
 
+        // Release artifact references only after body pruning and preview refresh have committed.
         await _artifactStore.PruneImageReferencesAsync(cutoff, cancellationToken);
 
         foreach (var artifactId in artifactIds)
@@ -260,6 +263,8 @@ public sealed class SqliteConversationStore : IConversationStore
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+        // Reuse an existing receipt version before allocating another archive sequence.
         if (message.Receipt is not null)
         {
             await using var existing = connection.CreateCommand();
@@ -521,6 +526,7 @@ public sealed class SqliteConversationStore : IConversationStore
                 continue;
             }
 
+            // Hydrate requested bodies and verify overflow content against the archived hash.
             var body = includeBodies && !await reader.IsDBNullAsync(4, cancellationToken)
                 ? reader.GetString(4)
                 : null;
@@ -544,6 +550,7 @@ public sealed class SqliteConversationStore : IConversationStore
                 }
             }
 
+            // Retain the newest text within the shared character budget without splitting a surrogate pair.
             if (historyWindow is not null && body is not null)
             {
                 if (body.Length > remainingCharacters)

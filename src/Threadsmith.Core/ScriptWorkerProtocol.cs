@@ -54,6 +54,7 @@ public static class ScriptWorkerProtocol
             throw new InvalidDataException("Script frame exceeds the byte limit.");
         }
 
+        // Emit the admitted byte length and exchange identity before streaming the encoded payload.
         var header = new byte[10];
         header[0] = 1;
         header[1] = (byte)kind;
@@ -114,6 +115,7 @@ public static class ScriptWorkerProtocol
             return new ScriptFrame(kind, string.Empty);
         }
 
+        // Decode small bodies directly; route larger admitted bodies through segmented storage.
         var bytes = ArrayPool<byte>.Shared.Rent(Math.Min(length, _bufferBytes));
         try
         {
@@ -139,6 +141,7 @@ public static class ScriptWorkerProtocol
         var chars = ArrayPool<char>.Shared.Rent(_encoding.GetMaxCharCount(_bufferBytes));
         try
         {
+            // Validate UTF-8 and count final characters while retaining bounded byte segments.
             var remaining = length;
             var charCount = 0;
             while (remaining > 0)

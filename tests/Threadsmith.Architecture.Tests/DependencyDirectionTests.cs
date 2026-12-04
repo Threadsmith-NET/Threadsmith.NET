@@ -459,6 +459,7 @@ public static class DependencyDirectionTests
             }
         }
 
+        // Inspect both return values and inputs of each declared public method.
         foreach (var method in exportedType.GetMethods(flags))
         {
             foreach (var type in FlattenType(method.ReturnType))
@@ -495,6 +496,7 @@ public static class DependencyDirectionTests
             }
         }
 
+        // Follow generic wrappers so nested boundary types are checked too.
         foreach (var argument in type.GetGenericArguments())
         {
             foreach (var nested in FlattenType(argument))

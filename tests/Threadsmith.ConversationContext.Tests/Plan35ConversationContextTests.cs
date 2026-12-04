@@ -97,6 +97,8 @@ public static class Plan35ConversationContextTests
             Id = "archived-image", ContentHash = new string('a', 64), MediaType = "image/png",
             Width = 1, Height = 1, ByteLength = 72, Source = "clipboard",
         };
+
+        // Seed older history and legacy metadata through the persisted archive representation.
         await using var connection = new SqliteConnection(fixture.ConnectionString);
         await connection.OpenAsync(token);
         await using var seed = connection.CreateCommand();
@@ -128,6 +130,7 @@ public static class Plan35ConversationContextTests
         metadata.Parameters.AddWithValue("$receipt", JsonSerializer.Serialize(receipt));
         await metadata.ExecuteNonQueryAsync(token);
 
+        // Compare lightweight selection with assembled history and hydrated inspection metadata.
         var selection = await fixture.Store.GetSelectionSnapshotAsync(session, DateTimeOffset.UnixEpoch.AddDays(1), null, current.Id, token);
         Assert.Equal(99, selection.Messages.Count);
         Assert.Empty(selection.Messages.Single(m => m.Id == user.Id).Images);
@@ -145,6 +148,7 @@ public static class Plan35ConversationContextTests
         Assert.Contains(result.Messages!, m => m.Receipt?.OriginMessageId == assistant.Id);
         Assert.Equal(2, result.Messages!.SelectMany(m => m.Content).Count(part => part.Image == image));
 
+        // Reassemble in stateless mode while retaining omitted history metadata for inspection.
         await fixture.Store.SetModeAsync(session, ConversationContextMode.Stateless, token);
         Assert.Equal(ConversationContextMode.Stateless, await fixture.Store.GetModeAsync(session, token));
         var statelessSelection = await fixture.Store.GetSelectionSnapshotAsync(session, DateTimeOffset.UnixEpoch.AddDays(1), null, current.Id, token);

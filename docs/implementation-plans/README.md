@@ -6,6 +6,9 @@ Read [planning governance](planning-governance.md) before changing this package.
 
 ## Working with an implementation document
 
+- [Assigned models and child compaction](maintenance-assigned-model-compaction.md)
+
+- [Subagent inspection access](maintenance-subagent-inspection-access.md)
 - [Ask-user clarification](maintenance-ask-user.md)
 - [Bordered fenced content and clipboard copy](maintenance-fenced-code-copy.md)
 

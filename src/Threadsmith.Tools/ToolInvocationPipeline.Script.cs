@@ -82,6 +82,7 @@ public sealed partial class ToolInvocationPipeline
                         return new(false, null, false, "Denied", "Script tool is no longer available.");
                     }
 
+                    // Reserve caller capacity and preflight the nested call through the ordinary pipeline.
                     caller.Reserve?.Invoke();
                     var key = Guid.NewGuid().ToString("N");
                     var request = parent with
@@ -117,6 +118,7 @@ public sealed partial class ToolInvocationPipeline
                         caller.History.ObserveResult(definition, normalized, result);
                     }
 
+                    // Defer charging and provenance retention until the reply fits the worker exchange budget.
                     return new PendingScriptReply(result, () =>
                     {
                         caller.Charge?.Invoke(result);

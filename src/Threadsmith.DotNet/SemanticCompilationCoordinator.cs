@@ -166,6 +166,8 @@ internal sealed class SemanticCompilationCoordinator : IAsyncDisposable
                 completion.TrySetCanceled(queryDeadline);
             }
         });
+
+        // Enqueue bounded work with a one-way handshake between deadline cancellation and worker entry.
         lock (_gate)
         {
             if (_stopped != 0)
@@ -220,6 +222,8 @@ internal sealed class SemanticCompilationCoordinator : IAsyncDisposable
                 },
                 advisory));
             _available.Release();
+
+            // Interrupt speculative preparation so queued operations can use the shared workers.
             foreach (var running in _entries.Values.Where(entry => entry.State == PreparationState.Running && !entry.Demanded))
             {
                 if (running.Interruption is { IsCancellationRequested: false } interruption)
@@ -326,6 +330,7 @@ internal sealed class SemanticCompilationCoordinator : IAsyncDisposable
                 CompilerOperation? operation;
                 lock (_gate)
                 {
+                    // Prefer foreground operations and demanded projects over advisory work and warm preparation.
                     operation = TakeOperation(advisory: false);
                     entry = operation is null ? Take(_demand, PreparationState.Demand) : null;
                     if (operation is null && entry is null)

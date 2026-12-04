@@ -32,9 +32,12 @@ internal static class AnthropicReplayIdentity
             return;
         }
 
+        // Establish current history and authority digests before checking every retained round.
         state.ValidateHistory(request);
         var tools = ModelToolCanonicalizer.ComputeDigest(ModelToolCanonicalizer.Canonicalize(request.Tools));
         var instructions = Instructions(request, compatibility);
+
+        // Reject changes to provider, model, tools, instructions, or resolved credentials.
         foreach (var envelope in state.Responses)
         {
             var binding = envelope.Binding;

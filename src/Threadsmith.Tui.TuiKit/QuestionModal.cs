@@ -277,6 +277,7 @@ internal sealed class QuestionModal : Modal
             return;
         }
 
+        // Reserve actions and navigation before allocating space to the prompt and answer controls.
         var pages = _draft.Request.Questions.Count > 1 ? $"{_draft.QuestionIndex + 1}/{_draft.Request.Questions.Count} {(_focus == 3 ? ">" : string.Empty)}[Prev] {(_focus == 4 ? ">" : string.Empty)}[Next] " : string.Empty;
         var actionRows = ModalFrame.Wrap(_error ?? $"{pages}{(_focus == 5 ? ">" : string.Empty)}[Submit] {(_focus == 6 ? ">" : string.Empty)}[Cancel]", frame.Size.Width);
         var hint = _focus == 1 ? $"Arrows; 1-{choiceCount}/Space; Tab" : _draft.Request.Questions.Count > 1 ? "PgUp/PgDn question; Tab focus" : "Tab focus; paste supported";
@@ -316,6 +317,7 @@ internal sealed class QuestionModal : Modal
             }
         }
 
+        // Keep the focused option visible without consuming the reserved free-text editor space.
         var top = Math.Max(0, selectedStart + Math.Min(selectedHeight, optionHeight) - optionHeight);
         var visibleOptions = Math.Min(optionHeight, rows.Count - top);
         for (var row = 0; row < visibleOptions; row++)

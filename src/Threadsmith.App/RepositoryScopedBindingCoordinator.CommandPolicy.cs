@@ -15,6 +15,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
     /// <inheritdoc />
     public async Task<PolicyUpdateReceipt> UpdateAsync(PolicyUpdateRequest request, Func<PolicyConfigurationInputs, PolicyDocument> transform, CancellationToken cancellationToken = default)
     {
+        // Validate the request before selecting reload or serialized policy publication.
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(transform);
         if (request.Operation == PolicyUpdateOperation.Reload)
@@ -34,18 +35,23 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
             }
         }
 
+        // Serialize policy updates with repository binding and retain publication state for recovery.
         await _gate.WaitAsync(cancellationToken);
         var diskPublished = false;
         try
         {
+            // Capture existing authority and the requested trusted configuration destination.
             var binding = _policyBinding ?? throw new InvalidOperationException("Command policy binding is unavailable.");
             var prior = binding.Current;
             var paths = _configurationPaths(_currentRepositoryRoot);
             var path = request.Destination == PolicyDestination.Machine ? paths.MachineConfiguration : paths.UserConfiguration;
+
+            // Use the shared settings owner for validation and optimistic file publication.
             diskPublished = await RepositorySettingsCoordinator.UpdateAsync(
                 path,
                 token =>
                 {
+                    // Read and compile current trusted documents before allowing the transformation.
                     ConfigurationRoot machine;
                     ConfigurationRoot user;
                     PolicyConfigurationInputs inputs;
@@ -66,6 +72,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
                         throw;
                     }
 
+                    // Transform only the selected command-policy subtree and serialize its actual file form.
                     var candidate = transform(inputs);
                     var selected = request.Destination == PolicyDestination.Machine ? machine : user;
                     var tools = Object(selected.Root, "tools");
@@ -86,6 +93,8 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
                         inputs.Baseline,
                         request.Destination == PolicyDestination.Machine ? persisted : inputs.Machine,
                         request.Destination == PolicyDestination.User ? persisted : inputs.User);
+
+                    // Publish only if the destination still matches the content read for this update.
                     return Task.FromResult<RepositorySettingsUpdate?>(new RepositorySettingsUpdate(bytes)
                     {
                         ExpectedContent = selected.Existed ? selected.Bytes : (ReadOnlyMemory<byte>?)null,
@@ -94,6 +103,8 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
                     });
                 },
                 cancellationToken: cancellationToken);
+
+            // A conflicting write leaves both disk publication and live activation incomplete.
             if (!diskPublished)
             {
                 return new PolicyUpdateReceipt(false, false, request.ExpectedRevision, "PolicyPublicationConflict");
@@ -108,6 +119,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
                 return new PolicyUpdateReceipt(true, false, request.ExpectedRevision, "PolicyFullRebindRequired");
             }
 
+            // Activate the validated candidate only when unrelated authority remains unchanged.
             binding.Publish(next);
             var revision = next.CommandPolicies.GetValueOrDefault(request.Shell)?.ConfigurationRevision ?? string.Empty;
             return new PolicyUpdateReceipt(diskPublished, true, revision, "PolicyActivated");
@@ -150,6 +162,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
 
     private static JsonObject Object(JsonObject parent, string name)
     {
+        // Reuse an existing object and reject conflicting scalar or collection shapes.
         if (parent[name] is JsonObject present)
         {
             return present;
@@ -160,6 +173,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
             throw new InvalidDataException("PolicyConfigurationShapeInvalid");
         }
 
+        // Materialize the missing configuration object in its parent.
         var created = new JsonObject();
         parent[name] = created;
         return created;
@@ -167,6 +181,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
 
     private static ConfigurationRoot ReadRoot(string path, CancellationToken cancellationToken)
     {
+        // Enforce safe settings-path and size constraints before parsing trusted configuration.
         cancellationToken.ThrowIfCancellationRequested();
         RepositorySettingsCoordinator.EnsureUnlinkedRepositorySettingsPath(path);
         var bytes = ConfigurationDocument.ReadContent(path, SecurityPolicyConfigurationLoader.TrustedConfigurationMaximumBytes);
@@ -176,6 +191,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator : IPolicyConfig
             return new ConfigurationRoot([], [], false);
         }
 
+        // Preserve the original bytes for the later optimistic publication check.
         var root = ConfigurationDocument.ParseObject(bytes, path);
         cancellationToken.ThrowIfCancellationRequested();
         return new ConfigurationRoot(root, bytes, true);

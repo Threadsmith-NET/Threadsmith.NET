@@ -177,6 +177,7 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
                     cancellationToken);
             }
 
+            // Project joined outcomes after the steering boundary, then render the delivered result.
             var projection = _projector.Project(plan, checkpoint);
             var result = _steering is null
                 ? projection.Result

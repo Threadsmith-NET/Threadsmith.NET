@@ -197,6 +197,8 @@ public static class ToolStatisticsModalTests
         Assert.True(reset);
         modal.HandleKey(new KeyEvent(KeyCode.Character, 'r', KeyModifiers.None));
         Assert.False(modal.Requests.TryRead(out _));
+
+        // Fail the pending reset and discard the previously displayed snapshot.
         CompleteRequest(modal, null, "storage failed");
         Assert.Contains("storage failed", Render(modal), StringComparison.Ordinal);
         Assert.DoesNotContain("previously-recorded", Render(modal), StringComparison.Ordinal);
@@ -205,6 +207,8 @@ public static class ToolStatisticsModalTests
         Assert.False(retry);
         CompleteRequest(modal, new([]));
         Assert.Contains("No completed tool invocations", Render(modal), StringComparison.Ordinal);
+
+        // Close during the next refresh so its late result cannot repopulate the modal.
         modal.HandleKey(KeyEvent.Special(KeyCode.F5));
         modal.Requests.TryRead(out _);
         modal.HandleKey(KeyEvent.Special(KeyCode.Escape));

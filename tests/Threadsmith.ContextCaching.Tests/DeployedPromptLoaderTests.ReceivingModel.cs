@@ -22,6 +22,8 @@ public sealed partial class DeployedPromptLoaderTests
         }
 
         await fixture.ReloadAsync();
+
+        // Compose assembly with a resolver that selects the other model's prompt view.
         var sanitizer = new OverrideSanitizer();
         await using var events = new OverrideEvents();
         var assembler = new ContextAssembler(
@@ -59,6 +61,8 @@ public sealed partial class DeployedPromptLoaderTests
         Assert.Contains("intelligence-B", result.ModelInput, StringComparison.Ordinal);
         Assert.DoesNotContain("intelligence-A", result.ModelInput, StringComparison.Ordinal);
         Assert.True(result.WireEstimate?.NativeToolTokens > 0);
+
+        // Rebuild the expected tool inventory and wire estimate from the receiving model's description.
         var expectedTools = ModelToolCanonicalizer.Canonicalize(
         [
             new ModelToolDefinition

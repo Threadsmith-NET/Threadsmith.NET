@@ -257,6 +257,8 @@ public sealed class ActiveModelSelectionService :
                     ? definition.Profile.DefaultReasoningLevel : ReasoningLevel.None;
             var reasoningPreserved = reasoning == prior.Reasoning;
             var changed = prior.ProfileId != profileId || prior.Reasoning != reasoning;
+
+            // Publish the session selection before attempting repository persistence.
             _preferences.SetReasoning(profileId, reasoning);
             _source = ActiveModelSelectionSource.Explicit;
             (var persisted, var diagnostic) = await PersistAsync(definition, reasoning, cancellationToken);
@@ -447,9 +449,10 @@ public sealed class ActiveModelSelectionService :
         if (providerId is null
             || !Guid.TryParse(profileText, out var profileGuid))
         {
-            return ApplyRepositoryFallback("the saved selection is partial or malformed");
+            return RejectRepositorySelection("the saved selection is partial or malformed");
         }
 
+        // Validate the saved provider/profile binding before applying compatible reasoning.
         ConfiguredModelDefinition definition;
         try
         {
@@ -457,12 +460,12 @@ public sealed class ActiveModelSelectionService :
         }
         catch (KeyNotFoundException)
         {
-            return ApplyRepositoryFallback("the saved profile is missing or disabled");
+            return RejectRepositorySelection("the saved profile is missing or disabled");
         }
 
         if (!string.Equals(providerId, definition.ProviderId, StringComparison.OrdinalIgnoreCase))
         {
-            return ApplyRepositoryFallback("the saved provider and profile do not match");
+            return RejectRepositorySelection("the saved provider and profile do not match");
         }
 
         var fallbackReasoning = definition.Profile.ReasoningCapability.SupportsReasoningOff == false
@@ -481,18 +484,10 @@ public sealed class ActiveModelSelectionService :
         return true;
     }
 
-    private bool ApplyRepositoryFallback(string reason)
+    private static bool RejectRepositorySelection(string reason)
     {
-        var models = Models;
-        var fallback = models.Count > 0
-            ? models[0]
-            : throw new InvalidDataException("The selected repository model is invalid and no enabled model is available. Configure a valid model in providers.json.");
-        _preferences.SetReasoning(fallback.Profile.Id, fallback.Profile.DefaultReasoningLevel);
-        _source = ActiveModelSelectionSource.RepositoryFallback;
-        RepositorySelectionWarning = $"The selected repository model was invalid: {reason}. "
-            + $"Selected {fallback.Profile.Name} ({fallback.ProviderName}; {fallback.ProviderId}), the first valid model. "
-            + "Use /models to change and save the repository selection.";
-        return true;
+        throw new InvalidDataException(
+            $"The selected repository model is invalid: {reason}. Automatic model failover is disabled. Configure a valid model in providers.json or repository settings.");
     }
 
     private async Task<(bool Persisted, string? Diagnostic)> PersistAsync(
@@ -514,6 +509,7 @@ public sealed class ActiveModelSelectionService :
                     SetScalar(model, "reasoningLevel", reasoning.Value);
                     root[modelName] = model;
 
+                    // Bound the complete updated document before returning bytes for atomic publication.
                     var json = root.ToJsonString(JsonOptions) + Environment.NewLine;
                     if (Encoding.UTF8.GetByteCount(json) > _maximumConfigurationBytes)
                     {

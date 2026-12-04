@@ -252,6 +252,8 @@ public sealed class McpOAuthFlowTests
         };
 
         await first.TokenCache!.StoreTokensAsync(stored, TestContext.Current.CancellationToken);
+
+        // Reconstruct options to verify the grant survives the original cache instance.
         var second = await flow.CreateOptionsAsync(UrlOnlyProfile(), TestContext.Current.CancellationToken);
         var restored = await second.TokenCache!.GetTokensAsync(TestContext.Current.CancellationToken);
 
@@ -303,11 +305,14 @@ public sealed class McpOAuthFlowTests
             .GetTokensAsync(TestContext.Current.CancellationToken)
             .AsTask();
         await tokens.SnapshotCaptured.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        // Replace the grant while the reader still owns its captured snapshot.
         await options.TokenCache.StoreTokensAsync(
             CreateTokenContainer("new-access", "new-refresh"),
             TestContext.Current.CancellationToken);
         tokens.ReleaseSnapshot();
 
+        // Compare the held snapshot with a fresh read after replacement.
         var oldGrant = await readTask;
         var newGrant = await options.TokenCache.GetTokensAsync(TestContext.Current.CancellationToken);
 

@@ -678,6 +678,7 @@ public sealed class FakeModelProvider : IModelProvider
                 continue;
             }
 
+            // Inject the selected turn's scripted failure before emitting content.
             if (turn.Failure == ScriptFailureKind.TransientProvider)
             {
                 throw new TransientModelException("Scripted transient provider failure.");
@@ -693,6 +694,7 @@ public sealed class FakeModelProvider : IModelProvider
                 throw new OperationCanceledException("Scripted cancellation.", cancellationToken);
             }
 
+            // Emit reasoning and seeded text chunks in scripted order.
             if (turn.Reasoning is not null)
             {
                 yield return new ModelChunk { Reasoning = turn.Reasoning };
@@ -717,6 +719,7 @@ public sealed class FakeModelProvider : IModelProvider
                 }
             }
 
+            // Validate tool arguments and deliver outputs and usage before ending a tool round.
             var endsWithToolRequest = false;
             if (turn.ToolName is not null)
             {

@@ -40,6 +40,8 @@ public static partial class Plan80ActiveTurnContinuationTests
 
             return Task.CompletedTask;
         });
+
+        // Compose execution after wiring both possible steering-pause boundaries.
         var application = new SessionApplication(
             events,
             model,

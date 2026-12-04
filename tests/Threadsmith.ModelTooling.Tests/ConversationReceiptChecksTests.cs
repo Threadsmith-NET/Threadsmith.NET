@@ -79,6 +79,7 @@ public sealed class ConversationReceiptChecksTests
             checks.CaptureEvidence(edit, EvidenceId.New(), repository, "bounded receipt");
         }
 
+        // Introduce failed verification after filling the shared evidence budget with edit receipts.
         var context = CreateContext(checks);
         await ConversationReceiptChecks.ObserveAsync(context, "dotnet_build", "a.csproj", "build", _ => Task.FromResult(Result(false)), TestContext.Current.CancellationToken);
         var failure = new ToolInvocationResult { ToolInvocationId = context.ToolInvocationId, ToolId = "dotnet_build", Succeeded = true };

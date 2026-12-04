@@ -122,6 +122,8 @@ public sealed class LifecycleHookTests
             SecretReferences = [],
             ApprovedAt = DateTimeOffset.UtcNow,
         });
+
+        // Change the approved identity before invoking the otherwise equivalent hook.
         var changed = HookDescriptorValidator.Normalize([original with { Target = "other-handler" }])[0];
         await using var coordinator = Coordinator(changed, store, new StubAdapter(new HookAcknowledgeResult()), []);
 
@@ -156,6 +158,8 @@ public sealed class LifecycleHookTests
             0,
             cancellationToken: cancellation.Token);
         await adapter.Started.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        // Cancel only after handler entry, then verify propagation separately from its durable audit.
         await cancellation.CancelAsync();
         OperationCanceledException? cancelled = null;
         try
@@ -195,6 +199,8 @@ public sealed class LifecycleHookTests
             Guid.NewGuid(),
             0,
             cancellationToken: TestContext.Current.CancellationToken);
+
+        // Register both handler and host deadlines before advancing the fake clock.
         await clock.WaitForTimerAsync(descriptor.Limits.Timeout, TestContext.Current.CancellationToken);
         await clock.WaitForTimerAsync(descriptor.Limits.Timeout, TestContext.Current.CancellationToken);
         clock.Advance(descriptor.Limits.Timeout);
@@ -243,6 +249,8 @@ public sealed class LifecycleHookTests
             "b.cs"));
 
         Assert.Empty(adapter.Envelopes);
+
+        // Publish the transaction-level hook only after the mutation batch is approved.
         await observer.ObserveAsync(new ApprovalGranted(sessionId, DateTimeOffset.UtcNow, approvalId));
         await observer.DisposeAsync();
 
@@ -303,6 +311,8 @@ public sealed class LifecycleHookTests
             await observer.ObserveAsync(new RepositoryOpened(session, DateTimeOffset.UnixEpoch, repository, WorkspaceId.New(), RepositoryTrustLevel.UntrustedInspection), ct);
             await adapter.Entered.Task.WaitAsync(ct);
             await observer.ObserveAsync(new RepositoryOpened(session, DateTimeOffset.UnixEpoch, repository, WorkspaceId.New(), RepositoryTrustLevel.UntrustedInspection), ct);
+
+            // Rebind before shutdown drains the work already queued against the original database.
             bindings.Current = new(RepositoryIdentity.Create(repository + "-b"), "Data Source=later.db");
             stopping = observer.DisposeAsync().AsTask();
             Assert.False(stopping.IsCompleted);

@@ -131,6 +131,7 @@ public sealed class McpOAuthFlow
             clientSecret = resolution.RequireValue(request);
         }
 
+        // Bind the cache to this redirect URI and require an established client for noninteractive DCR.
         var redirectUri = profile.AllowOAuthUserInteraction
             ? _callbackListener.ReserveRedirectUri(oauth.RedirectPort)
             : CreateNoninteractiveRedirectUri(oauth.RedirectPort);
@@ -155,6 +156,7 @@ public sealed class McpOAuthFlow
             clientSecret = cachedTokens.ClientSecret;
         }
 
+        // Expose the admitted client configuration with bounded scope selection and host-owned interaction.
         return new ClientOAuthOptions
         {
             RedirectUri = redirectUri,
@@ -178,6 +180,8 @@ public sealed class McpOAuthFlow
                 }
 
                 _logger.LogInformation("OAuth flow started for MCP profile {ProfileId}.", profile.Id);
+
+                // Start receiving the callback before opening the browser, then validate the returned target.
                 var callbackTask = _callbackListener.WaitForCallbackAsync(context.RedirectUri, token);
                 await _browserLauncher.LaunchAsync(context.AuthorizationUri, token);
                 var callbackUri = await callbackTask;
@@ -471,6 +475,7 @@ public sealed class McpOAuthFlow
                 values[grantPrefix + "clientId"] = registration.ClientId;
             }
 
+            // Replace the complete grant and retire pending registration and legacy fields atomically.
             return new McpOAuthTokenStoreMutation
             {
                 Values = values,

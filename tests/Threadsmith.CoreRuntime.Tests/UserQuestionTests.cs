@@ -71,6 +71,8 @@ public static class UserQuestionTests
         Assert.False(shown.Task.IsCompleted);
         Assert.Equal(RunSteeringPauseRequestStatus.TooLate, steering.RequestPause(request.SessionId, request.RunId).Status);
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.AdmitAsync(request with { RequestId = Guid.NewGuid(), InvocationKey = "other" }, token));
+
+        // Start presentation, then reject stale completions before accepting the matching cancellation.
         var waiting = coordinator.WaitAsync(request, token);
         await shown.Task.WaitAsync(token);
         Assert.False(await coordinator.CompleteAsync(request.SessionId, Guid.NewGuid(), 0, new(UserQuestionStatus.Cancelled, []), token));
@@ -81,6 +83,8 @@ public static class UserQuestionTests
         Assert.True(await coordinator.CompleteAsync(request.SessionId, request.RequestId, 0, new(UserQuestionStatus.Cancelled, []), token));
         Assert.False(await coordinator.CompleteAsync(request.SessionId, request.RequestId, 0, new(UserQuestionStatus.Answered, [new("q", "a", null)]), token));
         Assert.Single(observed.OfType<UserQuestionStateChanged>(), value => value.Result.Status == UserQuestionStatus.Cancelled);
+
+        // Release current ownership while preserving idempotent lookup of the consumed request.
         await coordinator.ConsumeAsync(request, token);
         var next = request with { RequestId = Guid.NewGuid(), InvocationKey = "next" };
         await coordinator.AdmitAsync(next, token);

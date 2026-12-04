@@ -82,6 +82,7 @@ public sealed class MigrationRunner
                 LastBackupPath = await CreateVerifiedMemoryBackupAsync(connection, cancellationToken);
             }
 
+            // Keep managed-memory retirement and every later pending migration in one atomic batch.
             IReadOnlyList<IDatabaseMigration> batch = migration.Version == 10 ? pending[index..] : [migration];
             current = await ApplyBatchAsync(connection, batch, cancellationToken);
             if (migration.Version == 10)
@@ -159,6 +160,8 @@ public sealed class MigrationRunner
         await backup.OpenAsync(cancellationToken);
         await Task.Run(() => source.BackupDatabase(backup), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Verify the completed backup before allowing the destructive migration to proceed.
         await using var verify = backup.CreateCommand();
         verify.CommandText = "PRAGMA quick_check;";
         if (!string.Equals(await verify.ExecuteScalarAsync(cancellationToken) as string, "ok", StringComparison.Ordinal))

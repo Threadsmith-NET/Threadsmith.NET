@@ -33,6 +33,8 @@ public static class SemanticRefreshNotificationTests
             TestContext.Current.CancellationToken);
         await dispatcher.QueueAsync(new SemanticRefreshCompleted(SessionId.New(), DateTimeOffset.UtcNow, started.RefreshId, started.WorkspaceId, started.Reason, started.Mode, 1, 1, 1, SemanticConfidenceLevel.PartialCompilation, 240), TestContext.Current.CancellationToken);
         dispatcher.Complete();
+
+        // Drain the queued lifecycle events and restoration callback in their original order.
         await dispatcher.DrainAsync(
             (batch, _) =>
         {

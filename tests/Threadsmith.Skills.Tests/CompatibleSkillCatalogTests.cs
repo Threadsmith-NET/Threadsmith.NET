@@ -22,12 +22,16 @@ public static class CompatibleSkillCatalogTests
         var second = catalog.RefreshAsync(token);
         Assert.Equal(1, native.Calls);
         Assert.Equal(1, claude.Calls);
+
+        // Complete Claude discovery while native discovery still blocks combined publication.
         claude.Release.SetResult();
         await claude.Finished.Task.WaitAsync(token);
         Assert.False(first.IsCompleted);
         Assert.Equal(0, catalog.Snapshot.Generation);
         Assert.Equal(SemanticStartupPhaseState.Running, observation.Snapshot[0].State);
         Assert.Equal(["skills", "skills.native", "skills.claude"], observation.Snapshot.Select(row => row.Id));
+
+        // Release native discovery before observing both serialized refresh generations.
         native.Release.SetResult();
         Assert.Equal(1, (await first).Generation);
         Assert.Equal(2, (await second).Generation);

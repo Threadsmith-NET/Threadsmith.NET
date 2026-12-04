@@ -181,6 +181,7 @@ public sealed class Neo4jExecutionTests
 
         var result = await capability.ExecuteAsync("{\"cypher\":\"CREATE () RETURN 1\"}", TestGraph.Context(new TestSecrets(TestGraph.Password)), TestContext.Current.CancellationToken);
         var payload = Payload(result.ResultJson);
+
         // Match the proxy's decoded JsonElement and the pipeline's default JSON serialization.
         using var decoded = JsonDocument.Parse(result.ResultJson!);
         var hostBytes = JsonSerializer.SerializeToUtf8Bytes(decoded.RootElement).Length;
@@ -270,6 +271,8 @@ public sealed class Neo4jExecutionTests
             s => Assert.Contains("db.labels()", s.Cypher, StringComparison.Ordinal),
             s => Assert.Contains("db.relationshipTypes()", s.Cypher, StringComparison.Ordinal),
             s => Assert.StartsWith("SHOW INDEXES", s.Cypher, StringComparison.Ordinal));
+
+        // Inspect sampling bounds independently of the cached section results.
         foreach (var statement in session.Statements.Take(2))
         {
             var sample = statement.Cypher.IndexOf("WITH entity LIMIT $entityBudget", StringComparison.Ordinal);
@@ -281,6 +284,7 @@ public sealed class Neo4jExecutionTests
             Assert.Equal(8, statement.Parameters["perName"]);
         }
 
+        // Replace the cached section on successful refresh, then retain it when refresh fails.
         var updated = await capability.ExecuteAsync(refresh, context, token);
         Assert.Contains("new_index", updated.ResultJson, StringComparison.Ordinal);
         var failed = await capability.ExecuteAsync(refresh, context, token);

@@ -1543,7 +1543,9 @@ Expected: children are asynchronous tasks inside the Threadsmith host process; n
 
 ### MTP-167 — Parallel exploration returns unrestricted responses
 
-1. Delegate distinct architecture, call-flow, and test-coverage questions to three read-only explorers.
+Regression: supply inherited evidence exceeding the assigned model’s input budget. Verify child compaction runs before the first ordinary request and preserves evidence lookup IDs. Disable the assigned profile or return HTTP 410; verify the child stops and no alternative model/provider receives a request. Repeat with compaction disabled or rejected and verify an explicit capacity error rather than model failover.
+
+1. Delegate distinct architecture, call-flow, and test-coverage questions to three read-only explorers. Include a reference file in a different repository covered by trusted `tools:readFile:allowedFolders`. Confirm parent and child `read_file` and `list_files` can access that reference, and child repository searches can follow references beyond assignment targets. Verify an ungranted sibling folder and a prohibited repository path remain denied.
 2. Inspect each child's model, reasoning, context, tools, trust ceiling, budgets, immutable baseline, final response, and separate host terminal metadata.
 3. Have fixtures return plain text, JSON, whitespace, empty text, missing legacy role fields, unsupported claims, and conflicting conclusions. Separately request forbidden mutation/delegation tools and simulate transport failure and cancellation.
 4. Inspect `AgentRunOutcome.Response` and the durable joined result. Confirm no response-format correction request is sent and no body claims are inserted as verified parent findings.

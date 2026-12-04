@@ -73,6 +73,8 @@ public static class ExternalWriteReviewTests
         }
 
         Assert.Equal(0, fixture.Tool.Calls);
+
+        // Approve the current generation after rejecting mismatched and stale reviews.
         using (fixture.Coordinator.Attach((review, _) => Task.FromResult(new PolicyApprovalResponse(review.RequestId, PolicyApprovalChoice.Once))))
         {
             fixture.Tool.Release.SetResult(new ExtensionToolResult { Succeeded = true, ResultJson = """{"outcome":"committed"}""" });
@@ -251,6 +253,7 @@ public static class ExternalWriteReviewTests
                 Assert.Equal(ToolErrorClassification.Timeout, (await pending.WaitAsync(token)).ErrorClassification);
             }
 
+            // Release execution and cleanup separately to verify admission remains owned until both finish.
             Assert.Equal(1, await fixture.Leases.WaitForDrainAsync(fixture.Proxy.GenerationId, snapshot.Token));
             successor = fixture.Pipeline.InvokeAsync(fixture.Request with { RunId = RunId.New() }, token);
             Assert.False(successor.IsCompleted); // The abandoned invocation still owns source admission.

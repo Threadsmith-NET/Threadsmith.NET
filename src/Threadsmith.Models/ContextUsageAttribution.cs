@@ -39,6 +39,7 @@ public static class ContextUsageAttribution
             return parent;
         }
 
+        // Allocate ordered source ranges using differences on the same cumulative measurement basis.
         var children = new List<ContextUsageComponent>();
         var position = 0;
         long allocated = 0;
@@ -54,6 +55,7 @@ public static class ContextUsageAttribution
             position = source.Start + source.Length;
         }
 
+        // Attribute unallocated framing without duplicating the parent content or token total.
         Add(category, "Section framing / remaining content", tokens - allocated);
         return parent with { Children = children.AsReadOnly() };
 

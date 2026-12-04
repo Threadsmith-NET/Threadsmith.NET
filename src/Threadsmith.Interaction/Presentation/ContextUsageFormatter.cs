@@ -125,6 +125,8 @@ public static class ContextUsageFormatter
         text.AppendLine($"Input: {snapshot.InputTokens:N0}; Window: {snapshot.ContextWindow?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"}; Used: {Percent(snapshot.InputTokens, snapshot.ContextWindow)}; Output reserve: {snapshot.OutputReserve:N0}");
         text.AppendLine($"Host-stable prefix: {snapshot.StablePrefixTokens:N0} tokens; cache eligible. Actual cache use requires provider telemetry.");
         text.AppendLine(snapshot.EstimationBasis);
+
+        // Show ordered leaf contributions separately from the request-level totals above.
         var contributions = OrderedContributions(snapshot).ToArray();
         var stablePrefixCount = StablePrefixContributionCount(snapshot);
         for (var index = 0; index < contributions.Length; index++)

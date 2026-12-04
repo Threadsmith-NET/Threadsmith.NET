@@ -26,6 +26,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.False(edit.IsCompleted);
         Assert.Equal(0, fixture.Commits.Count);
         Assert.Equal("class Example { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
+
+        // Complete observation with reported findings before checking rejection and idempotent replay.
         analyzer.Result.SetResult(new()
         {
             EffectId = command.EffectId,

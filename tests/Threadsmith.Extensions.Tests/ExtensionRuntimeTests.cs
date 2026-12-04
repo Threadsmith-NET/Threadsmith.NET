@@ -184,6 +184,7 @@ internal sealed class RecordingEventStream : IDomainEventStream
             return;
         }
 
+        // Publish the committed batch without allowing caller cancellation to interrupt delivery.
         foreach (var domainEvent in domainEvents)
         {
             await PublishAsync(domainEvent, CancellationToken.None);

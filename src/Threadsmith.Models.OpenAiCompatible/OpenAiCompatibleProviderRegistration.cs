@@ -85,6 +85,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             throw new ArgumentException("The provider configuration type does not match its registration.", nameof(provider));
         }
 
+        // Validate provider identity, image policy, and endpoint/secret configuration.
         ModelImages.ValidateConfiguration(configured);
 
         ArgumentException.ThrowIfNullOrWhiteSpace(configured.Id);
@@ -104,6 +105,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
                 $"Provider '{configured.Id}' secret reference must use the secrets: scope.");
         }
 
+        // Bound custom headers and reject credentials or transport-owned settings.
         _ = ComposeEndpoint(configured.BaseUri, configured.ChatCompletionsPath, configured.Id);
         if (configured.Headers.Count > 32)
         {
@@ -135,6 +137,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             }
         }
 
+        // Validate each model's identity, legacy endpoint, reasoning, and capacity limits.
         var ids = new HashSet<ModelProfileId>();
         foreach (var model in configured.Models)
         {
@@ -171,6 +174,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             throw new ArgumentException("The provider configuration type does not match its registration.", nameof(provider));
         }
 
+        // Project enabled models with their legacy or configured endpoint and reasoning metadata.
         var profiles = new List<ModelProfile>();
         foreach (var model in configured.Models
             .Where(model => model.Enabled)
@@ -196,6 +200,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
                 nameof(context));
         }
 
+        // Resolve endpoint-specific cache affinity before activating the shared adapter.
         var promptCacheKeyEnabled = provider.PromptCacheKeyEnabled
             ?? string.Equals(context.Profile.Endpoint.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase);
         return new OpenAiCompatibleModelProvider(
@@ -227,6 +232,8 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
         bool enforceHttps = true)
     {
         ArgumentNullException.ThrowIfNull(legacyCatalog);
+
+        // Adapt each supported legacy profile without changing its effective settings.
         var providers = new List<ModelProviderConfiguration>(legacyCatalog.Profiles.Count);
         foreach (var profile in legacyCatalog.Profiles)
         {
@@ -273,6 +280,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             });
         }
 
+        // Reuse catalog validation and registration for the in-memory migration result.
         var registry = new ModelProviderRegistry([this]);
         return new EffectiveModelProviderCatalog(
             new ModelProviderCatalogConfiguration
@@ -355,6 +363,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
         string providerId,
         OpenAiCompatibleModelConfiguration model)
     {
+        // Preserve adapted legacy capabilities when no explicit compatibility mode is configured.
         var compatibility = model.ReasoningCompatibility;
         if (compatibility is null)
         {
@@ -374,6 +383,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             };
         }
 
+        // Translate the explicit protocol mode into host-owned reasoning capability metadata.
         var controllability = compatibility.Mode switch
         {
             OpenAiReasoningControlMode.AlwaysOn or OpenAiReasoningControlMode.Fixed
@@ -410,6 +420,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             return;
         }
 
+        // Validate the versioned mode and basic level-map values.
         var identity = $"Provider '{providerId}' model '{model.Id.Value:D}'";
         if (compatibility.SchemaVersion != 1
             || !Enum.IsDefined(compatibility.Mode)
@@ -424,6 +435,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             throw new InvalidOperationException($"{identity} has an empty reasoning level map value.");
         }
 
+        // Require complete level mappings and the compiled settings needed by each mode.
         var selectable = compatibility.Mode is OpenAiReasoningControlMode.StandardEffort
             or OpenAiReasoningControlMode.MappedEffort
             or OpenAiReasoningControlMode.ChatTemplate;
@@ -456,6 +468,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             throw new InvalidOperationException($"{identity} must select a compiled fixed request kind.");
         }
 
+        // Reject settings that belong to a different reasoning request shape.
         var invalidShape = compatibility.Mode switch
         {
             OpenAiReasoningControlMode.StandardEffort => compatibility.LevelMap.Count != 0
@@ -481,6 +494,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
             throw new InvalidOperationException($"{identity} contains settings that do not belong to its reasoning mode.");
         }
 
+        // Keep uncontrollable and unsupported modes consistent with advertised host levels.
         if (compatibility.Mode is OpenAiReasoningControlMode.AlwaysOn or OpenAiReasoningControlMode.Fixed
             && (model.SupportedReasoningLevels.Count != 1
                 || model.SupportedReasoningLevels[0] != ReasoningLevel.None
@@ -501,6 +515,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
 
     private static Uri ComposeEndpoint(Uri baseUri, string path, string providerId)
     {
+        // Admit only bounded relative paths without traversal or URI suffixes.
         ArgumentNullException.ThrowIfNull(baseUri);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (path.Length > 256
@@ -515,6 +530,7 @@ public sealed class OpenAiCompatibleProviderRegistration : IModelProviderRegistr
                 $"Provider '{providerId}' chat-completions path must be a bounded relative path.");
         }
 
+        // Resolve against the normalized base and verify that authority is unchanged.
         var baseBuilder = new UriBuilder(baseUri)
         {
             Path = baseUri.AbsolutePath.TrimEnd('/') + "/",

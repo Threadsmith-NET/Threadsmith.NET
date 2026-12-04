@@ -46,6 +46,7 @@ public sealed class ScriptSourceViewTests
             Assert.Same(first.SourceDetail, opened[^1]);
         }
 
+        // Traverse logical actions independently of the link's visual continuation chunks.
         view.HandleKey(KeyEvent.Special(KeyCode.Down, KeyModifiers.Ctrl));
         view.HandleKey(KeyEvent.Special(KeyCode.Down, KeyModifiers.Ctrl));
         view.HandleKey(KeyEvent.Special(KeyCode.Enter));
@@ -99,6 +100,8 @@ public sealed class ScriptSourceViewTests
         Assert.Equal("\tfirst\r\n", document.CopyRange(0, 10));
         var unknown = new SourceDocument(source, "unknown", new TuiKitSourceHighlighter());
         Assert.Equal(document.DisplaySource, unknown.DisplaySource);
+
+        // Contrast both fallback paths with successful highlighting of a supported language.
         var highlighted = new TuiKitSourceHighlighter().Highlight("class Example { string value = \"text\"; } // comment", "csharp");
         Assert.Contains(highlighted, range => range.Role == PresentationTextRole.Status);
         Assert.Contains(highlighted, range => range.Role == PresentationTextRole.Muted);

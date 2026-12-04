@@ -69,6 +69,7 @@ public static class CodeExploreQueryIntentPolicy
             detectedIntent = CodeExploreRelationshipIntent.Flow;
         }
 
+        // Reconcile host-selected intent with detected syntax before excluding relationship terms from subject matching.
         var effectiveIntent = forcedIntent ?? detectedIntent;
         if (effectiveIntent is not null)
         {
@@ -161,6 +162,7 @@ public static class CodeExploreQueryIntentPolicy
             return false;
         }
 
+        // Consume only the relationship categories that matched, preserving other terms as subject evidence.
         if (hasImpact)
         {
             AddPresentTerms(terms, ["affected", "blast", "impact", "radius"], consumedTerms);

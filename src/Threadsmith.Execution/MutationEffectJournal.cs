@@ -154,6 +154,7 @@ internal sealed class MutationEffectJournal
             throw new InvalidDataException("Exact effect identities could not be retained safely; no edit was applied.");
         }
 
+        // Reserve the effect identity durably before admitting activity or invoking the writer.
         record = record with { SnapshotArtifact = artifact };
         if (!await store.TryBeginEffectAsync(record, cancellationToken))
         {
@@ -185,6 +186,7 @@ internal sealed class MutationEffectJournal
             return await RecordEditOutcomeAsync(record, new(record.EffectId, record.MutationSetId, SourceEditStatus.NotApplied, [], "Edit activity could not be admitted; the writer was not invoked."), CancellationToken.None);
         }
 
+        // Invoke the sole writer only after intent and pending activity have been retained.
         SourceEditReceipt receipt;
         try
         {
@@ -338,6 +340,7 @@ internal sealed class MutationEffectJournal
             blockedReason = exception.Message;
         }
 
+        // Derive the receipt from proven disk state and any blocked publication, not the attempted operation.
         var status = reconciliation switch
         {
             MutationEffectReconciliation.Applied => SourceEditStatus.Applied,

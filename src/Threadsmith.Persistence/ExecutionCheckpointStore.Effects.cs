@@ -57,6 +57,7 @@ public sealed partial class ExecutionCheckpointStore
             return false;
         }
 
+        // Retain creation bytes separately from intent metadata, committing both atomically.
         if (record.CreationContent is not null)
         {
             await using var payload = connection.CreateCommand();
@@ -113,6 +114,7 @@ public sealed partial class ExecutionCheckpointStore
         long after = 0;
         while (true)
         {
+            // Buffer one bounded page so database resources are released before recovery work is yielded.
             var page = new List<MutationEffectRecord>();
             await using (var connection = new SqliteConnection(_connectionString))
             {

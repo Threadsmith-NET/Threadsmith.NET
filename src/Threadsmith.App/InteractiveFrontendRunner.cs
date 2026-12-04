@@ -22,8 +22,10 @@ internal static class InteractiveFrontendRunner
         TextWriter? exitOutput = null,
         string? resumeShellLabel = null)
     {
+        // Keep terminal startup, unsupported-terminal handling, and shutdown output together.
         try
         {
+            // Own the surface until startup and workspace execution have both finished.
             var result = 1;
             string? failureDetail = null;
             await using (var surface = new TuiKitSurface(BuiltInThemes.Create()[0], processCancellation.Cancel, backend, deferWorkspace: true))
@@ -33,9 +35,12 @@ internal static class InteractiveFrontendRunner
                 await surface.RunAsync(
                     async token =>
                 {
+                    // Connect terminal cancellation and present the first startup frame.
                     await using var terminalCancellation = token.Register(processCancellation.Cancel);
                     await surface.BeginProcessStartupAsync(progress, () => observation.Snapshot, token);
                     progress.MarkFirstFrame();
+
+                    // Acknowledge startup failures while the terminal surface is still available.
                     try
                     {
                         result = await initialize(surface, progress, token);
@@ -82,9 +87,12 @@ internal static class InteractiveFrontendRunner
     /// <summary>Starts the selected frontend over identical shared interaction services.</summary>
     internal static Task RunAsync(ShellRunContext context, CancellationTokenSource processCancellation)
     {
+        // Resolve session theme and display preferences before selecting the frontend.
         var (catalog, defaultId) = TuiThemeConfigurationLoader.Load(context.Configuration);
         var themes = new SessionThemePreferences(catalog, defaultId);
         var display = TuiDisplayOptions.Load(context.Configuration);
+
+        // Only the explicitly selected retained frontend can enter interactive execution.
         if (context.CommandLine.InteractiveFrontend != InteractiveFrontendKind.TuiKit)
         {
             throw new InvalidOperationException("Interactive startup requires a selected frontend.");
@@ -95,12 +103,17 @@ internal static class InteractiveFrontendRunner
 
     private static async Task RunTuiKitAsync(ShellRunContext context, SessionThemePreferences themes, TuiDisplayOptions display, CancellationTokenSource processCancellation)
     {
+        // Attach runtime services to the terminal surface created during early startup.
         var surface = context.EarlySurface ?? throw new InvalidOperationException("Interactive startup requires the early terminal surface.");
         await surface.AttachStartupServicesAsync(context.ImageArtifacts, context.ToolStatisticsHealth, processCancellation.Token);
         var coordinator = CreateCoordinator(context, themes, display, surface, surface.SetThemeAsync);
+
+        // Read the question-bell preference from trusted configuration only.
         var trusted = ConfigurationBootstrap.BuildTrusted(context.Paths);
         using var trustedLifetime = trusted as IDisposable;
         surface.QuestionBellEnabled = trusted["tui:questions:audio"]?.Equals("bell", StringComparison.OrdinalIgnoreCase) == true;
+
+        // Keep the question presenter attached only for the coordinator's lifetime.
         context.Applications.UserQuestions.Attach(coordinator.PresentUserQuestionAsync);
         try
         {
@@ -119,10 +132,13 @@ internal static class InteractiveFrontendRunner
         IInteractionSurface surface,
         Func<ConfiguredTheme, CancellationToken, Task> applyTheme)
     {
+        // Gather frontend contributions and bounded startup diagnostics.
         var extensionHost = context.ExtensionHost ?? throw new InvalidOperationException("Interactive startup requires the extension host.");
         var names = AgentNameConfiguration.Load(context.Configuration);
         var terminalWarnings = surface is TuiKitSurface tuiKit ? tuiKit.ThemeDiagnostics : [];
         var themeCommands = new ThemeCommandContribution(themes, applyTheme, new UserConfigurationThemePreferenceStore(context.Paths.UserConfiguration, context.MaximumUserConfigurationBytes));
+
+        // Compose the frontend-neutral coordinator over shared host services and preferences.
         return new InteractionCoordinator(
             new InteractionPresenter(context.Dispatcher, context.Projections),
             context.Events,

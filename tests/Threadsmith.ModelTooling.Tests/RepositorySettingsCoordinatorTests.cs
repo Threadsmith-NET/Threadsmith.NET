@@ -112,6 +112,8 @@ public static class RepositorySettingsCoordinatorTests
                 return new RepositorySettingsUpdate("{\"first\":true}"u8.ToArray());
             },
             cancellationToken: ct);
+
+        // Queue the second transformation while the first still owns the settings gate.
         await entered.Task.WaitAsync(ct);
         var second = RepositorySettingsCoordinator.UpdateAsync(
             fixture.ConfigurationPath,

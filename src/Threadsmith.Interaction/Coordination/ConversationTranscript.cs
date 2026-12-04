@@ -314,6 +314,7 @@ internal sealed class ConversationTranscript
                         : "Choose apply or discard at the mutation review prompt."));
                 return true;
             case MutationApplied applied:
+                // Aggregate per-file applications until their correlated approval boundary is published.
                 if (_mutationSetApprovals.ContainsKey(applied.MutationSetId))
                 {
                     if (!_pendingAppliedMutations.TryGetValue(applied.MutationSetId, out var files))
@@ -335,6 +336,7 @@ internal sealed class ConversationTranscript
                     GetPlanStepDetail(applied)));
                 return true;
             case ApprovalGranted granted:
+                // Publish buffered applications only for mutation sets belonging to this approval.
                 var changed = false;
                 foreach (var setId in _mutationSetApprovals.Where(pair => pair.Value == granted.ApprovalId).Select(pair => pair.Key).ToArray())
                 {
@@ -662,6 +664,7 @@ internal sealed class ConversationTranscript
             return;
         }
 
+        // Bound retained start correlations by retiring the oldest rendered identity.
         var oldest = _renderedSemanticRefreshStartOrder.First;
         if (oldest is not null)
         {

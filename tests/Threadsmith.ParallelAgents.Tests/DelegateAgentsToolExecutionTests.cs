@@ -161,6 +161,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
                 }),
             execution.ModelResultContent,
             StringComparison.Ordinal);
+
+        // Check durable checkpoint progression independently of the model-facing result.
         Assert.NotNull(inspected);
         Assert.Equal(DelegationCheckpointPhase.ResearchJoined, inspected.Phase);
         Assert.All(inspected.Assignments, assignment =>
@@ -1007,6 +1009,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
         }
 
         var execution = await running;
+
+        // Release abandoned progress writes only after capturing the terminal event count.
         var eventCountAtTerminal = observed.Count;
         checkpoints.ReleaseProgress();
         Assert.Equal(2, abandoned.Count);
@@ -1068,6 +1072,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
         {
             Phase = RunPhase.EvidenceCollection,
         };
+
+        // Compose plan admission and tool projection over the captured model-visible context.
         var options = configuredOptions ?? new DelegateAgentsOptions();
         var plans = new DelegateAgentsPlanFactory(
             new StubWorkspaceResolver(baseline),
@@ -1827,6 +1833,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
                 }
             }
 
+            // Signal running-state acceptance outside the lock only after storing the checkpoint.
             if (applied && checkpoint.Phase == DelegationCheckpointPhase.ChildrenRunning)
             {
                 _childrenRunning.TrySetResult(checkpoint);
@@ -1894,6 +1901,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
+            // Apply the revision fence even when a delayed progress write resumes after completion.
             var applied = false;
             lock (_gate)
             {

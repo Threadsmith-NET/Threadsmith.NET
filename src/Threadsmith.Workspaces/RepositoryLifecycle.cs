@@ -171,6 +171,7 @@ public sealed class RepositoryLifecycle :
             throw new InvalidOperationException("Repository roots cannot be symbolic links or junctions.");
         }
 
+        // Rebind repository authority using remembered trust within the caller's ceiling.
         _policyBinding?.Invalidate();
         var persisted = await _factsStore.GetAsync(repositoryPath, cancellationToken);
         var remembered = await _factsStore.GetTrustAsync(repositoryPath, cancellationToken);
@@ -193,6 +194,7 @@ public sealed class RepositoryLifecycle :
             await _repositoryOpened(repositoryPath, cancellationToken);
         }
 
+        // Read bounded repository preferences, retaining host-owned mutation roots and prohibitions.
         var openingPolicy = _policyBinding?.Current;
         var configPath = NormalizeUnderRoot(
             repositoryPath,
@@ -240,6 +242,7 @@ public sealed class RepositoryLifecycle :
             }
         }
 
+        // Discover admissible solution candidates and reconcile the remembered preference.
         var config = new RepositoryConfigurationSnapshot(
             configuredSolution,
             approvedRoots,
@@ -308,6 +311,7 @@ public sealed class RepositoryLifecycle :
             _policyBinding?.Validate(openingPolicy);
         }
 
+        // Persist repository facts while keeping remembered trust separate from this opening's ceiling.
         var workspaceId = WorkspaceId.New();
         var facts = new RepositoryFacts(
             workspaceId,
@@ -456,6 +460,7 @@ public sealed class RepositoryLifecycle :
             throw new InvalidDataException("Select a .sln, .slnx, or supported project file.");
         }
 
+        // Read project membership from the selected file without evaluating MSBuild.
         var projectPaths = new List<string>();
         if (_projectExtensions.Contains(extension))
         {
@@ -535,6 +540,7 @@ public sealed class RepositoryLifecycle :
                 cancellationToken);
         }
 
+        // Publish the selected session state, then remember the preference and repository facts.
         ValidateSessionPolicy(session);
         var updated = session with
         {
@@ -616,6 +622,7 @@ public sealed class RepositoryLifecycle :
                 "Baseline capture requires TrustedRead. Reopen the repository after granting read trust.");
         }
 
+        // Admit baseline membership and aggregate byte limits before opening files for hashing.
         var stopwatch = Stopwatch.StartNew();
         var candidates = new Dictionary<string, long>(PathComparer);
         long totalBytes = 0;
@@ -642,6 +649,7 @@ public sealed class RepositoryLifecycle :
             totalBytes += length;
         }
 
+        // Hash admitted files with bounded concurrency and reject length changes during capture.
         var hashes = new ConcurrentBag<WorkspaceFileHash>();
         await Parallel.ForEachAsync(
             candidates,
@@ -716,6 +724,8 @@ public sealed class RepositoryLifecycle :
         {
             SecurityPolicy = session.SecurityPolicy,
         };
+
+        // Serialize registration with session retirement and reject a capture whose session was replaced.
         await _baselineRegistrationGate.WaitAsync(cancellationToken);
         try
         {

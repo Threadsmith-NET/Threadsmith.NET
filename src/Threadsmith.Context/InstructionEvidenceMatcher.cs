@@ -100,6 +100,7 @@ internal sealed class InstructionEvidenceMatcher
                 return false;
             }
 
+            // Require every excerpt line to match the current instruction bundle exactly.
             var index = startLine - 1;
             foreach (var line in lines.EnumerateArray())
             {

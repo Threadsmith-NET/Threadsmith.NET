@@ -55,6 +55,7 @@ internal sealed class WrappedModalList
             logicalRows = Math.Max(1, logicalRows / 2);
         }
 
+        // Paint the final wrapped viewport only after native selection scrolling has settled.
         for (var row = 0; row < Math.Min(surface.Size.Height, _rows.Count); row++)
         {
             var entry = _rows[row];

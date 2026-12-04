@@ -347,6 +347,7 @@ public static partial class OpenRouterProviderTests
                 }
             }
 
+            // Bind host identities and seal the round before preparing its continuation.
             var hostId = "host-" + round;
             state.BindToolCall(round, 0, hostId);
             ModelMessage[] history = [.. request.Messages,
@@ -372,6 +373,7 @@ public static partial class OpenRouterProviderTests
 
         Assert.Equal(prepared, OpenRouterResponsesProjection.Create(request, profile, model));
 
+        // Compare the prepared projection with the dispatched history and original wire identities.
         using var projected = JsonDocument.Parse(prepared);
         using var dispatched = JsonDocument.Parse(handler.Bodies[2]);
         Assert.True(JsonElement.DeepEquals(projected.RootElement, dispatched.RootElement));

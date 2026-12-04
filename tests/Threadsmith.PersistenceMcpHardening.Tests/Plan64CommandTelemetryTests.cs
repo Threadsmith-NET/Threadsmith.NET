@@ -207,6 +207,7 @@ public static class Plan64CommandTelemetryTests
         Assert.DoesNotContain(canaryProperty, entry.State, StringComparison.Ordinal);
         Assert.DoesNotContain(canaryResponse, entry.State, StringComparison.Ordinal);
 
+        // Check activity tags independently of the recorded log message and state.
         var activity = Assert.Single(capturedActivities);
         Assert.Equal(CommandTelemetryMiddleware.ActivityName, activity.OperationName);
         foreach (var tag in activity.TagObjects)

@@ -61,6 +61,7 @@ public sealed class ResourceLimitSampleTests
             Assert.Equal(new EditAnalyzerOptions().DiagnosticIds, HostFoundation.LoadOperationalLimits(configuration).Semantic.EditAnalysis.Analyzers.DiagnosticIds);
         }
 
+        // Construct compiled defaults independently of binding before comparing primitive fields.
         var constructor = Assert.Single(type.GetConstructors(), candidate => candidate.GetParameters().All(parameter => parameter.HasDefaultValue));
         var defaults = constructor.Invoke([.. constructor.GetParameters().Select(parameter => parameter.DefaultValue)]);
         foreach (var property in type.GetProperties().Where(property => property.PropertyType.IsPrimitive))

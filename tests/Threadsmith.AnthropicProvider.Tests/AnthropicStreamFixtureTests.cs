@@ -167,6 +167,7 @@ public sealed class AnthropicStreamFixtureTests
             }
         });
 
+        // Verify safe terminal diagnostics and accounting without committing even the earlier closed tool.
         Assert.Contains($"type: {blockType}, index: 1", error.Message, StringComparison.Ordinal);
         var expectedReason = stopReason is null ? "not supplied" : stopReason.StartsWith("SECRET", StringComparison.Ordinal) ? "unrecognized" : stopReason;
         Assert.Contains($"stop reason: {expectedReason}", error.Message, StringComparison.Ordinal);

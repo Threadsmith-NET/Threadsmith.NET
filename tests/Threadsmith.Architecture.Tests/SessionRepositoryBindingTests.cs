@@ -215,6 +215,8 @@ public static class SessionRepositoryBindingTests
             var sanitizer = new SecretOutputSanitizer();
             var prompts = new UnusedPrompts();
             _projectionSubscription = Events.Subscribe(Projections.ApplyAsync);
+
+            // Compose session execution and model selection before attaching lifecycle callbacks.
             var sessions = new SessionApplication(
                 Events,
                 new UnusedModel(),
@@ -248,6 +250,8 @@ public static class SessionRepositoryBindingTests
                     ReleasedSessions.Add(sessionId);
                     return Task.CompletedTask;
                 });
+
+            // Share one policy binding across tools and repository-scoped services.
             var policy = new SessionPolicyBinding();
             policy.Publish(SecurityPolicyConfigurationLoader.Load(Paths(InitialRoot), Guid.NewGuid(), 1));
             var tools = new ToolStateManager(
@@ -268,6 +272,8 @@ public static class SessionRepositoryBindingTests
                 policyBinding: policy,
                 configurationPaths: Paths);
             Bindings.AttachSessionLifecycle(Lifecycle);
+
+            // Route controller commands through the real repository binding callbacks.
             var repository = new RepositoryLifecycle(
                 Events,
                 new MemoryFacts(),

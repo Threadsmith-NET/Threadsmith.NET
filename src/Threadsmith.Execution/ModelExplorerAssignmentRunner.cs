@@ -215,6 +215,7 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
             throw new UnauthorizedAccessException("The assignment is not owned by this delegation.");
         }
 
+        // Select from the frozen assignment before assembling context and narrowing parent authority.
         var model = _selection.Select(frozen);
         var effective = frozen with
         {
@@ -298,6 +299,7 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
                 outcome.DeliveredEvidenceIds.ToHashSet()));
         }
 
+        // Natural responses need only disposition commitment; structured findings require evidence admission.
         if (requests.Count == 0)
         {
             cancellationToken.ThrowIfCancellationRequested();

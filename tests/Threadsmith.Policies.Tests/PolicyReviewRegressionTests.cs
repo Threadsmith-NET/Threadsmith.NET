@@ -156,6 +156,7 @@ public static class PolicyReviewRegressionTests
         });
         Assert.True(TestPolicyEvaluation.Evaluate(snapshots["linux/bash"], Facts()).IsAllowed);
 
+        // Corrupt the final rule, then check aggregate limits and enforced override rejection.
         var last = ordinaryCount > 0 ? ordinary[^1] : enforced[^1];
         var broken = last with { Matchers = [new PolicyMatcher { Type = (PolicyMatcherType)int.MaxValue }] };
         var invalid = ordinaryCount > 0 ? machine with { Common = machine.Common with { Rules = ordinary.SetItem(ordinary.Length - 1, broken) } }

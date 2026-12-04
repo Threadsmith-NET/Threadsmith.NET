@@ -61,6 +61,8 @@ public sealed class WebToolActivityTests
         Assert.False(rejected.Result.Succeeded);
         Assert.Null(rejected.Started.TransientActivityDetail);
         Assert.Equal(0, transport.CallCount);
+
+        // Reuse the original scope to prove rejected display did not consume the reference.
         var accepted = await InvokeAsync(tool, JsonSerializer.Serialize(new { reference }), context);
         Assert.True(accepted.Result.Succeeded, accepted.Result.Error);
         Assert.Equal(url.AbsoluteUri, accepted.Completed.TransientActivityDetail);
@@ -139,6 +141,8 @@ public sealed class WebToolActivityTests
 
             return Task.CompletedTask;
         });
+
+        // Attach completion observation before invoking the tool through the shared pipeline.
         var pipeline = new ToolInvocationPipeline(
             new ToolRegistry([tool]),
             new DefaultPolicyEngine(),

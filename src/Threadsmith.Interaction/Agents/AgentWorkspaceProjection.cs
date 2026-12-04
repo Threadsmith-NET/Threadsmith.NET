@@ -96,6 +96,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 _names.Release(child.Snapshot.Target);
             }
 
+            // Discard prior-session ownership and buffered output before attaching the new session.
             _children.Clear();
             _tools.Clear();
             _delegationTools.Clear();
@@ -145,6 +146,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                                 cancellationToken);
                         }
 
+                        // Replace generation ownership only after retiring its existing child views.
                         ForgetTargets(checkpoint.DelegationId);
                         _accepted[checkpoint.DelegationId] = checkpoint.Generation;
                         _delegationTools.Remove(checkpoint.DelegationId);
@@ -182,6 +184,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 return true;
             }
 
+            // Hold child activity until its instructions have been inserted into the transcript.
             var activityRun = item switch
             {
                 ToolInvocationStarted start => start.RunId,
@@ -380,6 +383,8 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         await _surface.PresentAsync(new PresentationBatch([new PresentationTextItem(segments)]) { Target = target }, cancellationToken);
         child.InstructionsInserted = true;
         child.BlockSpacing.Observe("\n\n");
+
+        // Release buffered text and activity only after the instruction block is visible.
         await DrainAsync(cancellationToken);
         foreach (var activity in child.PendingActivity)
         {
@@ -421,6 +426,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             return;
         }
 
+        // Admit the new revision, retaining terminal corrections without recreating active membership.
         _revisions[target] = lifecycle.Revision;
         var terminal = lifecycle.Status is AgentRunStatus.Completed or AgentRunStatus.Failed or AgentRunStatus.Cancelled or AgentRunStatus.Discarded;
         if (!_children.TryGetValue(lifecycle.ChildRunId, out var state))
@@ -457,6 +463,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             return;
         }
 
+        // Flush terminal output and capture final metadata before releasing live child ownership.
         state.Snapshot = state.Snapshot with { State = lifecycle.Status, Revision = lifecycle.Revision };
         if (terminal)
         {
@@ -602,6 +609,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 continue;
             }
 
+            // Keep answer assembly separate across provider responses before applying incremental flush rules.
             if (item.ResponseId != default && child.ResponseId != item.ResponseId)
             {
                 await FlushAsync(child, cancellationToken);

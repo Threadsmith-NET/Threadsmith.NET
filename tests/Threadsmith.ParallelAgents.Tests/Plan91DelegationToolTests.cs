@@ -384,6 +384,8 @@ public sealed partial class Plan91DelegationToolTests
                 ],
             },
             context));
+
+        // Contrast malformed input rejection with preservation of longer valid task and context text.
         var longTask = new string('t', 4_097);
         var longContext = new string('c', 8_193);
         var plan = factory.Create(

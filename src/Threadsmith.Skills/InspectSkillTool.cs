@@ -61,12 +61,16 @@ public sealed class InspectSkillTool : Tool<InspectSkillInput, InspectSkillOutpu
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(prompts);
         ArgumentNullException.ThrowIfNull(schemas);
+
+        // Capture shared discovery/inspection services and validate the effective runtime limits.
         _inspection = inspection;
         _listing = listing;
         _prompts = prompts;
         _schemas = schemas;
         _limits = limits ?? new();
         _limits.Validate();
+
+        // Publish the read-only inspection contract without loading skill instructions or starting workflows.
         _definition = new ToolDefinition
         {
             Id = "inspect_skill",
@@ -111,6 +115,8 @@ public sealed class InspectSkillTool : Tool<InspectSkillInput, InspectSkillOutpu
             var candidates = await _listing.HandleAsync(
                 new ListSkillsCommand(new SkillCatalogQuery { Text = input.Query, MaximumResults = DiscoveryCandidateLimit }),
                 cancellationToken);
+
+            // Bound enabled, verified discovery entries while preserving catalog order.
             var entries = new List<InspectSkillEntry>(Math.Min(DiscoveryEntryLimit, candidates.Count));
             var reachedEntryLimit = false;
             foreach (var item in candidates)
@@ -132,6 +138,7 @@ public sealed class InspectSkillTool : Tool<InspectSkillInput, InspectSkillOutpu
                 }
             }
 
+            // Surface discovery limits when either candidate or projected-entry capacity is reached.
             var guidance = _prompts.Get(PromptFileNames.ToolInspectSkillDiscoveryGuidance);
             if (reachedEntryLimit || candidates.Count >= DiscoveryCandidateLimit)
             {
@@ -145,12 +152,14 @@ public sealed class InspectSkillTool : Tool<InspectSkillInput, InspectSkillOutpu
                 ModelResultContent: JsonSerializer.Serialize(output, ModelJsonOptions));
         }
 
+        // Inspect one candidate through the shared application boundary and require verified availability.
         var candidate = await _inspection.HandleAsync(new InspectSkillCommand(input.Selector), cancellationToken);
         if (!IsEnabledAndVerified(candidate))
         {
             throw new UnauthorizedAccessException($"Skill is not enabled and verified: {candidate.VerificationReason}");
         }
 
+        // Re-read and compile the verified entry schema without loading workflow instructions.
         var entry = candidate.Metadata.Workflow.Steps.Single(step => step.DependsOn.Count == 0);
         var schemaJson = entry.InputSchemaAsset is { } schemaPath
             ? await SkillSchemaAssets.ReadAsync(candidate, schemaPath, cancellationToken)
@@ -160,6 +169,7 @@ public sealed class InspectSkillTool : Tool<InspectSkillInput, InspectSkillOutpu
             _ = _schemas.Compile(schemaJson);
         }
 
+        // Clone schema ownership into the detailed projection and retain exact package provenance.
         using var schema = JsonDocument.Parse(schemaJson);
         var inspectedOutput = new InspectSkillOutput(
             _prompts.Get(PromptFileNames.ToolInspectSkillGuidance),
@@ -178,6 +188,7 @@ public sealed class InspectSkillTool : Tool<InspectSkillInput, InspectSkillOutpu
             throw new ToolArgumentValidationException("Supply selector for inspection, query for search, or neither to list enabled, verified skills; do not combine selector and query.");
         }
 
+        // Apply the same nonblank and length bounds to either supplied selector or query.
         foreach (var value in new[] { input.Selector, input.Query })
         {
             if (value is null)

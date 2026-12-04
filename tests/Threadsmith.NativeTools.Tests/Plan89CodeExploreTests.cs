@@ -64,6 +64,7 @@ public sealed partial class Plan89CodeExploreTests
                 await File.WriteAllTextAsync(Path.Combine(root, file.Key), file.Value, TestContext.Current.CancellationToken);
             }
 
+            // Load the completed fixture sources before exposing the exploration service and tool.
             var events = new DomainEventStream();
             var registry = new SemanticEngineRegistry(events, NullLoggerFactory.Instance, TestPromptLoader.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
             var workspace = WorkspaceId.New();

@@ -41,6 +41,8 @@ internal sealed class CommandPolicyAuthoringPolicy
     {
         using var input = JsonDocument.Parse(json);
         ValidateStrings(input.RootElement);
+
+        // Validate supplied working-directory context before accounting for example text.
         if (input.RootElement.TryGetProperty("workingDirectory", out var directory))
         {
             var path = directory.GetString();
@@ -49,6 +51,7 @@ internal sealed class CommandPolicyAuthoringPolicy
                 "A supplied workingDirectory must be an existing absolute directory.");
         }
 
+        // Bound the combined UTF-8 command text across the supplied example set.
         if (input.RootElement.TryGetProperty("examples", out var examples))
         {
             Require(
@@ -74,6 +77,7 @@ internal sealed class CommandPolicyAuthoringPolicy
     /// <summary>Keeps only the latest completed attempt; failures invalidate prior checks.</summary>
     internal void Observe(string argumentsJson, ToolInvocationResult? result)
     {
+        // Invalidate prior evidence before considering the latest completed tool attempt.
         _request = null;
         _observation = null;
         if (result is not { Succeeded: true, ResultJson: { } json })
@@ -81,6 +85,7 @@ internal sealed class CommandPolicyAuthoringPolicy
             return;
         }
 
+        // Require complete request/result correspondence before retaining a checked observation.
         try
         {
             var request = JsonSerializer.Deserialize<CommandPolicyValidationRequest>(argumentsJson, JsonOptions);
@@ -103,6 +108,7 @@ internal sealed class CommandPolicyAuthoringPolicy
                 }
             }
 
+            // Retain checked command/outcome pairs for subsequent successful-output coverage.
             foreach (var example in request.Examples)
             {
                 var retained = (example.Command, example.ExpectedOutcome);
@@ -112,6 +118,7 @@ internal sealed class CommandPolicyAuthoringPolicy
                 }
             }
 
+            // Publish the observation only after all count and example-identity checks pass.
             _request = request;
             _observation = observation;
         }
@@ -129,6 +136,7 @@ internal sealed class CommandPolicyAuthoringPolicy
             return;
         }
 
+        // Discard prior checks before considering an answered revision.
         _request = null;
         _observation = null;
         var answer = JsonSerializer.Deserialize<UserQuestionResult>(json, JsonOptions);
@@ -137,6 +145,7 @@ internal sealed class CommandPolicyAuthoringPolicy
             return;
         }
 
+        // Inspect explicit structured replacements; ordinary prose does not revise the agreed examples.
         foreach (var item in answer.Answers)
         {
             if (item.Text is not { } text)
@@ -153,6 +162,7 @@ internal sealed class CommandPolicyAuthoringPolicy
                     continue;
                 }
 
+                // Require schema and authoring invariants before replacing the retained example set.
                 var input = JsonSerializer.Serialize(new { request = "Example revision", examples });
                 _ = validateInput(input);
                 ValidateInput(input);
@@ -172,12 +182,15 @@ internal sealed class CommandPolicyAuthoringPolicy
     /// <summary>Rejects fabricated, obsolete, altered, or incomplete evidence through output correction.</summary>
     internal void ValidateOutput(string json)
     {
+        // Read the claimed status and require validator evidence for any validated output.
         using var document = JsonDocument.Parse(json);
         var output = document.RootElement;
         ValidateStrings(output);
         var validated = output.GetProperty("status").GetString() == "validated";
         var hasValidation = output.TryGetProperty("validation", out var validation);
         Require(!validated || hasValidation, "Validated output requires observed validator evidence.");
+
+        // Unchecked drafts may omit evidence, but a current checked candidate must retain it.
         if (!hasValidation)
         {
             Require(!validated, "An unchecked draft cannot be validated.");
@@ -188,6 +201,7 @@ internal sealed class CommandPolicyAuthoringPolicy
             return;
         }
 
+        // Bind output to the latest complete tool observation, not model-supplied assertions alone.
         var request = _request;
         var observation = _observation;
         Require(request is not null && observation is not null, "No complete current validator observation supports this output.");
@@ -196,6 +210,7 @@ internal sealed class CommandPolicyAuthoringPolicy
             return;
         }
 
+        // Require exact candidate text and matching candidate/example-set identities.
         Require(
             output.TryGetProperty("policyJson", out var policy) && policy.GetString() == request.PolicyJson && request.PolicyJson is not null,
             "Returned policyJson must equal the exact latest checked candidate text.");
@@ -203,6 +218,8 @@ internal sealed class CommandPolicyAuthoringPolicy
             validation.GetProperty("candidateDigest").GetString() == observation.CandidateDigest
             && validation.GetProperty("exampleSetId").GetString() == observation.ExampleSetId,
             "Returned validation identities differ from the current tool observation.");
+
+        // Verify every returned example fact against the observed result in the same order.
         var results = validation.GetProperty("results");
         Require(results.GetArrayLength() == observation.Results.Count, "All retained example results must be reported.");
         for (var index = 0; index < observation.Results.Count; index++)
@@ -220,10 +237,13 @@ internal sealed class CommandPolicyAuthoringPolicy
                 "Returned example facts differ from the completed validator observation.");
         }
 
+        // Preserve all observed warnings, including scope and coverage limitations.
         var warnings = output.GetProperty("warnings").EnumerateArray().Select(item => item.GetString()).ToArray();
         Require(
             observation.Warnings.All(warning => warnings.Contains(warning, StringComparer.Ordinal)),
             "Preserve observed scope and coverage warnings in the warnings array.");
+
+        // A validated claim needs complete successful coverage of every agreed example.
         if (validated)
         {
             Require(
@@ -232,6 +252,8 @@ internal sealed class CommandPolicyAuthoringPolicy
                 && observation.Results.All(item => item.PreparationStatus == "Succeeded" && item.Matched
                     && item.OuterEligibility != "Ineligible" && (item.ExpectedOutcome != "AlwaysDeny" || item.ReasonCode == "PolicyExplicitDenial")),
                 "The current observation is not a complete successful isolated candidate check.");
+
+            // Compare as a multiset so duplicate agreed examples cannot be silently dropped.
             var remaining = request.Examples.Select(item => (item.Command, item.ExpectedOutcome)).ToList();
             foreach (var retained in _retainedExamples)
             {

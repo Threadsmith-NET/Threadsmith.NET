@@ -81,12 +81,15 @@ public sealed class BoundedJsonSchemaValidator
             throw new InvalidDataException("Skill schema exceeds its byte limit.");
         }
 
+        // Parse under strict JSON and depth rules before walking the supported schema subset.
         using var document = JsonDocument.Parse(schemaJson, new JsonDocumentOptions
         {
             AllowTrailingCommas = false,
             CommentHandling = JsonCommentHandling.Disallow,
             MaxDepth = _options.MaximumDepth,
         });
+
+        // Share one property-count budget across the complete recursive schema walk.
         var properties = 0;
         ValidateSchemaNode(document.RootElement, depth: 0, ref properties);
         return new SkillCompiledSchema(schemaJson, _options);
@@ -97,12 +100,15 @@ public sealed class BoundedJsonSchemaValidator
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentException.ThrowIfNullOrWhiteSpace(valueJson);
+
+        // Normalize model output and enforce the value-byte limit before parsing.
         valueJson = ModelJsonCleanup.Clean(valueJson);
         if (System.Text.Encoding.UTF8.GetByteCount(valueJson) > _options.MaximumValueBytes)
         {
             throw new InvalidDataException("Skill JSON value exceeds its byte limit.");
         }
 
+        // Parse schema and value under the same bounded depth for recursive validation.
         using var schemaDocument = JsonDocument.Parse(schema.SchemaJson, new JsonDocumentOptions { MaxDepth = _options.MaximumDepth });
         using var valueDocument = JsonDocument.Parse(valueJson, new JsonDocumentOptions
         {
@@ -110,6 +116,8 @@ public sealed class BoundedJsonSchemaValidator
             CommentHandling = JsonCommentHandling.Disallow,
             MaxDepth = _options.MaximumDepth,
         });
+
+        // Canonicalize only after the complete value satisfies the compiled schema.
         ValidateValue(schemaDocument.RootElement, valueDocument.RootElement, "$", depth: 0);
         return SkillCanonicalJson.CanonicalizeValue(valueJson);
     }
@@ -121,6 +129,7 @@ public sealed class BoundedJsonSchemaValidator
             throw new InvalidDataException("Skill schema depth or node kind is unsupported.");
         }
 
+        // Reject keywords outside the closed data-only subset before interpreting their values.
         foreach (var property in schema.EnumerateObject())
         {
             if (!SupportedKeywords.Contains(property.Name))
@@ -129,6 +138,7 @@ public sealed class BoundedJsonSchemaValidator
             }
         }
 
+        // Require one supported type and a boolean additional-property policy.
         var type = GetRequiredType(schema);
         if (schema.TryGetProperty("additionalProperties", out var additionalProperties)
             && additionalProperties.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
@@ -136,8 +146,11 @@ public sealed class BoundedJsonSchemaValidator
             throw new InvalidDataException("Schema additionalProperties must be a boolean.");
         }
 
+        // Bound human-readable metadata before traversing structural child schemas.
         ValidateBoundedMetadata(schema, "title");
         ValidateBoundedMetadata(schema, "description");
+
+        // Recursively validate property schemas against the shared property and name limits.
         if (schema.TryGetProperty("properties", out var properties))
         {
             if (type != "object" || properties.ValueKind != JsonValueKind.Object)
@@ -159,6 +172,7 @@ public sealed class BoundedJsonSchemaValidator
             }
         }
 
+        // Require unique required-property names that refer to declared object properties.
         if (schema.TryGetProperty("required", out var required))
         {
             if (type != "object" || required.ValueKind != JsonValueKind.Array)
@@ -191,6 +205,7 @@ public sealed class BoundedJsonSchemaValidator
             }
         }
 
+        // Admit an item schema only on an array and include it in the same recursive limits.
         if (schema.TryGetProperty("items", out var items))
         {
             if (type != "array")
@@ -201,6 +216,7 @@ public sealed class BoundedJsonSchemaValidator
             ValidateSchemaNode(items, depth + 1, ref propertyCount);
         }
 
+        // Validate size capacities and ordered length, item-count, and numeric ranges.
         ValidateNonNegativeInteger(schema, "minItems", _options.MaximumArrayItems);
         ValidateNonNegativeInteger(schema, "maxItems", _options.MaximumArrayItems);
         ValidateNonNegativeInteger(schema, "minLength", _options.MaximumValueBytes);
@@ -208,6 +224,8 @@ public sealed class BoundedJsonSchemaValidator
         ValidateOrderedBounds(schema, "minItems", "maxItems");
         ValidateOrderedBounds(schema, "minLength", "maxLength");
         ValidateNumericBounds(schema);
+
+        // Bound enum membership independently of scalar and collection size limits.
         if (schema.TryGetProperty("enum", out var enumValues)
             && (enumValues.ValueKind != JsonValueKind.Array || (enumValues.GetArrayLength() < 1 || enumValues.GetArrayLength() > _options.MaximumEnumValues)))
         {
@@ -222,6 +240,7 @@ public sealed class BoundedJsonSchemaValidator
             throw new InvalidDataException($"Skill value at {path} exceeds the depth limit.");
         }
 
+        // Check primitive kind and enum membership before applying type-specific constraints.
         var type = GetRequiredType(schema);
         if (!Matches(type, value.ValueKind)
             || (type == "integer" && !value.TryGetInt64(out _)))
@@ -235,6 +254,7 @@ public sealed class BoundedJsonSchemaValidator
             throw new InvalidDataException($"Skill value at {path} is outside the declared enum.");
         }
 
+        // Recurse into containers or apply scalar bounds without activating dynamic types.
         switch (type)
         {
             case "object":
@@ -255,12 +275,15 @@ public sealed class BoundedJsonSchemaValidator
 
     private void ValidateObject(JsonElement schema, JsonElement value, string path, int depth)
     {
+        // Index declared property schemas and required names using exact JSON property identity.
         var properties = schema.TryGetProperty("properties", out var declared)
             ? declared.EnumerateObject().ToDictionary(item => item.Name, item => item.Value, StringComparer.Ordinal)
             : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var required = schema.TryGetProperty("required", out var requiredNode)
             ? requiredNode.EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToHashSet(StringComparer.Ordinal)
             : [];
+
+        // Enforce required-property presence before validating individual values.
         foreach (var name in required)
         {
             if (!value.TryGetProperty(name, out _))
@@ -269,6 +292,7 @@ public sealed class BoundedJsonSchemaValidator
             }
         }
 
+        // Enforce closure for undeclared fields and recurse only through declared property schemas.
         var additional = !schema.TryGetProperty("additionalProperties", out var additionalNode)
             || additionalNode.ValueKind != JsonValueKind.False;
         foreach (var property in value.EnumerateObject())
@@ -289,6 +313,7 @@ public sealed class BoundedJsonSchemaValidator
 
     private void ValidateArray(JsonElement schema, JsonElement value, string path, int depth)
     {
+        // Enforce declared item counts with the validator's configured fallback ceiling.
         var count = value.GetArrayLength();
         var minimum = GetInteger(schema, "minItems", 0);
         var maximum = GetInteger(schema, "maxItems", _options.MaximumArrayItems);
@@ -297,6 +322,7 @@ public sealed class BoundedJsonSchemaValidator
             throw new InvalidDataException($"Skill array at {path} is outside its item bounds.");
         }
 
+        // Validate each declared item schema with an indexed path and incremented recursion depth.
         if (schema.TryGetProperty("items", out var itemSchema))
         {
             var index = 0;

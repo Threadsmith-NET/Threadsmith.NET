@@ -84,6 +84,7 @@ public static class ModelRequestPreparation
             return request;
         }
 
+        // Invoke the selected compiled registration with canonical request and configuration inputs.
         var result = preparer.Prepare(new ModelRequestPreparationContext
         {
             Request = request,
@@ -91,6 +92,8 @@ public static class ModelRequestPreparation
             ProviderConfiguration = definition.ProviderConfiguration,
             ModelConfiguration = definition.ModelConfiguration,
         });
+
+        // Admit deterministic preparation metadata before attaching it to the request.
         ArgumentException.ThrowIfNullOrWhiteSpace(result.WireDigest);
         ArgumentOutOfRangeException.ThrowIfNegative(result.WireEstimate.WireInputTokens);
         ArgumentOutOfRangeException.ThrowIfNegative(result.WireEstimate.OutputReserveTokens);

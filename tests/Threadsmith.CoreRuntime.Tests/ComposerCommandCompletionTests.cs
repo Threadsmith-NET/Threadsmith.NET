@@ -173,6 +173,7 @@ public static class ComposerCommandCompletionTests
         var buffer = new ComposerBuffer();
         buffer.Insert("draft");
         var before = (buffer.Text, buffer.Caret, buffer.Anchor, buffer.Revision);
+
         // The actual production byte boundary is the contract being verified here.
         Assert.Throws<InvalidOperationException>(() => buffer.ReplaceRange(0, 0, new string('x', ComposerBuffer.MaximumDraftBytes)));
         Assert.Throws<System.Text.EncoderFallbackException>(() => buffer.ReplaceRange(0, 0, "\ud800"));

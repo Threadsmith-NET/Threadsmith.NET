@@ -71,6 +71,7 @@ public static class EarlyStartupTests
         var run = InteractiveFrontendRunner.RunStartupAsync(
             async (surface, progress, token) =>
         {
+            // Inspect the emitted startup frame before configuration creates any workspaces.
             var first = backend.TakeOutput();
             Assert.Contains("Total startup", first, StringComparison.Ordinal);
             Assert.DoesNotContain("Starting Threadsmith", first, StringComparison.Ordinal);
@@ -85,6 +86,7 @@ public static class EarlyStartupTests
                 Assert.False((bool)workspace.GetType().GetProperty("IsValueCreated")!.GetValue(workspace)!);
             }
 
+            // Pause configuration until the caller has observed the blocked startup.
             using var operation = progress.Begin("configuration", "Blocked configuration", cancellationToken: token);
             entered.SetResult();
             await release.Task.WaitAsync(token);
@@ -103,6 +105,8 @@ public static class EarlyStartupTests
         },
             cancellation,
             backend);
+
+        // Observe the blocked configuration phase before releasing startup.
         await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
         Assert.False(run.IsCompleted);
         release.SetResult();
@@ -171,6 +175,8 @@ public static class EarlyStartupTests
             Assert.Contains("Host services failed", output, StringComparison.Ordinal);
             Assert.Contains("Configuration error: SemanticMinimum (65)", output, StringComparison.Ordinal);
             Assert.Contains("between", output, StringComparison.Ordinal);
+
+            // Dismiss the retained fatal outcome through cancellation or explicit acknowledgment.
             if (cancel)
             {
                 await cancellation.CancelAsync();

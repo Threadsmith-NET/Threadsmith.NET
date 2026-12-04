@@ -148,6 +148,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 }
             }
 
+            // After excluding added inputs, verify retained and explicitly requested endpoint identities.
             var paths = _baselineIdentities.Keys.Concat(additionalPaths.Select(NormalizeRelativePath))
                 .Distinct(_pathComparer);
             foreach (var path in paths)
@@ -316,6 +317,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 lastCreations[NormalizeRelativePath(mutation.RelativePath)] = mutation;
             }
 
+            // Retain replay bytes only for new creations, excluding endpoints involved in moves.
             var creations = new List<MutationCreationContent>();
             foreach (var file in files.Values.Where(file => file.Original is null && file.FinalText is not null))
             {
@@ -427,6 +429,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             CheckRecoveryAuthority(snapshot, requireDistinctDestinations: true, cancellationToken);
             var content = ValidateCreationContent(snapshot, creations, cancellationToken);
 
+            // Admit only a partial effect whose remaining work consists of approved missing creations.
             var missing = new List<MutationCreationContent>();
             var changedFinal = false;
             foreach (var endpoint in snapshot.Endpoints)
@@ -486,6 +489,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     await _transactionObserver.ObserveAsync(MutationTransactionPoint.AfterFinalPublication, creation.RelativePath, cancellationToken);
                 }
 
+                // Verify the whole effect, not just the creations published during this recovery.
                 foreach (var endpoint in snapshot.Endpoints)
                 {
                     if (!HashesEqual(await ReadCurrentHashAsync(endpoint.RelativePath, cancellationToken), endpoint.AfterSha256))
@@ -547,6 +551,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             state.CommitAttempted = true;
             try
             {
+                // Materialize every final payload in temporary files before removing baseline endpoints.
                 foreach (var file in files.Values.Where(item => item.FinalText is not null))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -734,6 +739,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     mutationSetId);
             }
 
+            // Retain verified commit state before publishing mutation and approval events.
             state.IsCommitted = true;
             _lastCommittedMutationSetId = mutationSetId;
             state.Files = files;
@@ -929,6 +935,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         cancellationToken);
                 }
 
+                // Remove transaction-created endpoints before restoring original content.
                 foreach (var file in state.Files.Values.Where(item => item.Original is null && item.FinalText is not null))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -1319,6 +1326,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             var preview = conflicts.Count == 0
                 ? CreatePreview(mutationSet, files, cancellationToken)
                 : new MutationPreview(mutationSet.MutationSetId, string.Empty, [], 0, 0);
+
+            // Derive review requirements from the staged preview and lifecycle risk.
             var risk = MutationRiskCalculator.Calculate(
                 mutationSet,
                 preview,
@@ -1332,6 +1341,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     ? MutationApprovalLevel.EntireSet
                     : MutationApprovalLevel.PolicyAutoApproved,
             };
+
+            // Recheck policy generation before retaining the proposal and its approval identity.
             var approvalId = ApprovalId.New();
             var report = new ConflictReport(mutationSet.MutationSetId, conflicts);
             _mutationApprovalPolicy.ValidatePolicyGeneration(securityPolicy);
@@ -1511,6 +1522,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         var checks = new List<ConflictHashCheck>();
         var present = new Dictionary<string, bool>(_pathComparer);
         var checkedPaths = new HashSet<string>(_pathComparer);
+
+        // Simulate operation order while collecting one disk-identity check per endpoint.
         for (var index = 0; index < mutationArray.Length; index++)
         {
             var mutation = mutationArray[index];
@@ -1610,6 +1623,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 async (target, token) => await ReadConflictTargetAsync(target, capturePolicy, token));
         }
 
+        // Map shared endpoint reads back to mutation conflicts before retaining recovery snapshots.
         var targetsByPath = targets.ToDictionary(target => target.RelativePath, _pathComparer);
         foreach (var check in checks)
         {
@@ -1819,6 +1833,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             staged.Content = mutation.Content ?? staged.Content;
         }
 
+        // Hash the completed endpoint states before checking declared lifecycle content identities.
         foreach (var file in files.Values)
         {
             file.FinalSha256 = file.FinalText is null ? null : Hash(file.EncodeFinal());
@@ -1893,6 +1908,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             }
         }
 
+        // Build the net baseline-to-final diff separately from the ordered per-mutation previews.
         var aggregate = new StringBuilder();
         var added = 0;
         var removed = 0;
@@ -2784,6 +2800,7 @@ public sealed class TransactionalWorkspaceCoordinator :
                 throw new InvalidOperationException("The workspace changed while its mutation was being staged.");
             }
 
+            // Register review ownership before publishing any review or approval request.
             _mutationWorkspaces[command.MutationSet.MutationSetId] = new MutationOwner(
                 command.MutationSet.WorkspaceId,
                 command.MutationSet.SessionId);

@@ -23,6 +23,7 @@ public static class MutationRiskCalculator
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(largeDiffThreshold);
 
+        // Classify both source and destination paths before combining risk with exact diff size.
         var fullRoot = Path.GetFullPath(repositoryRoot);
         var caseContext = new RepositoryPathCaseContext(fullRoot);
         var outsideRepository = false;
@@ -300,6 +301,7 @@ public sealed class MutationApprovalPolicyService : IMutationApprovalPolicy
                     "Mutations must stay inside the authorized repository and may not modify Git metadata.");
             }
 
+            // Apply authority-control exclusions and effective mutation scope to the contained path.
             fullPath = containedPath;
             var normalizedPath = Path.GetRelativePath(fullRoot, fullPath).Replace('\\', '/');
             var policy = _policyBinding?.Current;
@@ -324,6 +326,7 @@ public sealed class MutationApprovalPolicyService : IMutationApprovalPolicy
                 throw new MutationPolicyException("The effective security policy prohibits this mutation path.");
             }
 
+            // Reject secret-bearing paths independently of the selected approval policy.
             var fileName = Path.GetFileName(normalizedPath);
             var isSecretPath = normalizedPath.StartsWith(".threadsmith/secrets/", StringComparison.OrdinalIgnoreCase)
                 || fileName.Equals(".env", StringComparison.OrdinalIgnoreCase)

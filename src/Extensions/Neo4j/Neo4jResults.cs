@@ -26,6 +26,8 @@ internal static class Neo4jResults
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(execution);
+
+        // Compose the outcome-bearing envelope before applying presentation-only output bounds.
         var records = Nodes(execution.Records);
         var columns = Texts(execution.Columns);
         var statuses = Statuses(execution.Statuses);
@@ -47,6 +49,8 @@ internal static class Neo4jResults
             ["statuses"] = statuses,
             ["error"] = Error(execution.Failure),
         };
+
+        // Account for the complete serialized envelope before trimming retained presentation arrays.
         var truncated = execution.Truncated;
         var maximumBytes = MaximumOutputBytes(settings);
         if (ByteCount(payload) > maximumBytes)
@@ -66,6 +70,7 @@ internal static class Neo4jResults
             payload["returnedRows"] = records.Count;
         }
 
+        // Keep transaction failure, presentation truncation, and destination provenance distinct.
         return new ExtensionToolResult
         {
             Succeeded = execution.Failure is null,
@@ -103,6 +108,8 @@ internal static class Neo4jResults
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(sections);
+
+        // Render each section with its own completeness and source metadata.
         var reported = new JsonObject();
         var truncated = false;
         foreach (var section in sections)
@@ -111,6 +118,7 @@ internal static class Neo4jResults
             reported[section.Name] = section.ToJson();
         }
 
+        // Frame the section set with the fixed destination and limits of these observations.
         var payload = new JsonObject
         {
             ["schemaVersion"] = OutputSchemaVersion,
@@ -120,6 +128,8 @@ internal static class Neo4jResults
             ["note"] = "Declared sections come from server metadata. Observed sections describe sampled data and cannot prove that a label, property, or relationship does not exist. A missing section is not an empty schema.",
             ["sections"] = reported,
         };
+
+        // Trim whole section entries within the envelope budget while retaining explicit incompleteness.
         var maximumBytes = MaximumOutputBytes(settings);
         if (ByteCount(payload) > maximumBytes)
         {
@@ -150,6 +160,7 @@ internal static class Neo4jResults
             truncated = true;
         }
 
+        // A bounded schema report remains a successful report with separately declared truncation.
         return new ExtensionToolResult
         {
             Succeeded = true,

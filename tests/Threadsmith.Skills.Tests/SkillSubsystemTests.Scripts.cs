@@ -92,6 +92,8 @@ public sealed partial class SkillSubsystemTests
             SkillScriptAssets.PrepareAsync(plan, context, token),
             SkillScriptAssets.PrepareAsync(plan, context, token));
         Assert.Equal(Assert.Single(concurrent[0]), Assert.Single(concurrent[1]));
+
+        // Change package and session identities independently after confirming concurrent reuse.
         var otherPackage = plan with { Package = plan.Package with { Digest = new("sha256", new string('b', 64)) } };
         var otherSession = plan with { Request = plan.Request with { SessionId = SessionId.New() } };
         var maps = new[]
@@ -117,6 +119,8 @@ public sealed partial class SkillSubsystemTests
         await File.WriteAllTextAsync(destination, "2", token);
         await Assert.ThrowsAsync<InvalidDataException>(() => SkillScriptAssets.PrepareAsync(plan, context, token));
         Assert.Equal("2", await File.ReadAllTextAsync(destination, token));
+
+        // Remove the tampered copy before checking recreation from the unchanged package source.
         File.Delete(destination);
         Assert.Equal(map, Assert.Single(await SkillScriptAssets.PrepareAsync(plan, context, token)));
         Assert.Equal("1", await File.ReadAllTextAsync(destination, token));
@@ -235,6 +239,8 @@ public sealed partial class SkillSubsystemTests
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SkillScriptAssets.PrepareForWorkflowAsync(plan, context, cancelled.Token));
+
+        // A new invocation must revalidate staged bytes rather than reuse the workflow's cached mapping.
         await File.WriteAllTextAsync(destination, "2", token);
         await Assert.ThrowsAsync<InvalidDataException>(() => SkillScriptAssets.PrepareForWorkflowAsync(
             plan with { Request = plan.Request with { InvocationId = SkillInvocationId.New() } }, context, token));
@@ -365,6 +371,8 @@ public sealed partial class SkillSubsystemTests
         var destination = Path.Combine(package.PackageRoot, path);
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         File.WriteAllBytes(destination, bytes);
+
+        // Declare the written asset in the manifest using its exact byte length and digest.
         var manifestPath = Path.Combine(package.PackageRoot, "skill.json");
         var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
         manifest["assets"]!.AsArray().Add(new JsonObject

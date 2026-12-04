@@ -43,6 +43,7 @@ public sealed class JsonlModelExchangeLog
                 return;
             }
 
+            // Find the next numeric suffix among existing archives.
             var directory = Path.GetDirectoryName(_path) ?? Directory.GetCurrentDirectory();
             var prefix = Path.GetFileNameWithoutExtension(_path) + "_";
             var extension = Path.GetExtension(_path);
@@ -66,6 +67,7 @@ public sealed class JsonlModelExchangeLog
                 }
             }
 
+            // Validate each destination and advance past collisions without overwriting.
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -386,6 +388,8 @@ public sealed class LoggingModelProvider : IModelProvider, IModelRequestPreparat
         string? finishReason = null;
         ModelUsage? usage = null;
         List<ModelExchangeToolCallSummary> toolCalls = [];
+
+        // Observe provider failures at the enumeration boundary before forwarding chunks.
         await using var enumerator = _inner
             .StreamAsync(request, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
@@ -411,6 +415,7 @@ public sealed class LoggingModelProvider : IModelProvider, IModelRequestPreparat
                 break;
             }
 
+            // Accumulate response diagnostics and log each chunk before forwarding it.
             var chunk = enumerator.Current;
             textCharacters += chunk.Text?.Length ?? 0;
             reasoningCharacters += chunk.Reasoning?.Length ?? 0;
@@ -437,6 +442,7 @@ public sealed class LoggingModelProvider : IModelProvider, IModelRequestPreparat
             yield return chunk;
         }
 
+        // Emit terminal success records only after normal stream completion.
         await _log.AppendResponseSummaryAsync(
             request.RunId,
             request.ToolContinuationRound,

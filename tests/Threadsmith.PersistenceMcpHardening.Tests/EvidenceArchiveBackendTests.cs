@@ -100,6 +100,8 @@ public static class EvidenceArchiveBackendTests
         Assert.Null(await archive.FindEvidenceAsync(first.SessionId, first.EvidenceId, ct));
         Assert.False(await archive.DeleteAsync(firstRecord.ContentHash, ct));
         Assert.Equal("beta", (await archive.ReadEvidencePageAsync(secondRecord, 2, 2, 1, cancellationToken: ct))?.Content);
+
+        // Release the final owner before checking that the shared body can be deleted.
         await archive.ReleaseEvidenceSessionAsync(second.SessionId, ct);
         Assert.True(await archive.DeleteAsync(secondRecord.ContentHash, ct));
     }

@@ -28,6 +28,7 @@ internal static class AnthropicRequestPreparer
     /// <summary>Provides the bounded native protocol operation or metadata for this adapter.</summary>
     internal static ModelRequestPreparationResult Prepare(ModelStreamRequest request, ModelProfile profile, AnthropicModelCompatibility compatibility, string providerId)
     {
+        // Prepare without image bytes and bind replay to the current provider authority.
         request = request with { ImageData = new Dictionary<string, ReadOnlyMemory<byte>>() };
         AnthropicReplayIdentity.Validate(request, profile, compatibility, providerId);
         var capabilities = new ModelCacheCapabilities
@@ -37,6 +38,8 @@ internal static class AnthropicRequestPreparer
             MinimumCacheablePrefixTokens = compatibility.MinimumCacheableTokens ?? 0,
             ReportsCachedTokens = true,
         };
+
+        // Estimate canonical history, tools, instructions, and retained replay in token units.
         var messages = request.Messages.Count > 0 ? request.Messages
             : [new ModelMessage { Role = ModelMessageRole.User, SectionId = "legacy-input", Content = [new() { Content = request.Input }] }];
         var stableMessageCount = request.Layout?.StablePrefixMessageCount
@@ -88,10 +91,13 @@ internal static class AnthropicRequestPreparer
             breakpoints.Add(new ModelCacheBreakpoint(ModelCacheBreakpointClass.RequestTail, -1));
         }
 
+        // Serialize the admitted native cache projection for a deterministic wire identity.
         var plan = new ModelCachePlan(breakpoints.AsReadOnly());
         var projected = request with { CacheCapabilities = capabilities, CachePlan = plan };
         var body = AnthropicRequestMapper.CreateBody(projected, profile, compatibility);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(body);
+
+        // Add native framing allowances and clear temporary wire bytes on every exit.
         try
         {
             // Native schema projection may expand the supplied schema. Count the projected output contract in token units.

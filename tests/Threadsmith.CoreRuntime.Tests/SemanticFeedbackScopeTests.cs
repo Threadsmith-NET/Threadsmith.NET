@@ -39,6 +39,7 @@ public static class SemanticFeedbackScopeTests
         Assert.DoesNotContain("Findings shown are bounded", text, StringComparison.Ordinal);
         Assert.DoesNotContain("limited findings", disclosure.Summary, StringComparison.Ordinal);
 
+        // Project finalized evidence separately to verify both producers survive consolidation.
         var finalized = new DiagnosticObserved(SessionId.New(), DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Feedback") { EditAnalysis = analysis };
         var (combinedText, combinedDisclosure) = Project(finalized);
         Assert.Contains("CS0001", combinedText, StringComparison.Ordinal);
@@ -92,6 +93,7 @@ public static class SemanticFeedbackScopeTests
     {
         var diagnostics = new StubBoundedReadDiagnostics(analyzer);
         var analysis = CleanAnalysis() with { Diagnostics = diagnostics };
+
         // A failed operation supplies its own header role, isolating the display enumeration from severity scans.
         var completed = Completion(analysis, analyzer) with { Outcome = SemanticCheckOutcome.Failed };
         var started = new SemanticCheckStarted(completed.SessionId, completed.OccurredAt, completed.RunId, completed.SemanticCheckId, completed.Phase, completed.CheckName);

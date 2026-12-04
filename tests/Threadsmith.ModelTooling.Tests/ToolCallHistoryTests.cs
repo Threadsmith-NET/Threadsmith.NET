@@ -139,6 +139,7 @@ public static class ToolCallHistoryTests
             history.ObserveResult(tool.Definition, request.ArgumentsJson, invalid);
             Assert.False(new ToolCallHistory(history).TryAdd(tool.Definition, request.ArgumentsJson));
 
+            // Correct the arguments and repeat successful reads across a file-content change.
             request = request with { ArgumentsJson = "{\"path\":\"guardrails.md\"}" };
             foreach (var content in new[] { "original", "edited" })
             {

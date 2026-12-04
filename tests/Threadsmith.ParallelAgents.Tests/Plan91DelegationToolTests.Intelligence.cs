@@ -73,6 +73,7 @@ public sealed partial class Plan91DelegationToolTests
             Assert.Throws<UnauthorizedAccessException>(() => factory.Create(input, context));
         }
 
+        // Apply the same coverage gate through ordinary invocation as well as plan construction.
         await using var events = new DomainEventStream();
         var pipeline = new ToolInvocationPipeline(
             registry,
@@ -146,12 +147,15 @@ public sealed partial class Plan91DelegationToolTests
                 Context = child,
                 Phase = RunPhase.EvidenceCollection,
             };
+
             // Read independently owned source through the ordinary tool pipeline.
             request = request with { Context = child with { RepositoryPath = sourceDirectory } };
             var childRead = await pipeline.InvokeAsync(request, ct);
             Assert.True(childRead.Succeeded, childRead.Error);
             Assert.Contains("investigator fixture", childRead.ResultJson, StringComparison.Ordinal);
             Assert.Equal(0, intelligence.SourceObservations);
+
+            // Read the same source as the parent to distinguish receipt ownership from read access.
             var parentRead = await pipeline.InvokeAsync(
                 request with
                 {
@@ -173,6 +177,7 @@ public sealed partial class Plan91DelegationToolTests
             Assert.False(deniedMemory.Succeeded);
             Assert.Equal(0, memory.Executions);
 
+            // Recover retained child evidence only within its original run and evidence allowlist.
             var evidence = new EvidenceStore(events, new SecretOutputSanitizer());
             var evidenceId = EvidenceId.New();
             await evidence.AddAsync(

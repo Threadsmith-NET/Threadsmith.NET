@@ -208,6 +208,7 @@ internal sealed class McpBoundedHttpResponseHandler : DelegatingHandler
                     throw new InvalidDataException("The MCP HTTP response exceeds the host wire bound.");
                 }
 
+                // SSE blank lines reset the event budget; ordinary responses retain one cumulative budget.
                 if (!_resetAtSseEventBoundary)
                 {
                     continue;

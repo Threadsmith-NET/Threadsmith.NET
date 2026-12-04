@@ -31,11 +31,15 @@ public sealed class AnthropicRequestMapperTests
             Messages = tool ? [TestAnthropic.Message(ModelMessageRole.User, "question", "inspect"), TestAnthropic.Message(ModelMessageRole.Assistant, "call", "{}", "call-image", "lookup"), message] : [message],
             ResolveImageAsync = (_, _) => Task.FromResult<ReadOnlyMemory<byte>>(bytes),
         };
+
+        // Isolate image token accounting by comparing the same request without pixel parts.
         var prepared = AnthropicRequestPreparer.Prepare(request, profile, TestAnthropic.Compatibility(), "provider");
         var withoutImages = request with { Messages = request.Messages.Select(item => item with { Content = item.Content.Where(part => part.Image is null).ToArray() }).ToArray() };
         var textOnly = AnthropicRequestPreparer.Prepare(withoutImages, profile, TestAnthropic.Compatibility(), "provider");
         Assert.Equal(ModelImages.EstimateTokens(image), prepared.WireEstimate.WireInputTokens - textOnly.WireEstimate.WireInputTokens);
         Assert.Equal(prepared.WireEstimate.WireInputTokens, prepared.WireEstimate.Components.Sum(item => item.Tokens));
+
+        // Inspect submitted native content independently of the preparation estimate.
         await TestAnthropic.CollectAsync(provider, request);
         var body = Assert.Single(handler.Requests);
         Assert.Contains(Convert.ToBase64String(bytes), body.GetRawText(), StringComparison.Ordinal);
@@ -215,6 +219,8 @@ public sealed class AnthropicRequestMapperTests
             [.. prepared.WireEstimate.Components
                 .Where(item => item.Category is "System prompt" or "Repository instructions" or "Tools" or "Conversation instructions")
                 .Select(item => item.Label)]);
+
+        // Removing cache controls must leave the same native payload as disabling caching.
         var uncached = AnthropicRequestMapper.CreateBody(projected, TestAnthropic.Profile(), compatibility with { PromptCachingEnabled = false });
         RemoveCacheControls(body);
         Assert.True(JsonNode.DeepEquals(body, uncached));
@@ -307,12 +313,15 @@ public sealed class AnthropicRequestMapperTests
 
         var chunks = await TestAnthropic.CollectAsync(new AnthropicModelProvider(client, TestAnthropic.Profile(true), "key", TestAnthropic.Compatibility(true), "instance", timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow)), request);
         var continuation = BindContinuation(request, chunks);
+
+        // Repeated preparation must charge retained output once without accumulating allowances.
         var prepared = AnthropicRequestPreparer.Prepare(continuation, TestAnthropic.Profile(true), TestAnthropic.Compatibility(true), "instance");
         var repeated = AnthropicRequestPreparer.Prepare(continuation with { WireEstimate = prepared.WireEstimate }, TestAnthropic.Profile(true), TestAnthropic.Compatibility(true), "instance");
         Assert.Equal(25, prepared.WireEstimate.Components.Single(item => item.Id == "retained-allowance").Tokens);
         Assert.Equal(prepared.WireEstimate.WireInputTokens, prepared.WireEstimate.Components.Sum(item => item.Tokens));
         Assert.Equal(prepared.WireEstimate.WireInputTokens, repeated.WireEstimate.WireInputTokens);
 
+        // Changing display preference must preserve exact signed replay and tool-result correlation.
         await TestAnthropic.CollectAsync(new AnthropicModelProvider(client, TestAnthropic.Profile(true), "key", TestAnthropic.Compatibility(true), "instance", timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow)), continuation with { IncludeReasoningText = false });
         var second = handler.Requests[1];
         var messages = second.GetProperty("messages");
@@ -520,6 +529,8 @@ public sealed class AnthropicRequestMapperTests
         var continuation = BindContinuation(request, first);
         var retained = Assert.Single(state.Responses);
         var byteCount = retained.ByteCount;
+
+        // Exercise abandonment or failure while the host retains the earlier completed response.
         if (failure == "dispose")
         {
             await using var iterator = provider.StreamAsync(continuation).GetAsyncEnumerator();
@@ -539,6 +550,8 @@ public sealed class AnthropicRequestMapperTests
         Assert.Equal(byteCount, retained.ByteCount);
         Assert.True(byteCount > 0);
         Assert.Equal(25, state.RetainedOutputTokens);
+
+        // Retry with a correction and verify that the original signed response is still replayed.
         var corrected = continuation with { Messages = [.. continuation.Messages, TestAnthropic.Message(ModelMessageRole.User, "correction", "Complete the response.")] };
         var final = await TestAnthropic.CollectAsync(provider, corrected);
         Assert.Equal("corrected", string.Concat(final.Select(chunk => chunk.Text)));
@@ -586,6 +599,8 @@ public sealed class AnthropicRequestMapperTests
         var round = request.ToolContinuationRound;
         state.BindToolCall(round, 0, "host_one");
         state.BindToolCall(round, 1, "host_two");
+
+        // Seal host-visible history with results deliberately reversed from tool-call order.
         ModelMessage[] messages =
         [
             .. request.Messages,

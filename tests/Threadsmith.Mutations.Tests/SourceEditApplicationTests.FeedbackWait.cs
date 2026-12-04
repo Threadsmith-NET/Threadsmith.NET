@@ -82,6 +82,7 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(pending, edits.TakeFeedback(fixture.SessionId, first));
         Assert.Null(edits.TakeFeedback(fixture.SessionId, second));
 
+        // Install a newer revision during the first reader's lookup and let the competing run claim it.
         var older = CreateCleanCompletionAnalysis(analyzer) with { Obsolete = obsolete };
         var newer = pending with { Revision = older.Revision + 1 };
         analyzer.Publish(older);
@@ -94,6 +95,8 @@ public sealed partial class SourceEditApplicationTests
         };
         Assert.Null(edits.TakeFeedback(fixture.SessionId, first));
         Assert.Equal(newer, competing);
+
+        // Transfer the final revision between runs only through explicit review deferral.
         var final = CreateCleanCompletionAnalysis(analyzer) with { NewErrors = 1 };
         analyzer.Publish(final);
         Assert.Equal(final, await edits.WaitForFinalFeedbackAsync(fixture.SessionId, first, ct));
@@ -191,6 +194,7 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(fixture.RunId.Value, entry.Properties["RunId"]);
         Assert.Equal("class Changed { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
 
+        // Restore lookup after recording the failure and verify later feedback remains recoverable.
         analyzer.BeforeRead = null;
         var recovered = CreateCleanCompletionAnalysis(analyzer);
         analyzer.Publish(recovered);

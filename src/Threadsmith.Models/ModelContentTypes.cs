@@ -29,6 +29,7 @@ public sealed class ModelContentTypesJsonConverter : JsonConverter<ModelContentT
             throw new JsonException("Content types must be named flags, for example 'Text, Image'.");
         }
 
+        // Parse only the supported named flags before validating their combined content policy.
         var names = reader.GetString()?.Split(',', StringSplitOptions.TrimEntries) ?? [];
         var result = ModelContentTypes.None;
         foreach (var name in names)

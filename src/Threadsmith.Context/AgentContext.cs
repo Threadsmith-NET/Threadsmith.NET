@@ -62,6 +62,7 @@ public sealed class AgentContextAssembler
 
         assignment = frozenAssignment;
 
+        // Select parent evidence within the frozen assignment's sensitivity and context budgets.
         var maximumTokens = assignment.Budget.EnforceLimits
             ? (int)Math.Min(assignment.Budget.ModelTokens, int.MaxValue)
             : int.MaxValue;
@@ -88,6 +89,7 @@ public sealed class AgentContextAssembler
                     continue;
                 }
 
+                // Recheck ownership, eligibility, and content identity after recovering the candidate payload.
                 var evidence = await _evidence.FindCandidateAsync(candidate, cancellationToken);
                 if (evidence?.IsStale != false
                     || evidence.SessionId != plan.Provenance.SessionId
@@ -253,6 +255,7 @@ public sealed class AgentFindingAdmission
             }
         }
 
+        // Project only the fully validated finding set into provenance-linked parent evidence.
         return findings.Findings.Select(finding =>
             new Evidence
             {

@@ -29,6 +29,7 @@ public sealed partial class SessionApplication
                 throw new InvalidOperationException("The repository changed during history collection.");
             }
 
+            // Resolve the enabled built-in history registration under the freshly checked repository context.
             context = current with { IntelligenceRun = intelligence, OperationScope = context.OperationScope };
             var snapshot = ConversationToolAvailability.CreateSnapshot(
                 _toolPipeline, _toolRegistry, registration.SessionId, runId, context, toolsWithheld: false);
@@ -60,6 +61,7 @@ public sealed partial class SessionApplication
                 continue;
             }
 
+            // Retain provenance and evidence before accepting the page into compactable conversation state.
             var sources = new List<ActiveTurnSourceReference>
             {
                 new(ActiveTurnSourceKind.ToolInvocation, result.ToolInvocationId.Value.ToString("D"), 0),

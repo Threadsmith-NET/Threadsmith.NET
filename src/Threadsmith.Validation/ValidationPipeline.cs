@@ -113,6 +113,7 @@ public sealed class ValidationPipeline
                 "Validation evidence, build request, and mutation set must share one immutable baseline identity.");
         }
 
+        // Collect build or semantic evidence against the admitted immutable baseline.
         var buildRequired = RequiresBuildValidation(request.Stages);
         var build = buildRequired
             ? await _buildExecutor.ExecuteAsync(request, cancellationToken)
@@ -126,6 +127,8 @@ public sealed class ValidationPipeline
                 "semantic post-mutation diagnostics",
                 baselineCapture,
                 cancellationToken);
+
+        // Classify and correlate current diagnostics before publishing the applicable observations.
         var currentDiagnostics = semanticResult.Diagnostics;
         var classified = DiagnosticClassifier.Classify(
             baselineCapture,
@@ -151,6 +154,8 @@ public sealed class ValidationPipeline
         var hasClassifiedBuildErrors = correlated.Any(diagnostic =>
             diagnostic.Severity == DiagnosticSeverity.Error);
         var buildStageCompleted = !buildRequired || build.Succeeded || hasClassifiedBuildErrors;
+
+        // Run configured tests only after prerequisite validation completes; otherwise retain the skip reason.
         var testsRequired = request.Stages.Contains(MutationValidationStage.Tests);
         TestValidationResult tests;
         if (build.Succeeded && testsRequired && semanticResult.Completed)
@@ -221,6 +226,7 @@ public sealed class ValidationPipeline
             };
         }
 
+        // Combine validation completion, diagnostics, approvals, and final-diff evidence for acceptance.
         var gate = AcceptanceGate.Evaluate(new AcceptanceGateRequest
         {
             Diagnostics = correlated,
@@ -271,6 +277,7 @@ public sealed class ValidationPipeline
             }
             else
             {
+                // Scope semantic diagnostics to affected projects and changed source paths.
                 string[] projectPaths = [.. request.Projects
                     .Select(project => project.FilePath)
                     .Distinct(StringComparer.OrdinalIgnoreCase)];
@@ -306,6 +313,7 @@ public sealed class ValidationPipeline
             result = CreateUnavailableSemanticResult(request, exception.Message);
         }
 
+        // Publish terminal semantic status using baseline-aware blocking classification.
         var outcome = DetermineSemanticCheckOutcome(
             request,
             result,

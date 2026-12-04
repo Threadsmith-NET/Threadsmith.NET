@@ -51,6 +51,8 @@ public sealed class InterruptedCreationRecoveryTests
         Assert.Equal(fixture.Creations[0].Bytes, await File.ReadAllBytesAsync(fixture.PathOf("First.cs"), ct));
         var firstTimestamp = File.GetLastWriteTimeUtc(fixture.PathOf("First.cs"));
         Assert.False(File.Exists(fixture.PathOf("Second.cs")));
+
+        // Resume only the missing creation without republishing the completed endpoint.
         Assert.Equal(MutationEffectReconciliation.Applied, await fixture.Workspace.RecoverMissingCreationsAsync(fixture.Snapshot, fixture.Creations, fixture.SessionId, ct));
         Assert.Equal(firstTimestamp, File.GetLastWriteTimeUtc(fixture.PathOf("First.cs")));
         Assert.Equal(2, observer.Publications);
@@ -268,6 +270,8 @@ public sealed class InterruptedCreationRecoveryTests
                 MaximumTrust = RepositoryTrustLevel.TrustedMutation,
                 MutationRoots = [root],
             });
+
+            // Bind the recovery workspace to the current policy while deferring content capture.
             var policy = approvalPolicy ?? new MutationApprovalPolicyService(policyBinding: binding);
             var baseline = new WorkspaceBaseline(WorkspaceId.New(), root, DateTimeOffset.UtcNow, [], TrustLevel: RepositoryTrustLevel.TrustedMutation, ProhibitedPaths: prohibited)
             {

@@ -311,6 +311,7 @@ internal sealed class ToolConflictPlanner
             return false;
         }
 
+        // Honor every participating registration's source cap, not just the incoming call's cap.
         var source = ToolConcurrencyScope.Create(planned.Registration.Source, planned.Registration.Tool.Definition.Id);
         PlannedToolInvocation[] sameSource = [.. wave.Where(existing => existing.Registration is { } registration
             && ToolConcurrencyScope.Create(registration.Source, registration.Tool.Definition.Id) == source)];

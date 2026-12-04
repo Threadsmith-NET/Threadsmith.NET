@@ -131,6 +131,7 @@ public sealed class DotNetInventoryService : IDotNetInventoryService
                 $"Project file is missing or exceeds 1 MiB: {ToRelative(repositoryRoot, projectPath)}."));
         }
 
+        // Backfill loaded package identities without replacing versions found in the project file.
         foreach (var package in semantic.PackageReferences.Where(package => !string.IsNullOrWhiteSpace(package)))
         {
             var source = centralVersions.ContainsKey(package)

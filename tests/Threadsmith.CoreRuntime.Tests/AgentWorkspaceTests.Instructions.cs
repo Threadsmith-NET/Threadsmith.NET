@@ -38,6 +38,8 @@ public static partial class AgentWorkspaceTests
             await projection.ObserveAsync(new ToolInvocationCompleted(session, DateTimeOffset.UtcNow, start.ToolInvocationId, true), ct);
             Assert.Empty(sink.Output);
             Assert.Empty(sink.Agents[^1].ToolActivities);
+
+            // Release the queued presentation only after its instruction preamble is available.
             await projection.ObserveAsync(Instructions(target), ct);
         }
 
@@ -137,6 +139,8 @@ public static partial class AgentWorkspaceTests
         }
 
         Assert.Equal(originalLines, stopped.Transcript.Lines);
+
+        // Retain the selected stopped view until the next stopped generation forces eviction.
         var next = Snapshot(target with { RunId = RunId.New(), Generation = 2 }, "Next");
         views.Update(next);
         Assert.Same(stopped, views.Selected);
@@ -288,6 +292,8 @@ public static partial class AgentWorkspaceTests
                 var stopped = child with { State = AgentRunStatus.Completed, Revision = 2 };
                 await surface.PresentAgentAsync(stopped, token);
                 await backend.WaitForOutputAsync("[stopped]", token);
+
+                // Exercise both dismissal paths before returning to MAIN's saved draft.
                 if (newTurn)
                 {
                     await surface.BeginUserTurnAsync(session, token);

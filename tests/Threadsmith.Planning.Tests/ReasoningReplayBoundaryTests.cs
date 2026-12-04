@@ -36,6 +36,8 @@ public static class ReasoningReplayBoundaryTests
         {
             Messages = rewritten.Messages.Where(message => message.Role != ModelMessageRole.Tool).ToArray(),
         }));
+
+        // Adopt the valid rewrite before checking replay and its new history fence.
         using var accepted = fixture.State.CreateHistoryRewrite(original, rewritten);
         fixture.State.AdoptHistoryRewrite(accepted);
         Assert.Equal(0, envelope.ByteCount);
@@ -157,6 +159,8 @@ public static class ReasoningReplayBoundaryTests
         Assert.Equal(prepared.Preparation!.WireDigest, repeated.Preparation!.WireDigest);
         Assert.Equal(prepared.WireEstimate.WireInputTokens, prepared.WireEstimate.Components.Sum(item => item.Tokens));
         Assert.Equal(prepared.WireEstimate.WireInputTokens, ModelRequestAdmissionEstimator.Estimate(prepared).InputTokens);
+
+        // Compare one-token-short rejection with admission at the exact replay-inclusive capacity.
         var boundaryProfile = fixture.Context.Profile with { ContextWindow = (int)prepared.WireEstimate.TotalCapacityTokens };
         Assert.True(neutral.TotalCapacityTokens < boundaryProfile.ContextWindow);
         var tooSmall = fixture.Definition.Registration.CreateProvider(fixture.Context with { Profile = boundaryProfile with { ContextWindow = boundaryProfile.ContextWindow - 1 } });
@@ -422,6 +426,7 @@ public static class ReasoningReplayBoundaryTests
                 }
             }
 
+            // Bind the retained response to host tool history before sealing the continuation.
             Assert.Single(State.Responses);
             State.BindToolCall(0, 0, "host-call");
             var next = WithCapacity(request with

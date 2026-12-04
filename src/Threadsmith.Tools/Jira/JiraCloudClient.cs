@@ -80,6 +80,7 @@ public sealed class JiraCloudClient
             throw new ToolExecutionException("Jira returned an unexpected response format.");
         }
 
+        // Bound the complete response before parsing JSON or projecting description content.
         await using var content = await response.Content.ReadAsStreamAsync(cancellationToken);
         await using var buffer = new MemoryStream();
         var bytes = new byte[8192];
@@ -200,6 +201,7 @@ public sealed class JiraCloudClient
             throw new ToolExecutionException("Jira returned issue data without a description field.");
         }
 
+        // Project the description separately from issue attribution, preserving explicit coverage limitations.
         JiraDescriptionResult projected;
         try
         {

@@ -39,6 +39,7 @@ public static class PolicyCompiler
             Validate(user, PolicySource.User);
         }
 
+        // Bind every declared platform and shell compilation to the same source revision.
         configurationRevision = PolicyJson.Fingerprint(new { machine, user });
         PolicyDocument?[] documents = [baseline, machine, user];
         var profiles = ImmutableDictionary.CreateBuilder<string, PolicySnapshot>(StringComparer.Ordinal);
@@ -83,6 +84,7 @@ public static class PolicyCompiler
             }
         }
 
+        // Validate the merged override graph before withholding ordinary rules for an unknown shell.
         ValidateOverrides(rules);
         if (!foundShell)
         {
@@ -94,6 +96,7 @@ public static class PolicyCompiler
             throw new InvalidDataException("PolicyDuplicateEnforcedId");
         }
 
+        // Freeze deterministic rule order and identity, then prepare the snapshot's evaluation index.
         var ordinary = rules.Values.OrderBy(rule => rule.Id, StringComparer.Ordinal).ToImmutableArray();
         var constraints = enforced.OrderBy(rule => rule.Id, StringComparer.Ordinal).ToImmutableArray();
         var fingerprint = PolicyJson.Fingerprint(new { platform, shell, ordinary, constraints, closed });
@@ -118,6 +121,7 @@ public static class PolicyCompiler
                 sources[rule.Id] = source.ToString();
             }
 
+            // Accumulate machine constraints independently of replaceable ordinary rules and user grants.
             enforced.AddRange(profile.Enforced);
             closed |= profile.RequireEnforcedMatch;
             if (source == PolicySource.User)

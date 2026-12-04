@@ -29,19 +29,23 @@ public sealed class ScriptTools
     /// <summary>Invokes one tool using its ordinary JSON argument schema.</summary>
     public async Task<ScriptToolReply> InvokeAsync(string toolId, string argumentsJson)
     {
+        // Admit only a bounded sequential exchange for this script invocation.
         _cancellationToken.ThrowIfCancellationRequested();
         if (Interlocked.Increment(ref _attempts) > ScriptWorkerProtocol.Attempts || Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
         {
             return new(false, null, false, "Limit", "Tool request limit reached or another request is outstanding.");
         }
 
+        // Release exchange admission on every outcome, including rejected requests and failed replies.
         try
         {
+            // Require a supplied transport, captured tool availability, and bounded argument bytes.
             if (_input is null || _output is null || !Available.Contains(toolId, StringComparer.Ordinal) || argumentsJson is null || Encoding.UTF8.GetByteCount(argumentsJson) > ScriptWorkerProtocol.ArgumentBytes)
             {
                 return new(false, null, false, "Denied", "Tool unavailable or arguments too large.");
             }
 
+            // Send one framed request and accept only its matching bounded host reply.
             var sequence = ++_sequence;
             await ScriptWorkerProtocol.WriteAsync(_output, ScriptFrameKind.Request, sequence, JsonSerializer.Serialize(new ScriptToolRequest(toolId, argumentsJson)), (6 * ScriptWorkerProtocol.ArgumentBytes) + 4096, _cancellationToken);
             var frame = await ScriptWorkerProtocol.ReadAsync(_input, sequence, kind => kind == ScriptFrameKind.Reply ? (6 * ScriptWorkerProtocol.ResultBytes) + 4096 : -1, _cancellationToken);

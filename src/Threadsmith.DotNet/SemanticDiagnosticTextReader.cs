@@ -34,6 +34,7 @@ internal static class SemanticDiagnosticTextReader
                         matches = buffer.AsSpan(0, count).SequenceEqual(buffer.AsSpan(BufferCharacters, count));
                     }
 
+                    // Allocate replacement text only at the first difference, recovering the matching prefix once.
                     if (!matches)
                     {
                         changed = new StringBuilder();

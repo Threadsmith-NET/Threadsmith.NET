@@ -60,6 +60,8 @@ public static class ToolAdmissionDeadlineTests
         {
             await blocker.Entered.Task.WaitAsync(ct);
             await clock.TimerRegistered.Task.WaitAsync(ct);
+
+            // Advance the admission deadline while the first invocation still holds the queue.
             clock.Advance(TimeSpan.FromSeconds(expire ? 6 : 4));
             if (expire)
             {
@@ -185,6 +187,7 @@ public static class ToolAdmissionDeadlineTests
                 }
             }
 
+            // Invoke callbacks outside the clock lock after claiming the due timers.
             foreach (var timer in due)
             {
                 timer.Fire();

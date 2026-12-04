@@ -71,9 +71,11 @@ public sealed partial class DeployedPromptLoaderTests
         var loader = await catalog.LoadAsync();
         var expectedRendered = ReplaceMarkersOnce(original, values);
 
+        // Remove the deployed source after capturing the expected cached content.
         catalog.WriteText(definition.FileName, "changed-on-disk");
         Directory.Delete(catalog.PromptRoot, recursive: true);
 
+        // Hold every reader at a shared gate before mixing cached retrieval and rendering.
         const int readerCount = 6;
         var readersEntered = 0;
         var allReadersEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -27,9 +27,13 @@ internal static class ApplicationComposition
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Read trusted compatibility ceilings and the effective discovery preferences.
         const string section = "skills:claudeLimits";
         var trusted = trustedConfiguration.GetSection(section).Get<ClaudeSkillCompatibilityOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         var effective = configuration.GetSection(section).Get<ClaudeSkillCompatibilityOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? trusted;
+
+        // Repository preferences may narrow each bound but cannot raise the host ceiling.
         return new()
         {
             MaximumRoots = Math.Min(effective.MaximumRoots, trusted.MaximumRoots),
@@ -46,9 +50,13 @@ internal static class ApplicationComposition
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Bind trusted and effective catalog bounds independently.
         const string section = "skills:catalogLimits";
         var trusted = trustedConfiguration.GetSection(section).Get<SkillCatalogOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         var effective = configuration.GetSection(section).Get<SkillCatalogOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? trusted;
+
+        // Intersect every catalog resource preference with its trusted ceiling.
         return new()
         {
             MaximumManifestBytes = Math.Min(effective.MaximumManifestBytes, trusted.MaximumManifestBytes),
@@ -72,9 +80,13 @@ internal static class ApplicationComposition
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Bind trusted and effective schema-validation bounds independently.
         const string section = "skills:schemaLimits";
         var trusted = trustedConfiguration.GetSection(section).Get<SkillSchemaOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         var effective = configuration.GetSection(section).Get<SkillSchemaOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? trusted;
+
+        // Keep every effective schema bound within its trusted host ceiling.
         return new()
         {
             MaximumSchemaBytes = Math.Min(effective.MaximumSchemaBytes, trusted.MaximumSchemaBytes),
@@ -93,9 +105,13 @@ internal static class ApplicationComposition
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Read trusted installation ceilings and effective archive preferences.
         const string section = "skills:installerLimits";
         var trusted = trustedConfiguration.GetSection(section).Get<SkillInstallerOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         var effective = configuration.GetSection(section).Get<SkillInstallerOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? trusted;
+
+        // Bound archive size, extracted bytes, and file count by trusted limits.
         return new()
         {
             MaximumArchiveBytes = Math.Min(effective.MaximumArchiveBytes, trusted.MaximumArchiveBytes),
@@ -107,10 +123,13 @@ internal static class ApplicationComposition
     /// <summary>Creates the shared context assembler, session state, governed mutation path, and dispatcher.</summary>
     internal static async Task<ApplicationServices> CreateAsync(ApplicationCompositionInputs inputs, SemanticStartupProgress? startupProgress = null, CancellationToken cancellationToken = default)
     {
+        // Create the locally owned embedding resources before composing their consumers.
         ArgumentNullException.ThrowIfNull(inputs);
         var embeddings = new LocalTextEmbeddingGenerator(inputs.Host.Configuration.GetValue("embeddings:disposalTimeoutMilliseconds", 10000));
         LocalTextCrossEncoder? reranker = null;
         HybridRepositoryMemoryRetriever? memoryRetriever = null;
+
+        // Transfer inference resources only with a complete result; otherwise unwind partial creation.
         try
         {
             reranker = new LocalTextCrossEncoder(GetRerankerCpuThreads(inputs.Host.Configuration), inputs.Host.Configuration.GetValue("reranking:disposalTimeoutMilliseconds", 10000));
@@ -147,11 +166,13 @@ internal static class ApplicationComposition
         ITransactionalWorkspaceResolver? resolver,
         WorkspaceId? workspaceId)
     {
+        // A missing resolver or workspace leaves no transactional baseline to inspect.
         if (resolver is null || workspaceId is null)
         {
             return null;
         }
 
+        // A workspace not yet registered for mutation also has no baseline.
         try
         {
             return resolver.GetWorkspace(workspaceId.Value).Baseline;
@@ -240,6 +261,8 @@ internal static class ApplicationComposition
         var trustedProviderInstructionResolver = new ModelProviderInstructionResolver(
             integration.Models.TrustedCatalog,
             host.PromptLoader);
+
+        // Capture conversation, prompt-append, and repository-instruction context preferences.
         var conversationPolicy = host.Configuration
             .GetSection("context:conversation")
             .Get<ConversationContextPolicy>() ?? new ConversationContextPolicy();
@@ -255,6 +278,8 @@ internal static class ApplicationComposition
             PromptAppendFiles = promptAppendFiles,
             Conversation = conversationPolicy,
         };
+
+        // Initialize repository memory and intelligence against the current repository binding.
         var memoryOptions = new RepositoryMemoryConfiguration(host.Configuration, host.TrustedConfiguration, host.Paths.RepositoryRoot);
         var intelligence = new RepositoryIntelligenceMonitor(
             persistence.RepositoryMemoryStore,
@@ -286,6 +311,7 @@ internal static class ApplicationComposition
                 "context:repositoryMemory is retired and ignored. Configure tools:config:memories:MaxNumberOfRepoMemories (20) and Recall:MaximumResults (3), and Recall:SemanticMinimum (0.47) instead.");
         }
 
+        // Activate transient scratchpad storage before exposing it to context or tool consumers.
         var scratchpad = new ScratchpadLifecycle(
             host.ConfigurationArguments,
             (IConfigurationRoot)host.Configuration,
@@ -306,6 +332,7 @@ internal static class ApplicationComposition
             throw;
         }
 
+        // Compose one context assembler with deferred skill availability and shared evidence sources.
         SkillApplication? skillApplication = null;
         var contextAssembler = new ContextAssembler(
             persistence.EvidenceStore,
@@ -333,6 +360,8 @@ internal static class ApplicationComposition
         var usage = new SessionUsageProjection();
         var agentDisplay = new AgentDisplayStream(host.ExecutionLimits);
         var repositoryMemoryApplication = new RepositoryMemoryApplication(memoryService, memoryOptions);
+
+        // Resolve trusted compaction policy and any dedicated auxiliary model before building the compactor.
         var activeTurnCompactionPolicy = CreateActiveTurnCompactionPolicy(
             host.TrustedConfiguration);
         var activeTurnCompactionModelProfile = ModelComposition.ResolveActiveTurnCompactionProfile(
@@ -370,6 +399,8 @@ internal static class ApplicationComposition
                 host.PromptLoader),
             activeTurnCompactionPolicy,
             host.PromptLoader);
+
+        // Coordinate conversation inspection, mutation approval, steering, and clarification over shared state.
         var conversationContextApplication = new ConversationContextApplication(contextAssembler, usage);
         var approvalPolicy = new MutationApprovalPolicyService(
             host.Configuration,
@@ -420,6 +451,8 @@ internal static class ApplicationComposition
                 semantic.SemanticEngines),
             tools.HookCoordinator,
             host.PolicyBinding);
+
+        // Use the same transactional coordinator and semantic feedback path for governed source edits.
         var sourceEdits = new SourceEditApplication(
             mutationCoordinator,
             mutationCoordinator,
@@ -439,6 +472,8 @@ internal static class ApplicationComposition
             editAnalysisOptions: host.OperationalLimits.Semantic.EditAnalysis,
             logger: host.LoggerFactory.CreateLogger<SourceEditApplication>());
         var sourceEditTool = new SourceEditTool(sourceEdits, host.PromptLoader, host.OperationalLimits.Workspace);
+
+        // Compose the main session loop over shared context, tools, models, and mutation authority.
         var sessionApplication = new SessionApplication(
             host.Events,
             integration.Models.Provider,
@@ -467,6 +502,7 @@ internal static class ApplicationComposition
             budgetFactory: host.Budget.CreateScope,
             userUrlIntake: async (sessionId, runId, messageId, rawMessage, cancellationToken) =>
             {
+                // Respect current tool availability and any fresh-message consent requirement.
                 if (!tools.ToolStateManager.IsEnabled("web_fetch")
                     || tools.ToolStateManager.RequiresCurrentMessageUrlConsent())
                 {
@@ -477,6 +513,8 @@ internal static class ApplicationComposition
                 var state = await host.Projections.GetAsync<SessionProjection>(
                     key,
                     cancellationToken);
+
+                // Issue URL grants against the current session's captured repository authority.
                 var invocationContext = CreateToolInvocationContext(host, state, scratchpad);
                 return tools.WebFetchAuthorization.IssueCurrentUserMessageUrls(
                     invocationContext.RepositoryPath,
@@ -525,6 +563,8 @@ internal static class ApplicationComposition
             host.PolicyBinding,
             promptLoader: host.PromptLoader as DeployedPromptLoader);
         tools.ToolPipeline.CommandPolicies.AttachConfiguration(new Threadsmith.Policies.Configuration.PolicyConfigurationService(repositoryBindings), () => host.PolicyBinding.Current);
+
+        // Track registrations and subscriptions that must be unwound if application startup fails.
         IDomainEventSubscription? sessionCheckpointSubscription = null;
         DelegateAgentsTool? delegateAgentsTool = null;
         var intelligenceQuery = new RepositoryIntelligenceQuery(memoryRetriever, memoryOptions, intelligence);
@@ -533,6 +573,7 @@ internal static class ApplicationComposition
         var memoriesTool = new MemoriesTool(memoryService, memoryOptions, host.PromptLoader, intelligence);
         try
         {
+            // Add repository intelligence, memory, and source editing to the ordinary shared registry.
             tools.ToolRegistry.RegisterOrReplace(intelligenceTool, new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "repository-intelligence"));
             tools.ToolStateManager.RegisterFeature(intelligenceTool.Definition.Id, intelligenceTool);
             tools.ToolRegistry.RegisterOrReplace(memoriesTool, new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "memories"));
@@ -553,6 +594,7 @@ internal static class ApplicationComposition
                 policyBinding: host.PolicyBinding,
                 activeSession: () => repositoryBindings.ActiveSessionId);
 
+            // Validate trusted scheduling limits before constructing any child execution resources.
             var delegateAgentsOptions = host.TrustedConfiguration
                 .GetSection("agents:delegation")
                 .Get<DelegateAgentsOptions>(options => options.ErrorOnUnknownConfiguration = true) ?? new DelegateAgentsOptions();
@@ -579,6 +621,7 @@ internal static class ApplicationComposition
                 };
             }
 
+            // Share child scheduling, checkpoints, model policy, and evidence admission.
             var agentScheduler = new AgentRunScheduler(
                 agentSchedulerOptions,
                 logger: host.LoggerFactory.CreateLogger<AgentRunScheduler>(),
@@ -598,6 +641,8 @@ internal static class ApplicationComposition
                 providerInstructionResolver,
                 integration.Models.RoleModels,
                 trustedProviderInstructionResolver);
+
+            // Advertise delegation only when configured model policy can select a child role.
             ModelExplorerAssignmentRunnerFactory? explorerRunners = null;
             if (integration.Models.Catalog.Profiles.Count > 0)
             {
@@ -648,6 +693,7 @@ internal static class ApplicationComposition
                 }
             }
 
+            // Reuse the same governed child path for focused repository-history investigations.
             archeologyTool = new RepositoryArcheologyTool(
                 persistence.EvidenceStore,
                 intelligenceQuery,
@@ -703,6 +749,7 @@ internal static class ApplicationComposition
                     "organization:trusted-configuration"));
             }
 
+            // Bind bounded native and compatibility catalogs before evaluating trusted skill policy.
             var skillCatalogOptions = LoadSkillCatalogLimits(host.Configuration, host.TrustedConfiguration);
             var skillSchemaOptions = LoadSkillSchemaLimits(host.Configuration, host.TrustedConfiguration);
             var skillCatalog = new SkillCatalog(skillSources, skillCatalogOptions);
@@ -719,6 +766,8 @@ internal static class ApplicationComposition
                     IsRepositoryControlled: true),
             ],
             LoadClaudeSkillLimits(host.Configuration, host.TrustedConfiguration));
+
+            // Keep signer, selector, revocation, and publisher grants in trusted configuration.
             var baseSkillPolicy = new SkillTrustPolicySnapshot
             {
                 TrustedSignerPublicKeys = host.TrustedConfiguration
@@ -743,6 +792,8 @@ internal static class ApplicationComposition
                     .GetSection("skills:revokedSigners")
                     .Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
             };
+
+            // Initialize policy-backed verification and refresh metadata without executing skill content.
             var skillRuntimeLimits = host.TrustedConfiguration.GetSection("skills:runtimeLimits").Get<SkillRuntimeLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
             skillRuntimeLimits.Validate();
             var skillPolicy = new FileSkillTrustPolicyProvider(
@@ -766,6 +817,8 @@ internal static class ApplicationComposition
                 "1.0.0",
                 trustedModels: integration.Models.TrustedCatalog);
             var skillSchemas = new BoundedJsonSchemaValidator(skillSchemaOptions);
+
+            // Compose explicit skill execution with bounded schemas, shared tools, and live host context.
             var skillWorkflow = new SkillWorkflowOrchestrator(
                 compatibleSkillCatalog,
                 skillVerifier,
@@ -802,12 +855,14 @@ internal static class ApplicationComposition
                 persistence.SkillStateStore,
                 async (sessionId, cancellationToken) =>
                 {
+                    // Revalidate workflow authority against the current session projection.
                     var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
                     var state = await host.Projections.GetAsync<SessionProjection>(
                         key,
                         cancellationToken) ?? throw new InvalidOperationException(
                             "The current session state is unavailable for skill workflow revalidation.");
 
+                    // Capture model preferences and host budget for this exact workflow boundary.
                     var selection = preferences.Capture();
                     return new SkillInvocationHostContext
                     {
@@ -823,6 +878,8 @@ internal static class ApplicationComposition
                 host.Events,
                 conversationToolSnapshots,
                 skillRuntimeLimits);
+
+            // Expose verified installation and invocation through the ordinary skill command/tool surfaces.
             skillApplication = new SkillApplication(
                 compatibleSkillCatalog,
                 skillVerifier,
@@ -848,6 +905,8 @@ internal static class ApplicationComposition
             tools.ToolRegistry.RegisterOrReplace(
                 inspectSkillTool,
                 new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "inspect-skill"));
+
+            // Bind hook management and durable session activation to the same application lifecycle.
             var hookApplication = new HookManagementApplication(tools.HookCoordinator, persistence.HookStore, host.Events);
             var sessionLifecycle = new SessionLifecycleApplication(
                 host.Paths.RepositoryRoot,
@@ -878,14 +937,18 @@ internal static class ApplicationComposition
                     }
                 });
             repositoryBindings.AttachSessionLifecycle(sessionLifecycle);
+
+            // Observe committed repository bindings and checkpoint completed turns on the shared event stream.
             sessionCheckpointSubscription = host.Events.Subscribe(
                 async (domainEvent, token) =>
                 {
+                    // Reflect repository bindings before processing later turn-completion events.
                     if (domainEvent is RepositoryOpened opened)
                     {
                         await repositoryLifecycle.ObserveRepositoryBindingAsync(opened, token);
                     }
 
+                    // Persist completion checkpoints independently of the finished run's cancellation token.
                     if (domainEvent is RunCompleted or SkillInvocationCompleted
                         or SkillWorkflowCheckpointWritten { Status: SkillInvocationStatus.AwaitingHost })
                     {
@@ -894,6 +957,8 @@ internal static class ApplicationComposition
                             CancellationToken.None);
                     }
                 });
+
+            // Collect shared application handlers, then add optional statistics and model-maintenance commands.
             var handlers = new List<object>
             {
                 userQuestions,
@@ -939,6 +1004,7 @@ internal static class ApplicationComposition
                 handlers.Add(activeModelSelection);
             }
 
+            // Transfer ownership only after the production command dispatcher is fully composed.
             var dispatcher = new CommandDispatcher(
                 handlers,
                 CreateProductionMiddleware(host.LoggerFactory));
@@ -978,6 +1044,7 @@ internal static class ApplicationComposition
         }
         catch
         {
+            // Stop partial background observers before removing registrations and shared mutation resources.
             await intelligence.DisposeAsync();
             await intelligenceOperations.DisposeAsync();
             if (sessionCheckpointSubscription is not null)
@@ -1008,6 +1075,8 @@ internal static class ApplicationComposition
         IConfiguration trustedConfiguration)
     {
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
+
+        // Bind only trusted summary bounds onto the compiled policy defaults.
         var defaults = new ActiveTurnCompactionPolicy();
         var section = trustedConfiguration.GetSection("context:activeTurnCompaction");
         var policy = defaults with
@@ -1019,6 +1088,8 @@ internal static class ApplicationComposition
                 "modelOutputBudgetPercent",
                 defaults.ModelOutputBudgetPercent),
         };
+
+        // Validate the complete compaction policy before any model consumer can use it.
         policy.Validate();
         return policy;
     }
@@ -1026,6 +1097,7 @@ internal static class ApplicationComposition
     /// <summary>Resolves configured validation stages or the compiled default set.</summary>
     private static IReadOnlyList<MutationValidationStage> GetValidationStages(IConfiguration configuration)
     {
+        // Use the compiled stage sequence when no explicit stage list is configured.
         var configured = configuration.GetSection("validation:stages").Get<string[]>() ?? [];
         if (configured.Length == 0)
         {
@@ -1038,6 +1110,7 @@ internal static class ApplicationComposition
             ];
         }
 
+        // Parse supported names and reject unknown stages before deduplicating the result.
         var stages = new List<MutationValidationStage>();
         foreach (var stage in configured)
         {
@@ -1292,6 +1365,8 @@ internal sealed partial class RepositoryScopedBindingCoordinator
         ArgumentNullException.ThrowIfNull(approvalPolicy);
         ArgumentNullException.ThrowIfNull(repositorySecretProvider);
         ArgumentNullException.ThrowIfNull(mcpManager);
+
+        // Retain the normalized repository and the services that must move together on rebind.
         _currentRepositoryRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(initialRepositoryRoot));
         _toolState = toolState;
         _activeModels = activeModels;
@@ -1304,6 +1379,8 @@ internal sealed partial class RepositoryScopedBindingCoordinator
         _configurationPaths = configurationPaths ?? ConfigurationBootstrap.ResolvePaths;
         _intelligence = intelligence;
         _intelligenceOperations = intelligenceOperations;
+
+        // Capture startup authority identity so later repository transitions cannot replace integrations.
         _policyBinding = policyBinding;
         _promptLoader = promptLoader;
         _startupAuthorityFingerprint = policyBinding?.Current.StartupAuthorityFingerprint;
@@ -1348,11 +1425,13 @@ internal sealed partial class RepositoryScopedBindingCoordinator
         string repositoryRoot,
         CancellationToken cancellationToken = default)
     {
+        // Serialize normalized repository transitions with command-policy publication.
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         var nextRepositoryRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot));
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            // Require an idle session and retain the prior root for rollback.
             _sessionLifecycle?.EnsureIdle();
             LastWarnings = [];
             var previousRepositoryRoot = _currentRepositoryRoot;
@@ -1361,8 +1440,11 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                 : StringComparison.Ordinal;
             var sameRepository = nextRepositoryRoot.Equals(previousRepositoryRoot, pathComparison);
             var scratchpadRebindAttempted = false;
+
+            // Keep candidate preparation, service rebinding, publication, and rollback in one boundary.
             try
             {
+                // Prepare prompts and policy while refusing changes to startup-bound adapter definitions.
                 var nextPaths = _configurationPaths(nextRepositoryRoot);
                 var promptCandidate = _promptLoader is null ? null
                     : await _promptLoader.LoadRepositoryAsync(nextRepositoryRoot, nextPaths.UserConfiguration, cancellationToken);
@@ -1383,6 +1465,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                     await _activeModels.BindRepositoryAsync(nextRepositoryRoot, cancellationToken);
                 }
 
+                // Move tool, approval, secret, MCP, and scratchpad state to the validated repository.
                 await _toolState.BindRepositoryAsync(nextRepositoryRoot, cancellationToken);
                 await _approvalPolicy.BindRepositoryAsync(nextRepositoryRoot, cancellationToken);
                 _repositorySecretProvider.BindRepository(nextRepositoryRoot);
@@ -1412,6 +1495,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                     }
                 }
 
+                // Rebind durable session and memory state through the attached lifecycle when available.
                 if (_sessionLifecycle is not null)
                 {
                     await _sessionLifecycle.BindRepositoryAsync(
@@ -1424,6 +1508,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                     await BindMemoryRepositoryAsync(nextRepositoryRoot, nextConfiguration, cancellationToken);
                 }
 
+                // Publish live authority and prompts only after all dependent rebindings succeed.
                 if (candidatePolicy is not null)
                 {
                     _policyBinding?.Publish(candidatePolicy);
@@ -1435,6 +1520,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                     _promptLoader?.PublishRepository(promptCandidate);
                 }
 
+                // Expose diagnostics from this successful transition and finish initial binding.
                 LastWarnings = [
                     .. candidatePolicy?.Diagnostics ?? [],
                     .. _activeModels?.RepositorySelectionWarning is { } modelWarning ? new[] { modelWarning } : [],
@@ -1444,6 +1530,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             }
             catch (Exception exception)
             {
+                // Restore the prior repository and preserve both failures if recovery is incomplete.
                 var rollbackFailure = await RollBackAsync(previousRepositoryRoot, scratchpadRebindAttempted);
                 if (rollbackFailure is not null)
                 {
@@ -1464,11 +1551,13 @@ internal sealed partial class RepositoryScopedBindingCoordinator
 
     private async Task BindMemoryRepositoryAsync(string repositoryRoot, IConfiguration configuration, CancellationToken cancellationToken)
     {
+        // Optional memory composition leaves no repository-specific storage to move.
         if (_memoryStore is null || _memoryOptions is null)
         {
             return;
         }
 
+        // Suspend intelligence producers before changing the memory repository and its options.
         var options = _memoryOptions.ReadRepositoryOptions(configuration);
         if (_intelligenceOperations is not null)
         {
@@ -1480,12 +1569,14 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             await _intelligence.SuspendAsync(cancellationToken);
         }
 
+        // Commit the durable binding before publishing its matching in-memory options.
         await _memoryStore.BindRepositoryAsync(repositoryRoot, options, cancellationToken);
         _memoryOptions.BindRepository(repositoryRoot, options);
     }
 
     private async Task<Exception?> RollBackAsync(string repositoryRoot, bool restoreScratchpad)
     {
+        // Attempt every recovery step and retain failures instead of abandoning later restores.
         var failures = new List<Exception>();
         async Task RestoreAsync(Func<Task> restoreAsync)
         {
@@ -1499,6 +1590,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             }
         }
 
+        // Restore native and compatibility catalog roots before other repository-scoped services.
         if (_nativeSkills is not null)
         {
             await RestoreAsync(() => _nativeSkills.BindRepositoryAsync(repositoryRoot));
@@ -1514,6 +1606,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             await RestoreAsync(async () => _ = await _compatibleSkills.RefreshAsync());
         }
 
+        // Restore approval, tool availability, and scratchpad state to the prior repository.
         await RestoreAsync(() => _approvalPolicy.BindRepositoryAsync(repositoryRoot));
         await RestoreAsync(() => _toolState.BindRepositoryAsync(repositoryRoot));
         if (_scratchpad is not null && restoreScratchpad)
@@ -1521,6 +1614,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             await RestoreAsync(() => _scratchpad.RestoreRepositoryAsync(repositoryRoot));
         }
 
+        // Restore privileged adapter bindings and model selection after ordinary repository state.
         _repositorySecretProvider.BindRepository(repositoryRoot);
         await RestoreAsync(() => _mcpManager.RebindRepositoryAsync());
         if (_activeModels is not null)
@@ -1528,11 +1622,13 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             await RestoreAsync(() => _activeModels.BindRepositoryAsync(repositoryRoot));
         }
 
+        // Resume the existing intelligence binding after repository services have been restored.
         if (_intelligenceOperations is not null)
         {
             await RestoreAsync(() => _intelligenceOperations.RestoreBindingAsync(CancellationToken.None));
         }
 
+        // Report recovery failure without losing individual restore errors.
         return failures.Count switch
         {
             0 => null,
@@ -1599,6 +1695,7 @@ internal sealed class ApplicationServices : IAsyncDisposable
         EffectiveConfigurationPreflight configurationPreflight,
         UserQuestionCoordinator userQuestions)
     {
+        // Retain frontend-neutral preflight and clarification services before shared application state.
         ArgumentNullException.ThrowIfNull(configurationPreflight);
         ConfigurationPreflight = configurationPreflight;
         UserQuestions = userQuestions;
@@ -1606,6 +1703,8 @@ internal sealed class ApplicationServices : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(sessionCheckpointSubscription);
         ArgumentNullException.ThrowIfNull(validationStages);
         ArgumentNullException.ThrowIfNull(startupDisplayWarnings);
+
+        // Own the command dispatcher, dynamic tool registrations, and execution coordinators.
         Dispatcher = dispatcher;
         _mutationCoordinator = mutationCoordinator;
         _agentScheduler = agentScheduler;
@@ -1615,6 +1714,8 @@ internal sealed class ApplicationServices : IAsyncDisposable
         _inspectSkillTool = inspectSkillTool;
         _delegateAgentsTool = delegateAgentsTool;
         _sourceEditTool = sourceEditTool;
+
+        // Share session selection, usage, lifecycle checkpoints, and compatibility projections.
         MutationApprovalPolicy = mutationApprovalPolicy;
         SessionModelPreferences = sessionModelPreferences;
         SessionUsage = sessionUsage;
@@ -1624,6 +1725,8 @@ internal sealed class ApplicationServices : IAsyncDisposable
         EffectiveStartupProfileId = effectiveStartupProfileId;
         ClaudeSkillCatalog = claudeSkillCatalog;
         ValidationStages = validationStages;
+
+        // Own local inference, memory/intelligence, and scratchpad resources until application shutdown.
         _embeddings = embeddings;
         _reranker = reranker;
         _memoriesTool = memoriesTool;
@@ -1675,6 +1778,7 @@ internal sealed class ApplicationServices : IAsyncDisposable
     /// <summary>Releases transactional staging resources after all command surfaces stop.</summary>
     public async ValueTask DisposeAsync()
     {
+        // Join active runs before attempting every remaining application cleanup step.
         await SessionLifecycle.StopRunsAsync(CancellationToken.None);
         var failures = new List<Exception>();
         async Task DisposeStepAsync(Func<Task> disposeAsync)
@@ -1689,11 +1793,13 @@ internal sealed class ApplicationServices : IAsyncDisposable
             }
         }
 
+        // Stop checkpoint and intelligence producers before withdrawing their dynamic tools.
         await DisposeStepAsync(async () => await _sessionCheckpointSubscription.DisposeAsync());
         await DisposeStepAsync(async () => await _intelligenceOperations.DisposeAsync());
         await DisposeStepAsync(async () => await _intelligence.DisposeAsync());
         await DisposeStepAsync(() =>
         {
+            // Withdraw delegation and intelligence registrations that depend on application-owned resources.
             if (_delegateAgentsTool is not null)
             {
                 _toolRegistry.Remove(_delegateAgentsTool.Definition.Id, _delegateAgentsTool);
@@ -1704,12 +1810,15 @@ internal sealed class ApplicationServices : IAsyncDisposable
                 _toolRegistry.Remove(tool.Definition.Id, tool);
             }
 
+            // Remove the remaining memory, mutation, and skill entry points before disposing their owners.
             _toolRegistry.Remove(_memoriesTool.Definition.Id, _memoriesTool);
             _toolRegistry.Remove(_sourceEditTool.Definition.Id, _sourceEditTool);
             _toolRegistry.Remove(_invokeSkillTool.Definition.Id, _invokeSkillTool);
             _toolRegistry.Remove(_inspectSkillTool.Definition.Id, _inspectSkillTool);
             return Task.CompletedTask;
         });
+
+        // Join skill and child execution before disposing interactive and mutation state.
         await DisposeStepAsync(async () => await _skillWorkflow.DisposeAsync());
         await DisposeStepAsync(async () => await _agentScheduler.DisposeAsync());
         await DisposeStepAsync(() =>
@@ -1719,6 +1828,8 @@ internal sealed class ApplicationServices : IAsyncDisposable
         });
         await DisposeStepAsync(async () => await _mutationCoordinator.DisposeAsync());
         await DisposeStepAsync(async () => await ((IAsyncDisposable)_scratchpad).DisposeAsync());
+
+        // Release retrieval before its local inference resources.
         await DisposeStepAsync(() =>
         {
             _memoryRetriever.Dispose();
@@ -1726,6 +1837,8 @@ internal sealed class ApplicationServices : IAsyncDisposable
         });
         await DisposeStepAsync(async () => await _reranker.DisposeAsync());
         await DisposeStepAsync(async () => await _embeddings.DisposeAsync());
+
+        // Report all shutdown failures only after the remaining cleanup steps have been attempted.
         if (failures.Count == 1)
         {
             throw failures[0];

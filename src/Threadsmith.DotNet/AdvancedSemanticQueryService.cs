@@ -531,6 +531,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                             }
                         }
 
+                        // Expand direct symbol evidence through dependent projects within the traversal bounds.
                         var projectDepths = nodes.Values
                             .Select(node => node.ProjectName)
                             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -587,6 +588,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                             }
                         }
 
+                        // Classify generated and linked source separately from the symbol and project impacts.
                         foreach (var node in nodes.Values.Where(node => node.Location is { IsGenerated: true } or { IsLinked: true }).ToArray())
                         {
                             var location = node.Location
@@ -876,6 +878,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         }
 
         engine ??= _registry.GetEngine(workspaceId);
+
+        // Prepare candidate projects against the captured solution and reject replacement during preparation.
         var admittedSolution = readiness.Solution;
         var admittedGeneration = readiness.Generation;
         IReadOnlySet<ProjectId> candidateProjects;
@@ -936,6 +940,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 timedOutBudget);
         }
 
+        // Select the source envelope before discovery, retaining the same interpretation and budget for timeout fallback.
         request = ApplyCodeExploreAdaptiveDefaults(request, repositoryScale, out var adaptiveBudget);
         var fallbackInterpretation = queryInterpretation;
         var fallbackBudget = adaptiveBudget;
@@ -1095,6 +1100,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                             "The code exploration time limit was reached during anchor resolution."));
                     }
 
+                    // Reserve source capacity and compose relationship evidence before fitting returned sections.
                     var selectedSections = new List<CodeExploreFileSection>();
                     var selectedSourceFiles = new HashSet<string>(PathComparer);
                     var selectedArtifactOrigins = new List<CodeExploreSectionCandidate>();
@@ -1334,6 +1340,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                                 }
                             }
 
+                            // Allocate file slots and source characters from inspected demand, excluding suppressed ranges.
                             var demandByFile = orderedCandidates
                                 .GroupBy(CreateSourceAllocationKey, StringComparer.Ordinal)
                                 .ToDictionary(
@@ -1505,6 +1512,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                         }
                     }
 
+                    // Derive coverage and recovery metadata from the evidence actually retained for delivery.
                     var symbolResolutionComplete = !timeReached && omittedNamedFiles == 0
                         && resolutions.Count == anchors.Count
                         && resolutions.All(resolution => resolution.Outcome == CodeExploreResolutionOutcome.Resolved);
@@ -1778,6 +1786,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             candidates.UnionWith(readiness.CompiledProjects);
         }
 
+        // Include transitive prerequisites after selecting candidate owners.
         var graph = solution.GetProjectDependencyGraph();
         foreach (var id in candidates.ToArray())
         {
@@ -3423,6 +3432,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 []);
         }
 
+        // Discover explicit and source-derived associations before optional project metadata associations.
         AddExplicitArtifactPathCandidates(
             snapshot,
             request,
@@ -3486,6 +3496,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 "The associated artifact candidate limit was reached."));
         }
 
+        // Project ranked associations under independent artifact-count and content-character limits.
         var artifacts = new List<CodeExploreAssociatedArtifact>();
         var continuations = new List<CodeExploreArtifactContinuationTarget>();
         var remainingCharacters = request.Limits.MaximumAssociatedArtifactCharacters;
@@ -3861,6 +3872,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return;
         }
 
+        // Parse captured project text without evaluating items, imports, or conditions.
         XDocument document;
         try
         {
@@ -4048,6 +4060,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 continue;
             }
 
+            // Fall back to bounded, cached exact-name lookup only when no direct path was admitted.
             foreach (var directory in GetLiteralBaseDirectories(origin).Distinct(PathComparer))
             {
                 if (exactNameLookups.GetCachedResult(directory, literal) is not { } searchResult)
@@ -4164,6 +4177,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 []);
         }
 
+        // Select and bound content only after workspace and captured-file identities pass continuation checks.
         var text = SourceText.From(artifactText.Text, Encoding.UTF8);
         var span = CreateArtifactSpan(text, candidate.StartLine, candidate.EndLine);
         if (span is null)
@@ -5528,6 +5542,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 }
             }
 
+            // Admit complete paths before partial frontiers and evidence-free fallback paths.
             foreach (var candidate in completeCandidates.OrderBy(candidate => candidate.Result.Edges.Count)
                 .ThenBy(candidate => candidate.Result.Edges.Sum(edge => DispatchSortRank(ClassifyDispatch(edge.Callee))))
                 .ThenBy(candidate => candidate.From.Identity.Id, StringComparer.Ordinal)
@@ -5762,6 +5777,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 return false;
             }
 
+            // Commit path membership only after policy, connector, node, and edge admission succeeds.
             foreach (var id in pathBridgeIds)
             {
                 bridgeIds.Add(id);
@@ -6007,6 +6023,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 predecessors.Add(calleeIdentity.Id, evidence);
                 if (string.Equals(calleeIdentity.Id, targetIdentity.Id, StringComparison.Ordinal))
                 {
+                    // Retain the proven path, then inspect remaining target edges for cycles within that path.
                     var pathEdges = ReconstructCodeExplorePath(sourceIdentity.Id, targetIdentity.Id, predecessors);
                     var pathNodeIds = CreateFlowPathNodeIds(pathEdges).ToHashSet(StringComparer.Ordinal);
                     if (searchedEdges < limits.MaximumFlowEdges && traversalBudget.HasEdgeCapacity(limits.MaximumFlowEdges))
@@ -6726,6 +6743,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 }
             }
 
+            // Expand overrides from both the requested method and its discovered implementations.
             var overrideRoots = implementations
                 .OfType<IMethodSymbol>()
                 .Append(method)
@@ -6856,6 +6874,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 }
             }
 
+            // Count dependent projects once across anchors, separately from bounded symbol delivery.
             var projects = FindDependentProjects(
                 snapshot,
                 evaluatedSolution,
@@ -7353,6 +7372,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         var candidateIndex = allowedEntries.Length == catalog.Entries.Count
             ? catalog.Index
             : CreateCodeExploreCandidateIndex(allowedEntries, cancellationToken);
+
+        // Separate intent classification from retrieval vocabulary and relationship-term consumption.
         var intentInterpretation = RemoveRepositoryNameContextTerm(snapshot, interpretation);
         var intent = ClassifyNaturalLanguageIntent(request, intentInterpretation);
         var rankingInterpretation = ApplyNaturalLanguageRetrievalVocabularyPolicy(intentInterpretation);
@@ -7503,6 +7524,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 path));
         }
 
+        // Allocate remaining anchors after pinned identities and paths, then choose supporting source companions.
         var symbolSlots = ResolveNaturalLanguageAnchorLimit(
             Math.Max(0, request.Limits.MaximumAnchors - anchors.Count),
             request.Limits.MaximumFiles,
@@ -7542,6 +7564,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 anchors.Count + 1));
         }
 
+        // Bound explanatory summaries independently of selected anchors, retaining original ranking positions.
         var selectedIds = selectedIdentityIds.ToHashSet(StringComparer.Ordinal);
         var pinnedSummaryCount = summaries.Count;
         var maximumCandidateSummaries = ResolveNaturalLanguageCandidateSummaryLimit(
@@ -7713,6 +7736,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             }
         }
 
+        // Cancel retired builds outside the catalog lock before returning cached or shared work.
         CancelSharedCodeExploreBuilds(supersededBuilds);
         if (cachedCatalog is not null)
         {
@@ -8152,6 +8176,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             .OrderBy(descriptor => descriptor.ToolTypeName, StringComparer.Ordinal)
             .ToArray();
 
+        // Rebuild family links from direct tool ownership, related contracts, and referenced tool types.
         var linked = new List<CodeExploreDeclarationCatalogEntry>(baseEntries.Length);
         foreach (var entry in baseEntries)
         {
@@ -8706,6 +8731,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                     || HasExactCandidateReason(candidate.Reasons))];
         }
 
+        // Add bounded same-file corroboration only after individual ranking and test exclusion.
         var fileConceptCounts = preliminary
             .GroupBy(candidate => candidate.Entry.FilePath, PathComparer)
             .ToDictionary(
@@ -9042,6 +9068,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             adjacency.Add(seedId, new HashSet<string>(StringComparer.Ordinal));
         }
 
+        // Expand roots round-robin with bounded concurrency and independent per-root admission shares.
         var remainingExpansionBudget = Math.Max(
             seedIds.Length,
             _options.MaximumNaturalLanguageGraphNodes);
@@ -9115,6 +9142,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             }
         }
 
+        // Rank the completed bounded graph before boosting existing candidates or admitting connected declarations.
         var graphMass = CalculateNaturalLanguageGraphMass(adjacency, seeds);
         var usageConnectedIds = adjacency
             .Where(item => item.Value.Count > 0)
@@ -9704,6 +9732,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             }
         }
 
+        // Reserve survey breadth across files before filling remaining slots in ranked order.
         if (intent == CodeExploreNaturalLanguageIntent.Survey
             && selected.Count < maximumCandidates)
         {
@@ -10086,6 +10115,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             PathComparer);
         var companions = new List<CodeExploreRankedCandidate>();
         var maximumPerFile = candidatesByFile.Values.Select(candidates => candidates.Length).DefaultIfEmpty(0).Max();
+
+        // Admit companions round-robin across selected files within the shared source capacity.
         for (var index = 0; index < maximumPerFile && companions.Count < maximumTotal; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -10793,6 +10824,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             }
         }
 
+        // Qualify declaration-name evidence against query coverage and scoped member collisions.
         nameSegmentEvidence.MatchesByIdentity.TryGetValue(entry.Identity.Id, out var nameSegmentMatch);
         var matchesQualifiedFocus = interpretation.QualifiedNames.Any(qualified =>
             QualifiedNameMatchesEntry(qualified, entry));
@@ -10865,6 +10897,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             score = Math.Max(score, 600);
         }
 
+        // Score name and signature coverage without counting the same concept in both channels.
         var coveredTerms = GetCodeExploreTermCoverage(entry.Terms, interpretation.Terms);
         var coveredNameTerms = GetCodeExploreTermCoverage(entry.NameTerms, interpretation.Terms);
         var coveredNameConcepts = coveredNameTerms
@@ -10938,6 +10971,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             score += 80;
         }
 
+        // Apply kind, intent, and source-classification adjustments after collecting direct evidence.
         score += CalculateKindRelevanceAdjustment(entry, interpretation, coveredTerms.Length, reasons);
         var intentAdjustment = CalculateIntentRelevanceAdjustment(
             entry,
@@ -12275,6 +12309,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             alternatives,
             ModelVisibleStructuredFact.Exact(reason)));
         var sourceImportance = ResolveAnchorSourceImportance(anchor);
+
+        // Withhold declaration source when the same stable identity has conflicting ownership.
         if (!hasStableIdentityCollision || locatedGroups.Count == 1)
         {
             foreach (var group in locatedGroups.Take(request.Limits.MaximumAlternatives))
@@ -12361,6 +12397,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return new(false);
         }
 
+        // Prefer loaded documents, reading an allowed disk path only when no document is loaded.
         var documents = FindDocumentsByPath(snapshot.Solution, fullPath);
         CodeExploreSourceText? sourceText = null;
         if (documents.Count == 0 && sourceReader.IsPathAllowed(fullPath))
@@ -12394,6 +12431,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             }
         }
 
+        // Resolve a missing bare filename only within allowed loaded paths, preserving ambiguity.
         var isBareFileName = !anchor.Value.Contains('/') && !anchor.Value.Contains('\\');
         if (documents.Count == 0 && sourceText is null && isBareFileName)
         {
@@ -12503,6 +12541,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return new(false);
         }
 
+        // Project loaded document candidates separately from the disk-only source path above.
         var pathCandidates = new List<CodeExploreSectionCandidate>();
         foreach (var document in documents)
         {
@@ -12851,6 +12890,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return;
         }
 
+        // Fall back to source locations only when the symbol has no declaring syntax references.
         foreach (var location in symbol.Locations.Where(location => location.IsInSource))
         {
             if (location.SourceTree is null
@@ -13102,6 +13142,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             1,
             endLineIndex + 1,
             text.Lines[endLineIndex].ToString().Length + 1);
+
+        // Suppress source only when visible coverage contains the range under the same generation and digest.
         var matching = visibleSourceFrontier.Entries
             .Where(entry => string.Equals(entry.FilePath, relativePath, StringComparison.OrdinalIgnoreCase)
                 && entry.WorkspaceGeneration == snapshot.Generation
@@ -13299,6 +13341,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return new(omitted, 0, []);
         }
 
+        // Verify captured source identity and any continuation digest before projecting numbered lines.
         var fileIdentity = isSourceGenerated
             ? (FileSha256: ComputeSha256(text.ToString()), DriftReason: (string?)null)
             : candidate.Document is null && candidate.PreloadedFileSha256 is not null
@@ -13542,6 +13585,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         var numberedLines = new List<string>();
         var usedCharacters = 0;
         var nextLine = (int?)null;
+
+        // Admit complete numbered lines, retaining the first omitted line as the continuation position.
         for (var index = startLineIndex; index <= endLineIndex; index++)
         {
             var raw = text.Lines[index].ToString();
@@ -13578,6 +13623,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 start);
         }
 
+        // Hash only the returned source lines and describe the remaining range independently.
         var returnedEndLineIndex = startLineIndex + numberedLines.Count - 1;
         var returnedSpan = TextSpan.FromBounds(
             text.Lines[startLineIndex].Start,

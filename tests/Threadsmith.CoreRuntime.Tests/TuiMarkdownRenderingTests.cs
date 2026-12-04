@@ -65,6 +65,8 @@ public static class TuiMarkdownRenderingTests
         var targets = Enumerable.Range(0, 12).SelectMany(y => Enumerable.Range(0, 6)
             .Select(x => cells.Get(x, y).Style.Hyperlink?.AbsoluteUri)).OfType<string>().Distinct().ToArray();
         Assert.Equal(["https://example.com/#one", "https://example.com/#two"], targets);
+
+        // Clear painted hyperlink ownership while retaining the transcript's link catalog.
         view.ClearView();
         view.Render(new BufferSurface(cells));
         Assert.All(

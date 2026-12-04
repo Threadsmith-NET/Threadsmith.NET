@@ -23,6 +23,8 @@ internal sealed class OpenRouterModelProvider : IModelProvider
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(model);
+
+        // Retain the transport and bind replay identity to this provider configuration.
         _client = client;
         _profile = profile;
         _secret = secret;
@@ -34,6 +36,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
     /// <inheritdoc />
     public IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, CancellationToken cancellationToken = default)
     {
+        // Admit requests only against the selected profile's identity and capabilities.
         ArgumentNullException.ThrowIfNull(request);
         if (request.ResolvedProfileId is { } id && id != _profile.Id)
         {
@@ -50,6 +53,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
             throw new ModelProviderException("The OpenRouter profile prohibits sensitive request content.");
         }
 
+        // Resolve and validate the output ceiling before starting the stream.
         var maximum = request.MaximumOutputTokens ?? _model.EffectiveRequestOutputTokenReserve;
         if (maximum <= 0 || maximum > _profile.MaximumOutputTokens)
         {
@@ -71,6 +75,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
 
     private async IAsyncEnumerable<ModelChunk> StreamCoreAsync(ModelStreamRequest request, int maximum, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        // Validate private replay and context capacity before resolving image bytes.
         request = request with { ResolvedProfileId = request.ResolvedProfileId ?? _profile.Id };
         if (!_model.SupportsReasoningReplay && request.TransientState is { HasResponses: true })
         {
@@ -84,6 +89,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
             throw new ModelProviderException("OpenRouter input and output reserve exceed the selected context window.");
         }
 
+        // Prepare one request body and shared cancellation lifetime for all attempts.
         request = await ModelImages.ResolveAsync(request, _profile, cancellationToken);
         var names = ModelToolWireNameMap.Create(ModelToolCanonicalizer.Canonicalize(request.Tools));
         using var deadline = _profile.Timeout > TimeSpan.Zero ? new CancellationTokenSource(_profile.Timeout, _timeProvider) : null;
@@ -91,6 +97,8 @@ internal sealed class OpenRouterModelProvider : IModelProvider
             : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         var content = OpenRouterResponsesProjection.Create(request, _profile, _model);
         ModelUsage? interruptedUsage = null;
+
+        // Stream through shared resilience and clear the serialized body on every exit.
         try
         {
             await foreach (var chunk in ModelStreamResilience.ExecuteAsync(SendAttemptAsync, _profile.RetryPolicy, _timeProvider, _profile.Timeout, linked.Token, cancellationToken))
@@ -105,6 +113,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
 
         async IAsyncEnumerable<ModelChunk> SendAttemptAsync(int attempt, [EnumeratorCancellation] CancellationToken token)
         {
+            // Own each attempt's HTTP request while retaining usage from earlier attempts.
             var previousUsage = interruptedUsage;
             using var message = new HttpRequestMessage(HttpMethod.Post, _profile.Endpoint);
             message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _secret);
@@ -112,6 +121,8 @@ internal sealed class OpenRouterModelProvider : IModelProvider
             message.Content = new ReadOnlyMemoryContent(content);
             message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
             HttpResponseMessage response;
+
+            // Report submission and classify failures before response headers arrive.
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -129,6 +140,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
                 throw new TransientModelException($"OpenRouter transport remained unavailable after {attempt} attempts ({TransportFailureKind(exception)}).", exception);
             }
 
+            // Dispose the response after status admission and streamed event delivery.
             using (response)
             {
                 if (!response.IsSuccessStatusCode)
@@ -147,6 +159,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
                     throw new ModelProviderException(ProviderErrorDetails.PreferMessage(details, $"OpenRouter rejected the request with HTTP {(int)response.StatusCode}."));
                 }
 
+                // Translate stream failures without retrying unconfirmed tool output.
                 var stream = new OpenRouterResponsesStream(_profile, _model, _secret, _protocol);
                 await using var chunks = stream.ReadAsync(response, request, names, maximum, token).GetAsyncEnumerator(token);
                 while (true)
@@ -179,6 +192,7 @@ internal sealed class OpenRouterModelProvider : IModelProvider
                         yield break;
                     }
 
+                    // Carry usage across attempts before publishing each chunk.
                     var chunk = chunks.Current;
                     if (chunk.Usage is { } usage)
                     {

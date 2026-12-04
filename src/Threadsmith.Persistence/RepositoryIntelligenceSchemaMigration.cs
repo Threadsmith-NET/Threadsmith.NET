@@ -15,6 +15,8 @@ public sealed class RepositoryIntelligenceSchemaMigration : IDatabaseMigration
     public async Task ApplyAsync(SqliteConnection connection, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
+
+        // Preserve additional indexes and triggers that are not replaced by the ownership-schema rebuild.
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT sql FROM sqlite_schema WHERE tbl_name = 'managed_memories' AND type IN ('trigger', 'index')
@@ -94,6 +96,8 @@ public sealed class RepositoryIntelligenceSchemaMigration : IDatabaseMigration
             UPDATE managed_memory_repositories SET revision = revision + 1;
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
+
+        // Restore retained schema objects only after the replacement table and built-in indexes exist.
         foreach (var sql in retainedSchema)
         {
             command.CommandText = sql;

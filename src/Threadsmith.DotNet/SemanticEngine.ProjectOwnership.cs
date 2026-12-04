@@ -115,6 +115,7 @@ public sealed partial class SemanticEngine
             return null;
         }
 
+        // Verify output confinement for every selected owner before considering parallel loads.
         var outputDirectories = new List<string>(owners.Count);
         foreach (var owner in owners)
         {
@@ -277,6 +278,7 @@ public sealed partial class SemanticEngine
                 return (SourceAdditionImpact.Unknown, "A project reference can produce compiler inputs");
             }
 
+            // Compare evaluated compiler inputs with both the added batch and published source membership.
             var comparer = StringComparerForCurrentPlatform();
             var sources = new HashSet<string>(comparer);
             foreach (var itemType in _sourceInputItems)

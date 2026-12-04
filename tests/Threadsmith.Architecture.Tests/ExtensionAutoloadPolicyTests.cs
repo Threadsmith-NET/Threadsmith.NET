@@ -80,6 +80,8 @@ public static class ExtensionAutoloadPolicyTests
                     public ValueTask DeactivateAsync(IExtensionDeactivationContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
                 }
                 """;
+
+            // Compile the constructor-marker fixture into a discoverable extension package.
             var platformAssemblies = Assert.IsType<string>(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"));
             var references = platformAssemblies.Split(Path.PathSeparator)
                 .Append(typeof(IThreadsmithExtension).Assembly.Location)
@@ -105,6 +107,8 @@ public static class ExtensionAutoloadPolicyTests
                 Path.Combine(root, ".threadsmith", "extensions.json"),
                 """{"discoveryDirectory":".threadsmith/extensions","autoLoad":["marker"]}""",
                 TestContext.Current.CancellationToken);
+
+            // Compose interactive startup with the repository's autoload selection present.
             await using var events = new DomainEventStream();
             var leases = new InvocationLeaseAuthority(NullLogger.Instance);
             var capabilities = new CapabilityRegistry(leases, NullLogger<CapabilityRegistry>.Instance);

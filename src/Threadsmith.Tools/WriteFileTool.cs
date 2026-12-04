@@ -93,6 +93,7 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
             sourceMessageId = message?.Id;
         }
 
+        // Materialize exact text bytes or session-authorized image bytes before publication.
         ImageArtifact? artifact = null;
         ReadOnlyMemory<byte> bytes;
         if (input.ArtifactId is { } artifactId)
@@ -122,6 +123,7 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
             throw new ToolArgumentValidationException($"write_file content exceeds the configured {_limits.WriteFileMaximumContentBytes} UTF-8 byte limit.");
         }
 
+        // Revalidate current destination authority at the shared atomic writer's publication boundary.
         await AtomicFileWriter.WriteAsync(destination, bytes, input.Overwrite, () => ValidatePath(destination, context.Invocation), cancellationToken);
 
         return new ToolExecution<WriteFileOutput>(new WriteFileOutput(destination, bytes.Length, sourceMessageId) { Artifact = artifact }, [], false);

@@ -77,6 +77,7 @@ internal sealed class McpOAuthMetadataCompatibilityHandler : DelegatingHandler
                 $"MCP protected-resource metadata advertises more than {_limits.MaximumOAuthAuthorizationServers} authorization servers.");
         }
 
+        // Resolve each advertised issuer through one metadata hop and cache its validated canonical document.
         var canonicalServers = new JsonArray();
         var changed = false;
         foreach (var value in authorizationServers)
@@ -110,6 +111,7 @@ internal sealed class McpOAuthMetadataCompatibilityHandler : DelegatingHandler
             _metadataByCanonicalLocation[BuildOAuthMetadataUri(canonicalIssuer).AbsoluteUri] = content;
         }
 
+        // Rewrite the protected-resource response only when an advertised issuer actually changed.
         if (changed)
         {
             protectedResourceMetadata["authorization_servers"] = canonicalServers;

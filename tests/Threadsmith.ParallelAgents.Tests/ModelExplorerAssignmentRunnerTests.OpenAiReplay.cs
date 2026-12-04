@@ -113,6 +113,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             ReasoningReplayFixture.AssertReplay(handler.Requests[2], codex, 2, reasoningAlias, openRouter);
         }
 
+        // Check retained-capacity accounting separately from wire replay and payload cleanup.
         Assert.All(provider.Requests.Skip(1), request =>
         {
             var allowance = Assert.Single(request.WireEstimate!.Components, item => item.Id == "retained-allowance");
@@ -191,6 +192,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             Assert.DoesNotContain("private-path", JsonSerializer.Serialize(provider.Requests.Select(request => request.Messages)), StringComparison.Ordinal);
         }
 
+        // Compare protocol-specific wire identities while preserving the retained reasoning rounds.
         var expectedIds = calls.Select(message => !openRouter && message.ModelRound == ordinaryRound ? message.ToolCallId : $"wire-{message.ModelRound}").ToArray();
         var wire = handler.Requests[^1];
         if (codex || openRouter)

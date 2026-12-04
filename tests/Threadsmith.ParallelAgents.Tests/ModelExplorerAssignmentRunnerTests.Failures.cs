@@ -67,6 +67,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             Assert.NotNull(outcome.ModelSelection);
         }
 
+        // Check diagnostic detail in the log independently of the sanitized parent-facing reason.
         var log = Assert.Single(logger.Entries);
         Assert.Equal(LogLevel.Error, log.Level);
         Assert.Contains(assignment.ChildRunId.Value.ToString(), log.Message, StringComparison.Ordinal);

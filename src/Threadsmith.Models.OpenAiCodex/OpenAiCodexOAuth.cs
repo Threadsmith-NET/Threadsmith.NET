@@ -48,6 +48,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
             throw new ArgumentException("The Codex redirect URI must match the compiled localhost callback.", nameof(redirectUri));
         }
 
+        // Bind the compiled callback to a fresh PKCE verifier, challenge, and state.
         var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
         var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var state = Base64Url(RandomNumberGenerator.GetBytes(24));
@@ -84,6 +85,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
             throw new InvalidOperationException("The Codex OAuth callback redirect target is invalid.");
         }
 
+        // Validate callback correlation and issuer before admitting its authorization code.
         var query = ParseQuery(callbackUri.Query);
         if (!query.TryGetValue("state", out var state)
             || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(state), Encoding.UTF8.GetBytes(challenge.State)))
@@ -102,6 +104,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
             throw new InvalidOperationException("The Codex OAuth callback does not contain an authorization code.");
         }
 
+        // Exchange the correlated code with its original verifier, then persist the grant.
         Dictionary<string, string> fields = new()
         {
             ["grant_type"] = "authorization_code",
@@ -141,6 +144,8 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
         ArgumentNullException.ThrowIfNull(challenge);
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         bounded.CancelAfter(timeout);
+
+        // Poll within one cancellation lifetime, persisting only a successfully exchanged grant.
         while (true)
         {
             using var deviceRequest = CreateJsonRequest(DeviceTokenEndpoint, new
@@ -186,6 +191,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
             return envelope.AccessToken;
         }
 
+        // Recheck cached expiry under the refresh gate so concurrent callers reuse a newer grant.
         await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -214,6 +220,8 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rejectedAccessToken);
+
+        // Serialize challenge refresh and preserve any valid token generation already replaced.
         await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -296,6 +304,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
                 response.StatusCode);
         }
 
+        // Bound successful authentication JSON before materializing its token fields.
         await response.Content.LoadIntoBufferAsync(64 * 1024, cancellationToken).ConfigureAwait(false);
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         return await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -309,6 +318,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
             Directory.CreateDirectory(directory);
         }
 
+        // Prepare a unique same-directory file with owner-only Unix creation permissions.
         var temporary = $"{_cachePath}.{Guid.NewGuid():N}.tmp";
         var content = JsonSerializer.SerializeToUtf8Bytes(envelope);
         var options = new FileStreamOptions
@@ -323,6 +333,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         }
 
+        // Flush before replacement and remove temporary credential bytes on every exit.
         try
         {
             await using (var stream = new FileStream(temporary, options))
@@ -370,6 +381,7 @@ public sealed class OpenAiCodexOAuthManager : IDisposable
             return null;
         }
 
+        // Exchange the refresh grant while retaining its prior refresh token if none is rotated.
         Dictionary<string, string> fields = new()
         {
             ["grant_type"] = "refresh_token",
@@ -446,6 +458,7 @@ internal static class OpenAiCodexTokenClaims
             return null;
         }
 
+        // Decode routing claims only; malformed token payloads have no account hint.
         try
         {
             var payload = parts[1].Replace('-', '+').Replace('_', '/');

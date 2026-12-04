@@ -307,6 +307,8 @@ public sealed class DiagnosticQueryTool : Tool<DiagnosticQueryInput, DiagnosticQ
             context.Invocation.RepositoryPath,
             query,
             cancellationToken);
+
+        // Reauthorize returned scope and source paths before exposing native diagnostic results.
         DiagnosticQueryItem[] allowed = [.. result.Items.Where(item => IsAllowed(item, context.Invocation))];
         var omitted = allowed.Length != result.Items.Count;
         result = result with

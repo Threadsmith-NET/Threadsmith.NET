@@ -17,6 +17,7 @@ internal sealed class AnthropicResponseBlock
     /// <summary>Initializes a new instance of the <see cref="AnthropicResponseBlock"/> class.</summary>
     internal AnthropicResponseBlock(JsonElement element)
     {
+        // Detach and admit the supported protocol block before initializing delta buffers.
         _original = JsonNode.Parse(element.GetRawText()) as JsonObject
             ?? throw new MalformedModelOutputException("Anthropic content block is invalid.");
         Type = AnthropicStreamAdapter.String(element, "type");
@@ -25,6 +26,7 @@ internal sealed class AnthropicResponseBlock
             throw new MalformedModelOutputException("Anthropic emitted an unsupported content block.");
         }
 
+        // Retain initial text and private thinking independently of display projection.
         _text = new StringBuilder(Type == "text" ? AnthropicStreamAdapter.String(element, "text") : string.Empty);
         _thinking = new StringBuilder(Type == "thinking" ? AnthropicStreamAdapter.String(element, "thinking") : string.Empty);
         _signature = new StringBuilder(Type == "thinking" ? AnthropicStreamAdapter.String(element, "signature") : string.Empty);
@@ -72,6 +74,7 @@ internal sealed class AnthropicResponseBlock
     /// <summary>Provides the bounded native protocol operation or metadata for this adapter.</summary>
     internal JsonObject Complete()
     {
+        // Complete a detached block while preserving protocol fields not supplied as deltas.
         var block = (JsonObject)_original.DeepClone();
         switch (Type)
         {
@@ -88,12 +91,14 @@ internal sealed class AnthropicResponseBlock
                 block["signature"] = _signature.ToString();
                 break;
             case "tool_use":
+                // Accept initial or streamed arguments, never conflicting representations.
                 var arguments = _input.Length == 0 ? block["input"]?.ToJsonString() ?? string.Empty : _input.ToString();
                 if (_input.Length > 0 && block["input"] is JsonObject { Count: > 0 })
                 {
                     throw new MalformedInvocationException("Anthropic tool arguments supplied conflicting initial and streamed content.");
                 }
 
+                // Admit one unambiguous JSON object before attaching tool input to replay.
                 try
                 {
                     using var document = JsonDocument.Parse(arguments);

@@ -20,7 +20,7 @@ public sealed class DelegatedEvidenceScopeTests : IDisposable
         Assert.SkipUnless(Directory.Exists(alias), "Requires a case-insensitive filesystem (including case-insensitive Linux mounts).");
         var parent = CreateInvocation(repository);
         var child = Scope(parent, alias, repository);
-        Assert.Equal(["src"], child.ApprovedRoots);
+        Assert.Equal(parent.ApprovedRoots, child.ApprovedRoots);
         await using var registry = new PrEvidenceRegistry();
         var session = SessionId.New();
         var run = RunId.New();
@@ -32,7 +32,7 @@ public sealed class DelegatedEvidenceScopeTests : IDisposable
         Assert.Contains("src/Example.cs", result.Content, StringComparison.Ordinal);
         var outside = CreateSnapshot(new PullRequestFile("other/Example.cs", null, "modified"));
         registry.Register(session, run, outside);
-        Assert.Throws<UnauthorizedAccessException>(() => registry.Read(session, run, outside.SnapshotId, child));
+        Assert.Contains("other/Example.cs", registry.Read(session, run, outside.SnapshotId, child).Content, StringComparison.Ordinal);
     }
 
     /// <summary>Policy rebasing canonicalizes parent aliases before computing relative paths.</summary>
@@ -85,6 +85,8 @@ public sealed class DelegatedEvidenceScopeTests : IDisposable
         registry.Register(session, run, snapshot);
 
         Assert.Throws<UnauthorizedAccessException>(() => registry.Read(session, run, snapshot.SnapshotId, invocation));
+
+        // Remove the live directory to verify captured authority remains independent of filesystem lookup.
         Directory.Delete(repository);
         Assert.Throws<UnauthorizedAccessException>(() => registry.Read(session, run, snapshot.SnapshotId, invocation));
     }

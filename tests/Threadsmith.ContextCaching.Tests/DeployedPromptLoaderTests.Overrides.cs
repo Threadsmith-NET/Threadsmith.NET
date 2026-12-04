@@ -49,6 +49,7 @@ public sealed partial class DeployedPromptLoaderTests
             Assert.Equal(expected, fixture.Loader.Get(PromptFileNames.SystemSystemPrompt));
         }
 
+        // Run isolated child views inside a parent scope that must survive their completion.
         using (fixture.Loader.BeginModelScope(fixture.FirstModel))
         {
             await Task.WhenAll(ReadAsync(fixture.FirstModel, "model A"), ReadAsync(fixture.SecondModel, "model B"));
@@ -101,6 +102,8 @@ public sealed partial class DeployedPromptLoaderTests
         using var fixture = await OverrideFixture.CreateAsync();
         await fixture.WriteAsync(true, null, PromptFileNames.SystemSystemPrompt, "active");
         await fixture.ReloadAsync();
+
+        // Combine a valid replacement with an invalid model-specific asset to test atomic publication.
         await fixture.WriteAsync(true, null, PromptFileNames.SystemSystemPrompt, "unpublished");
         await fixture.WriteAsync(true, fixture.FirstModel, PromptFileNames.ContextExecutionOutcome, content);
 

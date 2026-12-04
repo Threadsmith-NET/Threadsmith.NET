@@ -21,6 +21,8 @@ public static class ModelStreamResilience
         ArgumentNullException.ThrowIfNull(attemptFactory);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(timeProvider);
+
+        // Coordinate response commitment with request and provider-busy deadlines.
         const int waiting = 0;
         const int committed = 1;
         const int busyExpired = 2;
@@ -45,6 +47,8 @@ public static class ModelStreamResilience
             null,
             Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan);
+
+        // Bound delivery so provider-owned state stays live until the consumer advances.
         var channel = Channel.CreateBounded<Delivery>(new BoundedChannelOptions(1)
         {
             SingleReader = true,
@@ -56,6 +60,8 @@ public static class ModelStreamResilience
         var ordinaryFailures = 0;
         long? busyStarted = null;
         TransientModelException? lastBusyFailure = null;
+
+        // Apply separate attempt limits and elapsed-time limits to retryable failures.
         var builder = new ResiliencePipelineBuilder { TimeProvider = timeProvider };
         if (policy.MaxAttempts > 1 || policy.BusyTimeout > TimeSpan.Zero)
         {
@@ -121,6 +127,7 @@ public static class ModelStreamResilience
             });
         }
 
+        // Drain deliveries and stop the producer when enumeration ends or is abandoned.
         var pipeline = builder.Build();
         var producer = ProduceAsync();
         try
@@ -163,6 +170,7 @@ public static class ModelStreamResilience
                             ExceptionDispatchInfo.Capture(busyFailure).Throw();
                         }
 
+                        // Commit on response data, while preserving preliminary reasoning retries.
                         reasoning = false;
                         await foreach (var chunk in attemptFactory(++attempt, token).WithCancellation(token))
                         {

@@ -93,6 +93,7 @@ internal static class TuiMarkdownLayout
             return;
         }
 
+        // Wrap safe source at grapheme boundaries, distinguishing continuations from logical newlines.
         AddRow(" ", 0);
         var bodyWidth = available - 4;
         foreach (var line in TranscriptView.Safe(code.Code).Split('\n'))

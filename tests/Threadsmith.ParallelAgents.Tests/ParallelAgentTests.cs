@@ -256,13 +256,61 @@ public sealed class ParallelAgentTests
         Assert.Equal("parent-policy", child.SecurityPolicy.ParentFingerprint);
         Assert.Equal(RepositoryTrustLevel.TrustedRead, child.SecurityPolicy.MaximumTrust);
         Assert.Empty(child.SecurityPolicy.WriteFolders);
-        Assert.Equal([Path.GetFullPath("src/A.cs", Environment.CurrentDirectory)], child.SecurityPolicy.ReadFolders);
+        Assert.Equal(parent.SecurityPolicy.ReadFolders, child.SecurityPolicy.ReadFolders);
+        Assert.Equal(parent.ApprovedRoots, child.ApprovedRoots);
         Assert.Empty(child.SecurityPolicy.EditableRoots);
         Assert.Empty(child.SecurityPolicy.MutationRoots);
         Assert.Empty(child.SecurityPolicy.NetworkHostRestriction);
+
+        // Retire the parent policy generation before validating the captured child policy.
         var binding = new SessionPolicyBinding();
         binding.Publish(parent.SecurityPolicy with { Generation = 2 });
         Assert.Throws<UnauthorizedAccessException>(() => binding.Validate(child.SecurityPolicy));
+    }
+
+    /// <summary>Inspection inherits parent repository and external grants independently of assignment targets.</summary>
+    [Fact]
+    public void ToolPolicy_InspectionInheritsParentLocations()
+    {
+        // Arrange: the assignment names one file, but inspection may follow references elsewhere.
+        var repository = Environment.CurrentDirectory;
+        var external = repository + "-reference";
+        var assignment = CreateAssignment(AgentRole.Explorer, "src/A.cs") with
+        {
+            Policy = CreatePolicy() with { AllowedToolIds = ["read_file", "list_files", "search"] },
+        };
+        var parent = new ToolInvocationContext
+        {
+            RepositoryPath = repository,
+            TrustLevel = RepositoryTrustLevel.TrustedRead,
+            AllowedToolIds = ["read_file", "list_files", "search"],
+            ProhibitedPaths = ["private/**"],
+            RequestedBy = "parent",
+            SecurityPolicy = new EffectiveSessionPolicy
+            {
+                BindingId = Guid.NewGuid(),
+                Generation = 1,
+                RepositoryPath = repository,
+                Fingerprint = "parent",
+                ReadFolders = [external],
+            },
+        };
+        var policy = new DefaultPolicyEngine();
+        var read = new ReadFileTool(TestPromptLoader.Instance, new Threadsmith.Telemetry.SecretOutputSanitizer());
+        var list = new ListFilesTool(TestPromptLoader.Instance);
+        var search = new SearchTextTool(TestPromptLoader.Instance);
+
+        // Act.
+        var child = AgentToolPolicy.Scope(parent, CreatePlan(assignment), assignment, repository);
+
+        // Assert: repository inspection is not confined to src/A.cs, and external grants survive.
+        Assert.True(policy.Evaluate(read, new ReadFileInput { Path = "docs/reference.md" }, child).IsAllowed);
+        Assert.True(policy.Evaluate(list, new ListFilesInput { Path = "docs" }, child).IsAllowed);
+        Assert.True(policy.Evaluate(search, new SearchTextInput { Path = ".", Query = "reference" }, child).IsAllowed);
+        Assert.True(policy.Evaluate(read, new ReadFileInput { Path = Path.Combine(external, "reference.cs") }, child).IsAllowed);
+        Assert.True(policy.Evaluate(list, new ListFilesInput { Path = external }, child).IsAllowed);
+        Assert.False(policy.Evaluate(read, new ReadFileInput { Path = "private/secret.txt" }, child).IsAllowed);
+        Assert.False(policy.Evaluate(read, new ReadFileInput { Path = Path.Combine(external + "-sibling", "secret.txt") }, child).IsAllowed);
     }
 
     /// <summary>Verifies child path scope can only narrow the parent's approved roots.</summary>

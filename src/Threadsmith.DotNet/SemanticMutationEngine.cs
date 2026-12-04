@@ -98,6 +98,7 @@ public sealed class SemanticMutationEngine :
                         $"Semantic symbol '{request.SymbolId}' is not loaded in the compiled project subset.");
                 }
 
+                // Rename in the captured solution without changing filenames, comments, strings, or overloads.
                 var renamed = await Renamer.RenameSymbolAsync(
                     snapshot.Solution,
                     symbol,
@@ -117,6 +118,8 @@ public sealed class SemanticMutationEngine :
                     item => NormalizeRelativePath(item.RelativePath),
                     item => item,
                     PathComparer);
+
+                // Project changed compiled documents into baseline-bound mutations, rejecting linked-file disagreement.
                 var mutationsByPath = new Dictionary<string, Mutation>(PathComparer);
                 foreach (var project in renamed.Projects.Where(project =>
                     snapshot.CompiledProjects.Contains(project.Id)))
@@ -278,6 +281,7 @@ public sealed class SemanticMutationEngine :
                         $"The requested range does not exactly identify one syntax node; Roslyn resolved {node.Kind()} at {node.Span}.");
                 }
 
+                // Parse only the supported replacement shape after proving the range identifies one exact node.
                 SyntaxNode replacement = node switch
                 {
                     ExpressionSyntax => SyntaxFactory.ParseExpression(request.ReplacementText),
@@ -292,6 +296,7 @@ public sealed class SemanticMutationEngine :
                     throw new InvalidOperationException("The replacement text contains C# syntax errors.");
                 }
 
+                // Preserve original trivia and format only the annotated replacement before comparing full document text.
                 replacement = replacement.WithTriviaFrom(node).WithAdditionalAnnotations(Formatter.Annotation);
                 var changedDocument = document.WithSyntaxRoot(root.ReplaceNode(node, replacement));
                 changedDocument = await Formatter.FormatAsync(
@@ -315,6 +320,7 @@ public sealed class SemanticMutationEngine :
                         $"Document '{relativePath}' is not present in the mutation baseline.");
                 }
 
+                // Resolve optional symbol attribution from the original node after admitting its baseline file.
                 var relatedSymbolId = request.SymbolId;
                 if (relatedSymbolId is null)
                 {
@@ -351,6 +357,8 @@ public sealed class SemanticMutationEngine :
                     RequiredApproval = MutationApprovalLevel.EntireSet,
                     ValidationPolicy = "semantic-syntax-replacement",
                 };
+
+                // Reject stale semantic state before returning the proposed mutation set.
                 engine.EnsureMutationSnapshotCurrent(snapshot);
                 return new SemanticMutationResult(mutationSet, [], snapshot.Confidence);
             },

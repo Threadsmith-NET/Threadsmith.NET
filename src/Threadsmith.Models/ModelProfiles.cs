@@ -409,6 +409,7 @@ public sealed class ConfiguredModelCatalog
             }
         }
 
+        // Enforce catalog-wide identity uniqueness after validating individual profiles.
         if (configured.Select(profile => profile.Id).Distinct().Count() != configured.Length
             || configured.Select(profile => profile.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()
                 != configured.Length)
@@ -560,6 +561,7 @@ public sealed class ConfiguredModelProvider : IModelProvider, IModelRequestPrepa
             request = request with { ResolveImageAsync = (image, token) => _images.ReadImageAsync(image, imageSession, token) };
         }
 
+        // Recheck prepared wire identity and capacity before resolving credentials.
         var admittedPreparation = request.Preparation;
         request = _effectiveCatalog.Prepare(request with { ResolvedProfileId = selection.ProfileId });
         if (admittedPreparation is not null && request.Preparation?.WireDigest != admittedPreparation.WireDigest)
@@ -575,6 +577,7 @@ public sealed class ConfiguredModelProvider : IModelProvider, IModelRequestPrepa
                 + $"'{profile.Name}' permits {profile.ContextWindow}.");
         }
 
+        // Resolve credentials just in time and activate the selected compiled provider.
         var resolvedSecret = profile.SecretKeyReference is { } secretReference
             ? await _resolveSecretAsync(secretReference, cancellationToken)
             : null;
@@ -596,6 +599,7 @@ public sealed class ConfiguredModelProvider : IModelProvider, IModelRequestPrepa
                     : null,
         });
 
+        // Stream provider chunks while sanitizing translated failures at the host boundary.
         await using var chunks = provider.StreamAsync(request, cancellationToken).GetAsyncEnumerator(cancellationToken);
         while (true)
         {
@@ -677,6 +681,7 @@ public static class ModelProfileConfigurationLoader
                     $"Unknown sensitive-data policy '{policyText}' in profile '{idText}'.");
             }
 
+            // Parse the default and supported reasoning levels before projecting the profile.
             var reasoningEffort = section["reasoningEffort"];
             var defaultReasoningLevel = ReasoningLevel.None;
             if (!string.IsNullOrWhiteSpace(reasoningEffort)
@@ -899,10 +904,14 @@ public sealed class DefaultModelSelectionPolicy : IModelSelectionPolicy
                 "No configured model satisfies the request. " + string.Join(' ', rationale));
         }
 
+        // Apply explicit preference, then advisory hints, only within compatible profiles.
         ModelProfile? selected = null;
         if (request.PreferredProfileId is { } preferredId)
         {
-            selected = compatible.FirstOrDefault(profile => profile.Id == preferredId);
+            selected = compatible.FirstOrDefault(profile => profile.Id == preferredId)
+                ?? throw new InvalidOperationException(
+                    $"Selected model {preferredId.Value:D} is unavailable or incompatible. Automatic model failover is disabled. "
+                    + string.Join(' ', rationale));
             rationale.Add(selected is null
                 ? $"Ignored preferred profile {preferredId.Value:D} because it is absent or incompatible."
                 : $"Selected user/session preference {selected.Name}.");
@@ -924,6 +933,7 @@ public sealed class DefaultModelSelectionPolicy : IModelSelectionPolicy
             }
         }
 
+        // Fall back deterministically to the lowest reviewed cost and record the rationale.
         selected ??= compatible
             .OrderBy(profile => profile.Cost.AdmissionCombinedPerMillionTokens ?? decimal.MaxValue)
             .ThenBy(profile => profile.Name, StringComparer.OrdinalIgnoreCase)

@@ -84,6 +84,8 @@ public static class ExtensionSecretAccessTests
             Assert.Equal(discovered.AccessTypes, Assert.Single(manager.Summaries).AccessTypes);
             await Assert.ThrowsAsync<ExtensionIncompatibleException>(() => manager.LoadAsync("threadsmith.tests.settings", session, token));
             Assert.Empty(registry.AllDefinitions);
+
+            // Raise repository trust before loading the same discovered package.
             trust = RepositoryTrustLevel.FullyTrustedAutomation;
             var enabled = await manager.LoadAsync("threadsmith.tests.settings", session, token);
             Assert.Equal(discovered.AccessTypes, enabled!.AccessTypes);
@@ -104,11 +106,15 @@ public static class ExtensionSecretAccessTests
                 ToolId = "settings_view",
                 ArgumentsJson = "{}",
             };
+
+            // Reject insufficient trust and undeclared references before reaching secret resolution.
             var denied = await pipeline.InvokeAsync(request with { Context = request.Context with { TrustLevel = RepositoryTrustLevel.TrustedRead } }, token);
             Assert.False(denied.Succeeded);
             var undeclared = await pipeline.InvokeAsync(request with { ArgumentsJson = """{"reference":"secrets:other"}""" }, token);
             Assert.False(undeclared.Succeeded);
             Assert.Equal(0, resolver.Calls);
+
+            // Resolve the admitted reference through the normal invocation boundary.
             var result = await pipeline.InvokeAsync(request, token);
             Assert.True(result.Succeeded, result.Error);
             using var output = JsonDocument.Parse(result.ResultJson!);
@@ -116,6 +122,8 @@ public static class ExtensionSecretAccessTests
             Assert.Equal(1, resolver.Calls);
             Assert.Equal(SecretProviderTrust.UserOwned, resolver.Request!.MinimumTrust);
             Assert.Equal(root, resolver.Request.RepositoryRoot);
+
+            // Reject credential-bearing output without publishing the resolved value.
             var leaking = await pipeline.InvokeAsync(request with { ArgumentsJson = """{"returnSecret":true}""" }, token);
             Assert.False(leaking.Succeeded);
             Assert.DoesNotContain("fixture-value", JsonSerializer.Serialize(events.Published), StringComparison.Ordinal);
@@ -199,6 +207,7 @@ public static class ExtensionSecretAccessTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => access.ResolveAsync("secrets:test", token));
         Assert.Equal(1, resolver.Calls);
 
+        // Exercise deadline expiry independently of explicit generation retirement.
         var clock = new FakeTimeProvider();
         var deadlineContext = context with { TimeProvider = clock, ExecutionDeadline = clock.GetUtcNow().AddMinutes(1) };
         var late = new TestResolver();
@@ -223,6 +232,7 @@ public static class ExtensionSecretAccessTests
         retained.Error(relaxedJson);
         Assert.Equal(relaxedJson, logger.Message);
 
+        // Apply protection after retaining the logger to verify it observes the live generation state.
         protection.Protect(secret);
         var json = JsonSerializer.Serialize(new[] { secret });
         using var document = JsonDocument.Parse(json);

@@ -32,6 +32,7 @@ internal sealed class ExtensionSecretProtection
                 _values.Add(value, new ProtectedValue(JsonEncodedText.Encode(value).ToString(), 1, 0));
             }
 
+            // Keep newly revealed values protected through every overlapping output boundary.
             foreach (var reader in _readers)
             {
                 reader.Pin(value);
@@ -144,6 +145,7 @@ internal sealed class ExtensionSecretProtection
                     return;
                 }
 
+                // Stop receiving new values before releasing this scope's ownership and pins.
                 _disposed = true;
                 _owner._readers.Remove(this);
                 foreach (var value in _values)
@@ -230,6 +232,8 @@ internal sealed class ExtensionSecretAccess : IExtensionSecretAccess, IDisposabl
         _context = context;
         _protection = protection.CreateScope();
         _component = SecretResolutionRequest.CreateConfiguredComponentId("extension", extensionId);
+
+        // Bind resolver lifetime to the earlier deadline, invocation cancellation, and retirement.
         var expires = context.Deadline is { } admission && (context.ExecutionDeadline is null || admission < context.ExecutionDeadline)
             ? admission
             : context.ExecutionDeadline;
@@ -270,6 +274,7 @@ internal sealed class ExtensionSecretAccess : IExtensionSecretAccess, IDisposabl
             throw new InvalidOperationException("ExtensionSecretResolutionFailed");
         }
 
+        // Register output protection before handing the credential to extension code.
         var credential = value.Reveal();
         _protection.Protect(credential);
         Validate(linked.Token);

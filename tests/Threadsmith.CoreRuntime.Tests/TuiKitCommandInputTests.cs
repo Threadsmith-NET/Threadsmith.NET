@@ -82,6 +82,7 @@ public static class TuiKitCommandInputTests
                 Assert.True(read.IsCanceled);
             }
 
+            // Give the secondary prompt input ownership without consuming the saved command draft.
             var secondary = surface.ReadComposerAsync(new ComposerRequest("answer", ComposerPurpose.Secondary), token);
             await surface.PresentAsync(new PresentationBatch([]), token);
             backend.Input.FeedInput("answer\r");

@@ -60,6 +60,8 @@ public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProv
                 return new RepositorySettingsUpdate(Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine));
             },
             cancellationToken: cancellationToken);
+
+        // Publish the updated immutable snapshot only after repository persistence succeeds.
         BindRepository(repositoryPath, current with { Intelligence = current.Intelligence with { Enabled = enabled } });
     }
 

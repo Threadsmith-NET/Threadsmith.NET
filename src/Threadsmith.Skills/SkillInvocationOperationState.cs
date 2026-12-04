@@ -21,6 +21,7 @@ internal sealed class SkillInvocationOperationState : IAsyncDisposable
             return false;
         }
 
+        // Pending entries expose a live side-effect snapshot without replacing their invocation identity.
         if (entry.Result is null)
         {
             entry = entry with { SideEffects = SnapshotSideEffects(entry.InvocationId) };
@@ -39,6 +40,8 @@ internal sealed class SkillInvocationOperationState : IAsyncDisposable
         entry = _invocations.GetOrAdd(
             key,
             _ => new SkillInvocationOperationEntry(invocationId, DateTimeOffset.UtcNow));
+
+        // Duplicate starters receive the running invocation's effects rather than starting a replacement.
         if (entry.InvocationId != invocationId && entry.Result is null)
         {
             entry = entry with { SideEffects = SnapshotSideEffects(entry.InvocationId) };
@@ -52,12 +55,15 @@ internal sealed class SkillInvocationOperationState : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(result);
+
+        // Prefer observed effects, falling back to the completed checkpoint when none were recorded here.
         var sideEffects = SnapshotSideEffects(result.InvocationId);
         if (sideEffects.Count == 0)
         {
             sideEffects = result.Checkpoint.Steps.SelectMany(item => item.SideEffects).ToArray();
         }
 
+        // Publish completion only for the owning invocation, preserving an existing different identity.
         _invocations.AddOrUpdate(
             key,
             _ => new SkillInvocationOperationEntry(
@@ -85,6 +91,7 @@ internal sealed class SkillInvocationOperationState : IAsyncDisposable
             return;
         }
 
+        // Remove only the matching pending entry when no externally visible effects were observed.
         var sideEffects = SnapshotSideEffects(invocationId);
         if (sideEffects.Count == 0)
         {
@@ -93,6 +100,7 @@ internal sealed class SkillInvocationOperationState : IAsyncDisposable
             return;
         }
 
+        // Retain observed effects so a duplicate caller cannot mistake this start for a safe replacement.
         _invocations.TryUpdate(key, entry with { SideEffects = sideEffects }, entry);
     }
 

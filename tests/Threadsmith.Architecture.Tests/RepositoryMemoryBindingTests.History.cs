@@ -40,6 +40,8 @@ public static partial class RepositoryMemoryBindingTests
         Assert.Equal(["allowed.cs"], commit.ChangedPaths);
         Assert.Equal(1, commit.OmittedPaths);
         Assert.DoesNotContain("secret.txt", first.ModelResultContent, StringComparison.Ordinal);
+
+        // Repeated and model-originated calls must not advance the collection reader.
         await tool.ExecuteAsync(new GitLogRequest(), context, ct);
         Assert.Equal(1, service.Reads);
         await tool.ExecuteAsync(new GitLogRequest(), context with { Invocation = context.Invocation with { RequestedBy = "model" } }, ct);

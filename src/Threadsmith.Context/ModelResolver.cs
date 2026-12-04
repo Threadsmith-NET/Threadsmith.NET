@@ -74,6 +74,8 @@ public sealed class ModelResolver : IModelResolver
         };
         var ignored = new List<ModelHintResolution>();
         var eligible = new List<ModelPreferenceHint>();
+
+        // Admit advisory hints only when no default is pinned and the requested profile is compatible.
         foreach (var hint in _hints.Snapshot(workloadClass))
         {
             if (defaultModelProfileId is not null)
@@ -112,6 +114,7 @@ public sealed class ModelResolver : IModelResolver
             eligible.Add(hint);
         }
 
+        // Resolve through the shared policy, then explain which eligible hints won or lost precedence.
         var selection = _selectionPolicy.Resolve(request, eligible);
         ModelHintResolution[] applied = [.. eligible
             .Where(hint => hint.PreferredProfileId == selection.ProfileId)

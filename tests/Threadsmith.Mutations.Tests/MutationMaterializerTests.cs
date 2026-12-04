@@ -245,6 +245,8 @@ public sealed class MutationMaterializerTests
         };
         var materialized = await fixture.Materializer.MaterializeAsync(
             instruction, fixture.SessionId, fixture.RunId, fixture.Workspace, cancellationToken);
+
+        // Check normalized anchor offsets before comparing the staged overlay with untouched live source.
         var change = Assert.Single(materialized.Mutations);
         var actualExpected = expected.ReplaceLineEndings(ending);
         Assert.Equal(source.IndexOf(actualExpected, StringComparison.Ordinal), change.StartOffset);

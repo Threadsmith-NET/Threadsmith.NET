@@ -61,11 +61,14 @@ internal sealed class Neo4jDriverSession : IGraphSession
     {
         ArgumentNullException.ThrowIfNull(statement);
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // Track acquired resources and the last execution phase until the transaction outcome is settled.
         var phase = GraphPhase.Connection;
         IAsyncSession? session = null;
         IAsyncTransaction? transaction = null;
         try
         {
+            // Open one explicit transaction with the captured database, access mode, and server timeout.
             cancellationToken.ThrowIfCancellationRequested();
             session = _driver.AsyncSession(builder => builder.WithDatabase(_settings.Database));
             transaction = await session.BeginTransactionAsync(
@@ -79,6 +82,8 @@ internal sealed class Neo4jDriverSession : IGraphSession
             var parameters = new Dictionary<string, object?>(statement.Parameters, StringComparer.Ordinal);
             var cursor = await transaction.RunAsync(statement.Cypher, parameters);
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Retain bounded records after dispatch, observing cancellation before outcome decisions.
             var keys = await cursor.KeysAsync();
             phase = GraphPhase.Consumption;
             var retained = await ReadAsync(cursor, keys, statement, cancellationToken);
@@ -171,6 +176,7 @@ internal sealed class Neo4jDriverSession : IGraphSession
             statuses = [];
         }
 
+        // Attach available metadata without changing the already-confirmed transaction outcome.
         return retained with
         {
             Outcome = GraphOutcome.Committed,
@@ -210,6 +216,7 @@ internal sealed class Neo4jDriverSession : IGraphSession
             return GraphOutcome.Unknown;
         }
 
+        // Before commit, attempt rollback and release the transaction even if acknowledgement fails.
         try
         {
             await transaction.RollbackAsync();
@@ -266,10 +273,13 @@ internal sealed class Neo4jDriverSession : IGraphSession
         GraphStatement statement,
         CancellationToken cancellationToken)
     {
+        // Share one conversion budget and account for the enclosing retained-record array.
         var mapper = new Neo4jValueMapper(statement.MaximumRecordBytes);
         var records = new List<JsonObject>();
         List<string> limits = [];
         var retainedBytes = 2; // The retained records array includes its brackets.
+
+        // Stream within row capacity without materializing an unbounded driver result.
         while (records.Count < statement.MaximumRows)
         {
             // The driver has no cancellable record API. Observe the token at record boundaries;
@@ -282,12 +292,14 @@ internal sealed class Neo4jDriverSession : IGraphSession
                 return Build(records, limits, mapper, truncated: false);
             }
 
+            // Convert each record using the same tagged-value and aggregate materialization limits.
             var record = new JsonObject();
             foreach (var key in keys)
             {
                 record[key] = mapper.Convert(cursor.Current[key]);
             }
 
+            // Check serialized punctuation and UTF-8 bytes before retaining the complete record.
             var size = Encoding.UTF8.GetByteCount(record.ToJsonString()) + (records.Count == 0 ? 0 : 1);
             if (retainedBytes + size > statement.MaximumRecordBytes)
             {
@@ -321,6 +333,7 @@ internal sealed class Neo4jDriverSession : IGraphSession
             limits.Add(GraphLimit.ValueSize);
         }
 
+        // Report consumption limits without claiming an outcome that the owning transaction has not settled.
         return new GraphExecutionResult
         {
             Outcome = GraphOutcome.Unknown,

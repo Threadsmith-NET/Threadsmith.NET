@@ -42,6 +42,8 @@ public sealed class ShadowCopier
         }
 
         await WaitForStabilityAsync(sourceDirectory, cancellationToken);
+
+        // Copy into a unique staging directory and discard partial output if copying fails.
         var stagingPath = Path.Combine(stagingRoot, Guid.NewGuid().ToString("N"));
         try
         {

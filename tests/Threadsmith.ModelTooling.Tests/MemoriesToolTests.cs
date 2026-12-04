@@ -450,6 +450,8 @@ public static class MemoriesToolTests
                 prompts: TestPromptLoader.Instance,
                 repositoryMemories: memory,
                 repositoryMemoryOptions: options);
+
+            // Drive the composed conversation through session commands and wait for terminal completion.
             var dispatcher = new CommandDispatcher([application]);
             var session = await dispatcher.DispatchAsync(new CreateSessionCommand("memory runtime"), ct);
             var run = await dispatcher.DispatchAsync(new SubmitRequestCommand(session, "Which release branch convention applies?"), ct);
@@ -474,6 +476,7 @@ public static class MemoriesToolTests
                 Assert.False(model.Requests[0].ContainsSensitiveData);
             }
 
+            // Compare dispatch accounting and retained memory against the actual submitted requests.
             var inspection = assembler.GetInspection(run);
             if (!denied && !remove && !explicitList)
             {
@@ -597,6 +600,8 @@ public static class MemoriesToolTests
         Assert.Equal("dirty", info.Freshness);
         Assert.Equal("untrusted", info.Trust);
         Assert.DoesNotContain("Embedding\":", JsonSerializer.Serialize(info), StringComparison.Ordinal);
+
+        // Exercise output bounds, repository isolation, and cancellation after inspecting incomplete evidence.
         search.Result = new([new(entry with { Text = new string('x', 50 * 1024) }, 1, 1, null, null)], []);
         var bounded = await tool.ExecuteAsync(input, context, ct);
         Assert.Empty(bounded.Value.Entries);

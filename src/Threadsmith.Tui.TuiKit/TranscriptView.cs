@@ -88,6 +88,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             ReprojectForWidth(topId);
         }
 
+        // Reserve notice and transient activity space before positioning the retained transcript.
         var notice = Evicted > 0 && (GoalActivityFrame is null || surface.Size.Height > 2) ? 1 : 0;
         _transcriptStartRow = notice;
         var availableActivityRows = Math.Max(0, surface.Size.Height - notice - (GoalActivityFrame is null ? 1 : 2));
@@ -119,6 +120,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             _evictionNotice.Draw(surface, 0, 0, "[Older visible output omitted; session history is authoritative]", CellStyle.Default);
         }
 
+        // Draw retained rows using logical selection coordinates, independent of soft wrapping.
         var hasSelection = _anchor is not null && _end is not null;
         var (first, last) = OrderedSelection();
         for (var index = _top; index < Math.Min(rowCount, _top + transcriptRows); index++)
@@ -128,6 +130,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             DrawRow(surface, index - _top + notice, row, selected, first, last);
         }
 
+        // Reconcile and animate transient tools without adding timer frames to retained history.
         foreach (var stale in _toolIndicators.Keys.Where(key => !ToolActivities.Any(activity => ReferenceEquals(activity, key))).ToArray())
         {
             _toolIndicators.Remove(stale);
@@ -369,6 +372,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             NewCount = 0;
         }
 
+        // Admit each item's retained metadata before projecting its visible content and controls.
         foreach (var incoming in batch.Items)
         {
             var item = PrepareRetentionItem(incoming);
@@ -605,6 +609,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         var previousTop = previousTopId is { } id ? FindFirstRow(id) : 0;
         var previousRowCount = Math.Max(1, _rows.Count);
 
+        // Rebuild width-dependent rows and controls from retained items, preserving the clear boundary.
         _lines.Clear();
         _rows.Clear();
         _rowGlyphs.Clear();
@@ -632,6 +637,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             _clearBeforeId = _nextId;
         }
 
+        // Restore follow and unread state after replay, approximating the prior scroll position.
         AtBottom = followedTail;
         NewCount = unseen;
         Evicted = evicted;
@@ -1328,6 +1334,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
                     }
                 }
 
+                // Publish the fragment and frame ownership before rewrapping and enforcing retention.
                 var replacement = line with
                 {
                     Text = line.Text + fragment,

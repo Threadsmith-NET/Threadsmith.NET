@@ -209,6 +209,7 @@ public sealed class ModelRequestTransientState : IDisposable
             throw new ModelProviderException("Private model continuation exceeded its bounds or changed identity; start a fresh turn.");
         }
 
+        // Transfer ownership only after identity and capacity checks have passed.
         envelope.MarkRetained();
         _responses.Add(envelope);
         _boundOrdinals.Add(binding.ModelRound, []);
@@ -269,6 +270,7 @@ public sealed class ModelRequestTransientState : IDisposable
                 throw new ModelProviderException("Private model continuation no longer matches active history; start a fresh turn.");
             }
 
+            // Preserve the exact history that preceded this retained response.
             if (!_acceptedPrefixes.TryGetValue(binding.ModelRound, out var prefix)
                 || prefix.Count > request.Messages.Count
                 || prefix.Digest != ComputePrefixDigest(request.Messages.Take(prefix.Count)))
@@ -294,6 +296,7 @@ public sealed class ModelRequestTransientState : IDisposable
             throw new ModelProviderException("History compaction cannot change active replay authority.");
         }
 
+        // Build an isolated projection, disposing retained copies if any validation fails.
         var projection = new ModelRequestTransientState(_maximumBytes);
         try
         {
@@ -321,6 +324,7 @@ public sealed class ModelRequestTransientState : IDisposable
                     throw new ModelProviderException("Compaction must retain complete tool exchanges.");
                 }
 
+                // Copy private replay data under the rewritten history generation.
                 var prefixCount = rewritten.Messages.TakeWhile(message => message.ModelRound != round).Count();
                 var bytes = response.CopyProtocolPayload();
                 try
@@ -374,6 +378,7 @@ public sealed class ModelRequestTransientState : IDisposable
             throw new ArgumentException("A replay projection must have separate ownership.", nameof(projection));
         }
 
+        // Replace current replay state with the validated projection and its correlations.
         Clear();
         _responses.AddRange(projection._responses);
         foreach (var (key, value) in projection._wireIds)
@@ -401,6 +406,7 @@ public sealed class ModelRequestTransientState : IDisposable
             _acceptedPrefixes.Add(key, value);
         }
 
+        // Detach transferred responses before disposing the projection's remaining state.
         projection._responses.Clear();
         projection.Dispose();
     }

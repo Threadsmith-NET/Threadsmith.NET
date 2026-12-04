@@ -52,6 +52,8 @@ public static class SessionResumePresentationTests
         Assert.True(query.IncludeBodies);
         Assert.NotNull(query.HistoryWindow);
         Assert.Equal(dispatcher.Target, query.SessionId);
+
+        // Reflow the restored transcript and navigate it without resurrecting the replaced output.
         foreach (var width in new[] { 40, 100 })
         {
             var cells = new CellBuffer(width, 8);

@@ -22,6 +22,7 @@ public static class ModelOutputValidator
                 + $"expected {supportedSchemaVersion}.");
         }
 
+        // Validate type-specific invariants after admitting the schema version.
         switch (output)
         {
             case TextModelOutput text when string.IsNullOrWhiteSpace(text.Text):
@@ -70,6 +71,7 @@ public static class ModelOutputValidator
                 innerException: null);
         }
 
+        // Require object-shaped arguments and translate parse failures into safe diagnostics.
         try
         {
             var arguments = JsonDocument.Parse(ModelJsonCleanup.Clean(tool.ArgumentsJson));

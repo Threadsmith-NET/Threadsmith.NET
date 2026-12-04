@@ -79,6 +79,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
         Assert.Equal(Path.Combine(repository.Path, "Templates", "A", "SharedTemplate.prompt"), exactMatch.Path);
         Assert.True(service.ExactNameSearch?.Truncated);
         Assert.Empty(service.MissingExactNameSearch?.Matches ?? [new CodeExploreArtifactFileMatch("unexpected", CodeExploreArtifactMediaKind.Text)]);
+
+        // Inspect host-owned Git inventory arguments independently of artifact-policy results.
         var request = Assert.Single(processManager.Requests);
         Assert.Equal("git", request.FileName);
         Assert.Contains("ls-files", request.Arguments);
@@ -428,6 +430,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 Write(repositoryPath, "src/App/secrets/Hidden.prompt", "do not expose");
             }
 
+            // Load the completed project and artifact fixtures into the semantic workspace.
             var events = new DomainEventStream();
             var registry = new SemanticEngineRegistry(events, NullLoggerFactory.Instance, TestPromptLoader.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
             var workspaceId = WorkspaceId.New();
@@ -811,6 +814,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             MissingProbe = artifactReader.ProbeArtifactPath("Prompts/Missing.prompt");
             GeneratedProbe = artifactReader.ProbeArtifactPath("bin/Generated.prompt");
             SecretProbe = artifactReader.ProbeArtifactPath(".env");
+
+            // Exercise textual decoding separately from path and media admission.
             ControlArtifactException = await CaptureExceptionAsync(() => artifactReader.ReadArtifactTextAsync(
                 "Prompts/Control.prompt",
                 1024,
@@ -819,6 +824,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 "Prompts/Malformed.prompt",
                 1024,
                 cancellationToken));
+
+            // Compare capped exact-name discovery with a missing-name lookup.
             var templatesPath = Path.Combine(_repositoryPath, "Templates");
             ExactNameSearch = await artifactReader.FindArtifactFilesByNameAsync(
                 templatesPath,

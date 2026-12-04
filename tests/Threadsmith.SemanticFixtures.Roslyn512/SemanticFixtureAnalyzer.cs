@@ -27,10 +27,13 @@ public sealed class SemanticFixtureAnalyzer : DiagnosticAnalyzer
     /// <inheritdoc />
     public override void Initialize(AnalysisContext context)
     {
+        // Establish execution policy and the compilation-only compatibility probe.
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
         context.RegisterCompilationAction(end =>
             end.ReportDiagnostic(Diagnostic.Create(CompilationRule, Location.None)));
+
+        // Register declaration probes with the fixture's controlled barrier and failure paths.
         context.RegisterSyntaxNodeAction(
             static syntaxContext =>
             {
@@ -41,11 +44,13 @@ public sealed class SemanticFixtureAnalyzer : DiagnosticAnalyzer
                     SemanticFixtureConstruction.WaitForRelease(declaration.SyntaxTree.FilePath + ".block-execution");
                 }
 #pragma warning restore RS1035
+
                 if (declaration.Identifier.ValueText is "AnalyzerFailure" or "AnalyzerBarrierFailure")
                 {
                     throw new InvalidOperationException("Requested analyzer execution failure.");
                 }
 
+                // Emit the marker diagnostic unless additional input explicitly disables it.
                 if (declaration.Identifier.ValueText == "AnalyzerProbe")
                 {
                     if (syntaxContext.Options.AdditionalFiles.Any(file => file.GetText(syntaxContext.CancellationToken)?.ToString() == "disable-probe"))

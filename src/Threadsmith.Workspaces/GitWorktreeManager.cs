@@ -52,6 +52,7 @@ public sealed class GitWorktreeManager
             throw new IOException($"Worktree target '{normalizedWorktree}' already exists.");
         }
 
+        // Record manager ownership only after detached worktree creation succeeds.
         _ = await RunGitAsync(
             normalizedRepository,
             ["worktree", "add", "--detach", normalizedWorktree, revision],
@@ -91,6 +92,7 @@ public sealed class GitWorktreeManager
             }
         }
 
+        // Retain ownership until Git confirms removal so a failed operation remains retryable.
         var normalizedRepository = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryPath));
         _ = await RunGitAsync(
             normalizedRepository,

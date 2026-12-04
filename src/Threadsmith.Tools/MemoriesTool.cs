@@ -215,6 +215,7 @@ public sealed class MemoriesTool : Tool<MemoriesInput, MemoriesOutput>, ITransie
                 throw new UnauthorizedAccessException("Coverage belongs only to host-authorized onboarding.");
             }
 
+            // Resolve host-observed supports and accepted assertion IDs before changing prepared coverage.
             var updates = new List<RepositoryIntelligenceCoverage>();
             foreach (var update in input.Survey ?? (input.Coverage is { } single ? [single] : []))
             {
@@ -254,6 +255,7 @@ public sealed class MemoriesTool : Tool<MemoriesInput, MemoriesOutput>, ITransie
                 preparation.UpdateCoverage(updates[0], input.Coverage?.ResolvedProposalKeys);
             }
 
+            // Deliver either one Unicode-safe proposal page or compact pending-proposal summaries.
             var pending = preparation.PendingReconciliations;
             if (input.ProposalKey is { } proposalKey)
             {
@@ -283,6 +285,7 @@ public sealed class MemoriesTool : Tool<MemoriesInput, MemoriesOutput>, ITransie
                 pending = pending.Select(item => item with { Text = item.Text.Length > 48 ? item.Text[..48] : item.Text, Confirmations = [], Concepts = [] }).ToArray();
             }
 
+            // Page investigation coverage independently of the pending-proposal text above.
             var items = new List<RepositoryIntelligenceCoverage>();
             var coverageBytes = 0;
             string? nextAfterKey = null;
@@ -379,6 +382,8 @@ public sealed class MemoriesTool : Tool<MemoriesInput, MemoriesOutput>, ITransie
                 Options = options,
             },
             cancellationToken);
+
+        // Bound visible entries after applying the shared service operation and current intelligence availability.
         var entries = new List<MemoryInfo>();
         var bytes = 0;
         var source = result.Entry is { } entry ? (IReadOnlyList<RepositoryMemoryEntry>)[entry] : result.Entries;

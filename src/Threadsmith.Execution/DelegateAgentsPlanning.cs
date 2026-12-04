@@ -109,6 +109,7 @@ public sealed class DelegateAgentsPlanFactory
             throw new InvalidOperationException("Agent delegation workspace context does not match the active baseline.");
         }
 
+        // Freeze one acceptance time and preference snapshot for every assignment in the plan.
         var acceptedAt = DateTimeOffset.UtcNow;
         var preference = _preferences.Capture();
         AgentAssignment[] assignments = [.. input.Agents.Select(request => CreateAssignment(
@@ -196,6 +197,8 @@ public sealed class DelegateAgentsPlanFactory
             },
             Budget = _options.EffectiveChildBudget,
         };
+
+        // Freeze model routing only after the assignment's tool and trust ceilings are established.
         return _models is null ? assignment : assignment with
         {
             Policy = _models.FreezePolicy(assignment, inheritTrustedModelCatalog: context.Invocation.ModelUsesTrustedCatalog),

@@ -188,6 +188,8 @@ public static class ModelOutputCoalescerTests
         await output.AppendAsync("tail", output.Token);
         clock.Advance(TimeSpan.FromMilliseconds(50));
         await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        // Cancel while delivery is blocked to verify disposal retains ownership until it completes.
         await cancellation.CancelAsync();
         var dispose = output.DisposeAsync().AsTask();
         try
@@ -269,6 +271,7 @@ public static class ModelOutputCoalescerTests
                 () => append.WaitAsync(TestContext.Current.CancellationToken));
             Assert.IsType<TimeoutException>(exception.InnerException);
 
+            // Publish the terminal event while the quarantined subscriber remains blocked.
             await events.PublishAsync(
                 new RunCompleted(SessionId.New(), clock.GetUtcNow(), RunId.New(), false),
                 TestContext.Current.CancellationToken);
@@ -362,6 +365,7 @@ public static class ModelOutputCoalescerTests
                 }
             }
 
+            // Invoke callbacks outside the clock lock after claiming the due timers.
             foreach (var timer in due)
             {
                 timer.Fire();

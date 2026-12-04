@@ -39,6 +39,7 @@ public sealed class OpenAiCodexCatalogCache
                 return null;
             }
 
+            // Rebuild the protected provider descriptor and validate its selectable profiles.
             var configuration = new OpenAiCodexProviderConfiguration
             {
                 Id = "openai-codex",

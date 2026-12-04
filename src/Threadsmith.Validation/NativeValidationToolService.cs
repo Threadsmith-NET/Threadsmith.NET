@@ -53,6 +53,8 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
         _processManager = processManager;
         _secretResolver = secretResolver;
         _testDiscoverer = new TestDiscoverer(processManager, _limits);
+
+        // Admit bounded trusted sources and complete credential configuration before retaining them.
         NuGetAdvisorySourceOptions[] configuredSources = [.. sources];
         if (configuredSources.Length > _limits.MaximumAdvisorySources
             || configuredSources.Any(source => !IsValidSource(source)
@@ -109,6 +111,8 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
         var omissions = new List<string>();
         var dependencies = new List<NuGetDependencyNode>();
         DateTimeOffset? generatedAt = null;
+
+        // Read existing restore assets without triggering restore or network access.
         if (!File.Exists(assetsPath))
         {
             omissions.Add("Existing restore assets are absent; no restore was attempted.");
@@ -133,6 +137,7 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
             dependencies.AddRange(ParseDependencies(document.RootElement, request.IncludeTransitive));
         }
 
+        // Query trusted sources only when requested, retaining omissions from each advisory category.
         IReadOnlyList<PackageAdvisory> advisories = [];
         var sourceNames = new List<string> { "project.assets.json" };
         if (request.SourceMode == PackageHealthSourceMode.ConfiguredSources)
@@ -193,6 +198,7 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
             }
         }
 
+        // Bound the delivered inventory and report completeness separately from freshness.
         NuGetDependencyNode[] boundedDependencies = [.. dependencies
             .OrderBy(item => item.TargetFramework, StringComparer.Ordinal)
             .ThenBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
@@ -309,6 +315,8 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
         var root = NormalizeRoot(repositoryPath);
         var offset = 0;
         var effectiveQuery = query;
+
+        // Consume a repository-bound continuation without allowing its filters to change.
         if (query.ContinuationToken is { } continuationToken)
         {
             if (HasDiagnosticFilters(query)
@@ -378,6 +386,7 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
             items = items.Where(item => item.Diagnostic.Classification == classification);
         }
 
+        // Page the filtered results and retain the next offset with the original query.
         DiagnosticQueryItem[] all = [.. items];
         offset = Math.Min(offset, all.Length);
         DiagnosticQueryItem[] page = [.. all.Skip(offset).Take(Math.Min(_limits.DiagnosticPageSize, _limits.MaximumModelDiagnostics))];
@@ -439,6 +448,7 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
             })];
         }
 
+        // Retain only bounded matching identities for subsequent targeted execution.
         DiscoveredTest[] all = [.. ApplyTestFilters(discovered, request)];
         DiscoveredTest[] bounded = [.. all.Take(_limits.MaximumDiscoveredTests)];
         foreach (var test in bounded)
@@ -502,6 +512,8 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
         var test = stored.Test;
         var projectPath = ResolveTarget(root, test.ProjectPath, requireProject: true);
         var project = ReadTestProject(root, projectPath);
+
+        // Select the runner-specific identity filter without restoring or rebuilding the project.
         string effectiveFilter;
         var arguments = new List<string>();
         if (project.Framework == TestFramework.MicrosoftTestingPlatform)
@@ -569,6 +581,8 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
             request.ExecutionTimeout ?? TimeSpan.FromMilliseconds(_limits.TimeoutMilliseconds),
             cancellationToken);
         var output = string.Concat(process.StandardOutput, Environment.NewLine, process.StandardError).Trim();
+
+        // Normalize and retain exploratory diagnostics for later filtered queries.
         Diagnostic[] diagnostics = [.. DiagnosticNormalizer.Normalize(
             output,
             root,
@@ -623,6 +637,8 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
                 document.ToString(SaveOptions.DisableFormatting),
                 new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                 cancellationToken);
+
+            // Resolve credentials into process environment variables, keeping them out of the config file.
             var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var source in _sources.Where(source => source.SecretReference is not null))
             {
@@ -736,6 +752,7 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
             return result;
         }
 
+        // Project target libraries using the declared direct-dependency inventory.
         foreach (var target in targets.EnumerateObject())
         {
             foreach (var library in target.Value.EnumerateObject())
@@ -838,6 +855,7 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
                     "configured-source"));
             }
 
+            // Recurse after collecting advisory fields from the current package object.
             foreach (var property in element.EnumerateObject())
             {
                 CollectAdvisories(property.Value, results, maximum);

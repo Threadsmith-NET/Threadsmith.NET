@@ -47,6 +47,8 @@ public sealed class Milestone6Tests
         var classified = DiagnosticClassifier.Classify(null, [diagnostic], SemanticConfidenceLevel.FullSemantic);
         Assert.Equal(DiagnosticClassification.OriginUnknown, Assert.Single(classified).Classification);
         Assert.False(classified[0].IsBaselineDiagnostic);
+
+        // Evaluate acceptance independently of the diagnostic's unknown-origin classification.
         var gate = AcceptanceGate.Evaluate(new AcceptanceGateRequest
         {
             Diagnostics = classified,
@@ -141,6 +143,8 @@ public sealed class Milestone6Tests
         };
         var ct = TestContext.Current.CancellationToken;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => executor.ExecuteAsync(request, ct));
+
+        // Exercise the same stale baseline through the independent test-discovery boundary.
         var discoverer = new TestDiscoverer(new UnusedProcessManager(), policyBinding: binding);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => discoverer.DiscoverCasesAsync(
             baseline,
@@ -272,6 +276,8 @@ public sealed class Milestone6Tests
         Assert.Contains(
             Assert.Single(resolver.ChangedFileRequests),
             path => path.Equals("Services/ExampleService.cs", StringComparison.OrdinalIgnoreCase));
+
+        // Correlate lifecycle completion separately from diagnostic classification and changed-file scope.
         var started = Assert.IsType<SemanticCheckStarted>(
             Assert.Single(observed, domainEvent => domainEvent is SemanticCheckStarted));
         var completed = Assert.IsType<SemanticCheckCompleted>(
@@ -991,6 +997,7 @@ public sealed class Milestone6Tests
                 return;
             }
 
+            // Once committed, deliver without reusing the caller's cancellation token.
             foreach (var domainEvent in domainEvents)
             {
                 await PublishAsync(domainEvent, CancellationToken.None);
@@ -1172,6 +1179,8 @@ public sealed class Milestone6Tests
                   """
                     .Replace("{{DelayCommand}}", SecurityElement.Escape(delayCommand), StringComparison.Ordinal)
                 : string.Empty;
+
+            // Publish fixture inputs before running the owned restore process.
             var projectPath = Path.Combine(root, "ValidationTarget.csproj");
             await File.WriteAllTextAsync(
                 projectPath,
@@ -1186,6 +1195,8 @@ public sealed class Milestone6Tests
                 """,
                 ct);
             await File.WriteAllTextAsync(Path.Combine(root, "Program.cs"), "System.Console.WriteLine(\"ok\");", ct);
+
+            // Require a successful bounded restore before publishing the buildable baseline.
             processManager ??= new ProcessManager(new SecretOutputSanitizer(), NullLogger<ProcessManager>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
             var restore = await processManager.RunAsync(
                 new ProcessExecutionRequest
@@ -1292,6 +1303,7 @@ public sealed class Milestone6Tests
                         throw new InvalidOperationException("Unable to start the Windows junction command.");
                     }
 
+                    // Drain both redirected streams while joining the owned junction process.
                     var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
                     var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
                     await process.WaitForExitAsync(cancellationToken);

@@ -180,6 +180,7 @@ public sealed partial class SemanticEngine
             count += after.ReportableCount ?? after.Diagnostics.Count;
             omissions.AddRange(after.Omissions);
 
+            // Compare fingerprint multiplicities before attributing findings to retained initial coverage.
             var preceding = before.Diagnostics.GroupBy(AnalyzerFingerprint, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
             var current = after.Diagnostics.GroupBy(AnalyzerFingerprint, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
             introduced += current.Sum(pair => Math.Max(0, pair.Value - preceding.GetValueOrDefault(pair.Key)));
@@ -232,6 +233,7 @@ public sealed partial class SemanticEngine
             }
         }
 
+        // Bound delivered findings separately from complete reportable counts and comparison availability.
         var retained = OrderEditFindings(findings).Take(EditDiagnosticRetentionLimit).Select(item => item.Diagnostic).ToArray();
         var status = comparison.After.All(project => project.Analyzers.Count == 0) ? "skipped" : complete ? "completed" : "partial";
         UpdateEditResult(candidate, result => result with

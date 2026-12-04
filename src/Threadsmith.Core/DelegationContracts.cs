@@ -178,6 +178,7 @@ public sealed record AgentResourceBudget
             ArgumentOutOfRangeException.ThrowIfLessThan(budget.WallTime, TimeSpan.Zero);
         }
 
+        // Any unlimited child leaves aggregate duration unlimited; otherwise sum with saturation.
         if (budgets.All(item => item.WallTime > TimeSpan.Zero))
         {
             var ticks = 0L;
@@ -190,6 +191,7 @@ public sealed record AgentResourceBudget
             wallTime = TimeSpan.FromTicks(ticks);
         }
 
+        // Preserve telemetry-only semantics rather than inventing quotas for an unbounded child.
         if (budgets.Any(item => !item.EnforceLimits))
         {
             return CreateTelemetryOnly(wallTime);

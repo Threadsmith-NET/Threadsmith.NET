@@ -66,6 +66,7 @@ internal sealed record GraphSchemaSection
             entries.Add(entry.DeepClone());
         }
 
+        // Render section provenance and completeness alongside the detached entry payload.
         return new JsonObject
         {
             ["kind"] = Kind == GraphSchemaKind.Declared ? "declared" : "observed",

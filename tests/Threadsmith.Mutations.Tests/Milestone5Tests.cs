@@ -76,6 +76,7 @@ public static partial class Milestone5Tests
         Assert.Contains("new", stagedText ?? string.Empty);
         Assert.Equal(original, await File.ReadAllTextAsync(repository.PathOf("src/Example.cs")));
 
+        // Disable display for the change without withdrawing its approval or staged content.
         var hidden = await workspace.SetPreviewEnabledAsync(
             set.MutationSetId,
             mutation.MutationId,
@@ -207,6 +208,7 @@ public static partial class Milestone5Tests
         Assert.True(conflict.Report.HasConflicts);
         Assert.Equal("external", await File.ReadAllTextAsync(repository.PathOf("src/Example.cs")));
 
+        // Exercise rollback conflicts separately after a successful commit in a fresh workspace.
         await using var secondRepository = await TestRepository.CreateAsync(new Dictionary<string, string>
         {
             ["src/Example.cs"] = "old",
@@ -821,6 +823,7 @@ public static partial class Milestone5Tests
                 await File.WriteAllTextAsync(path, file.Value);
             }
 
+            // Capture identities from the written bytes before constructing the ordered baseline.
             var hashes = new List<WorkspaceFileHash>();
             foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             {

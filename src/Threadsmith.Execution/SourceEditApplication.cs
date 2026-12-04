@@ -108,6 +108,7 @@ public sealed class SourceEditApplication :
             throw new UnauthorizedAccessException("A direct edit run cannot change its owning session or workspace.");
         }
 
+        // Serialize repository editing and resolve retries before preparing a new candidate.
         await using var lease = await _workspaces.AcquireEditLeaseAsync(command.WorkspaceId, cancellationToken);
         if (await _effects.ReplayEditAsync(command, cancellationToken) is { } previous)
         {
@@ -148,6 +149,7 @@ public sealed class SourceEditApplication :
                 return await _effects.RecordRejectionAsync(command, new(command.EffectId, mutations.MutationSetId, SourceEditStatus.Conflict, [], "Source preconditions changed. Read current contents before submitting a new edit."), CancellationToken.None);
             }
 
+            // Resolve exact authorization before capturing candidate bytes or invoking advisory analysis.
             MutationApproval? approval;
             if (staged.MutationSet.RequiredApproval == MutationApprovalLevel.PolicyAutoApproved)
             {
@@ -180,6 +182,7 @@ public sealed class SourceEditApplication :
                 return rejected;
             }
 
+            // Retain original evidence before the journal records intent and invokes the transaction writer.
             var originals = await _diffs.CaptureAsync(command.SessionId, workspace, snapshot.Endpoints.Select(endpoint => endpoint.RelativePath), new Dictionary<string, ExecutionArtifactReference?>(), cancellationToken);
             var receipt = await _effects.CommitEditAsync(command, staged, approval, snapshot, originals, cancellationToken);
             if (receipt.Status == SourceEditStatus.Applied)
@@ -365,6 +368,8 @@ public sealed class SourceEditApplication :
         var continuous = true;
         var requestedStatus = status;
         var risks = new List<string>();
+
+        // Reconstruct this run's endpoint history, retaining the earliest originals and checking continuity.
         await foreach (var effect in _effectStore.ReadRunEffectsAsync(sessionId, runId, cancellationToken))
         {
             if (effect.RepositoryIdentity != RepositoryIdentity.Create(workspace.Isolation.RepositoryPath))
@@ -419,6 +424,7 @@ public sealed class SourceEditApplication :
             }
         }
 
+        // Verify the final endpoint identities against current disk before attributing a cumulative diff.
         var matches = reconcileDisk;
         foreach (var chunk in finalEndpoints.Values.Chunk(checked(_workspaceLimits.MaximumMutations * 2)))
         {
@@ -462,6 +468,7 @@ public sealed class SourceEditApplication :
             risks.Add("The transactional baseline does not match final edit identities; cumulative diff text is unavailable.");
         }
 
+        // Assess semantic-review obligations separately from the already established disk outcome.
         var completionReasons = new List<string>(risks);
         SourceEditAnalysis? completionAnalysis = null;
         if (_feedback.TryGetValue(sessionId, out var delivery) && delivery.RunId == runId)
@@ -566,6 +573,7 @@ public sealed class SourceEditApplication :
                 throw new UnauthorizedAccessException("The rollback does not own the recorded edit.");
             }
 
+            // Reverse exact endpoint identities and reject rollback if newer source would be overwritten.
             var reverse = snapshot with
             {
                 Endpoints = snapshot.Endpoints.Select(endpoint => new MutationEndpointSnapshot(

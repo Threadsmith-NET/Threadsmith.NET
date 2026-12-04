@@ -114,6 +114,7 @@ public sealed partial class SemanticEngine
                 _allowPreparationEvents = true;
             }
 
+            // Start warming only after successful initial publication releases this generation.
             if (preparation is not null)
             {
                 preparation.Warm(RankReadinessProjects(preparation.Solution, LoadedRequest.SolutionPath));
@@ -188,6 +189,7 @@ public sealed partial class SemanticEngine
             }
         }
 
+        // Cancel retired ownership and join discarded preparation outside the state lock.
         await retiredLifetime.CancelAsync();
         retiredLifetime.Dispose();
         if (preparation is not null)
@@ -443,6 +445,7 @@ public sealed partial class SemanticEngine
                         }
                     }
 
+                    // Compile after shared analyzer validation, retaining either failure in the coverage outcome.
                     var compilation = await RunNonCooperativeAsync<Compilation?>(project.GetCompilationAsync, sourceSolution: solution, cancellationToken: token);
                     return new SemanticPreparationOutcome(
                         id,
@@ -570,6 +573,7 @@ public sealed partial class SemanticEngine
                 publish = _allowPreparationEvents && previous != current;
             }
 
+            // Deliver confidence changes after updating coverage while retaining publication ordering.
             if (publish)
             {
                 try
@@ -692,6 +696,7 @@ public sealed partial class SemanticEngine
             _solutionGeneration = _generation;
         }
 
+        // Resume warming only for the restored published snapshot with recovered preparation ownership.
         if (recovered is not null && previous.Request is not null)
         {
             recovered.Warm(RankReadinessProjects(recovered.Solution, previous.Request.SolutionPath));

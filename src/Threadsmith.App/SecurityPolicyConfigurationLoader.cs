@@ -18,6 +18,7 @@ internal static class SecurityPolicyConfigurationLoader
     /// <summary>Builds a detached trusted adapter view with whole-array replacement; runtime preferences can defer enforcement to the captured policy.</summary>
     internal static IConfigurationRoot BuildTrusted(ConfigurationPaths paths, bool includeEnforced = true, IConfigurationSource? launchSource = null)
     {
+        // Merge trusted file sources while replacing whole arrays and scalar subtrees.
         var launch = ReadLaunchConfiguration(launchSource);
         using var launchLifetime = launch as IDisposable;
         var merged = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
@@ -37,6 +38,7 @@ internal static class SecurityPolicyConfigurationLoader
             }
         }
 
+        // Remove earlier list values before applying indexed launch-environment replacements.
         var environmentValues = launch.AsEnumerable().Where(pair => pair.Value is not null).ToArray();
         foreach (var key in environmentValues.Select(pair => pair.Key))
         {
@@ -58,6 +60,7 @@ internal static class SecurityPolicyConfigurationLoader
             merged[key] = value;
         }
 
+        // Apply machine-enforced permissions last when the caller requests enforcement.
         var machine = trustedSources.Single(source => source.Kind == "Machine");
         if (includeEnforced && machine.Values.TryGetValue("enforced", out var enforced))
         {
@@ -134,6 +137,7 @@ internal static class SecurityPolicyConfigurationLoader
     /// <summary>Resolves a detached candidate without changing any live authority or settings.</summary>
     internal static EffectiveSessionPolicy Load(ConfigurationPaths paths, Guid bindingId, long generation, IConfigurationSource? launchSource = null)
     {
+        // Capture source provenance and derive the trusted bound for repository-owned inputs.
         var sources = new List<PolicyInputSource>();
         var diagnostics = new List<string>();
         var launch = ReadLaunchConfiguration(launchSource);
@@ -151,6 +155,7 @@ internal static class SecurityPolicyConfigurationLoader
             }
         }
 
+        // Read repository inputs and user-owned repository permissions before collecting restrictions.
         var projectSources = new[]
         {
             ReadFile(paths.RepositoryConfiguration, "Repository", sources, maximumConfigurationBytes),
@@ -160,6 +165,7 @@ internal static class SecurityPolicyConfigurationLoader
         var machine = trusted.Single(source => source.Kind == "Machine");
         var restrictions = new List<Source>();
 
+        // Accept only declared permissions inside the machine enforcement envelope.
         if (machine.Values.TryGetValue("enforced", out var enforcement))
         {
             var values = ConfigurationDocument.Parse(Encoding.UTF8.GetBytes(enforcement.GetRawText()));
@@ -178,6 +184,7 @@ internal static class SecurityPolicyConfigurationLoader
             restrictions.Add(new Source("Enforced", paths.MachineConfiguration, values.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase)));
         }
 
+        // Resolve each resource ceiling in trusted-source order, narrowing enforced values.
         var repository = Path.TrimEndingDirectorySeparator(Path.GetFullPath(paths.RepositoryRoot));
         var limits = ImmutableDictionary.CreateBuilder<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, defaultValue) in ResourceDefaults)
@@ -203,6 +210,7 @@ internal static class SecurityPolicyConfigurationLoader
             limits[key] = ceiling;
         }
 
+        // Reconcile process defaults with runtime overrides and enforced invocation ceilings.
         limits["tools:runProcess:defaultTimeoutSeconds"] = Math.Min(limits["tools:runProcess:defaultTimeoutSeconds"], limits["tools:runProcess:maxTimeoutSeconds"]);
         ResolveRuntimeOverrides(trusted, [.. restrictions], limits, sources);
         const string exactProcessKey = "tools:runProcess:NumberOfExactToolInvocationsPerTurn";
@@ -221,6 +229,7 @@ internal static class SecurityPolicyConfigurationLoader
 
         ImmutableArray<string> ResolveList(string key, string[]? defaults, bool pathsAreRoots = false)
         {
+            // Select the last trusted whole-list value before applying any restrictions.
             var value = defaults;
             foreach (var source in trusted)
             {
@@ -230,11 +239,13 @@ internal static class SecurityPolicyConfigurationLoader
                 }
             }
 
+            // Normalize root lists before comparing them with enforced filters.
             if (pathsAreRoots && value is not null)
             {
                 value = NormalizeRoots(value, repository);
             }
 
+            // Intersect each restriction and report rejected attempts to widen authority.
             foreach (var source in restrictions)
             {
                 if (ReadList(source, key) is not { } filter)
@@ -260,6 +271,7 @@ internal static class SecurityPolicyConfigurationLoader
                 value = next;
             }
 
+            // Canonicalize the final list while preserving the unrestricted sentinel.
             return value is null ? default : pathsAreRoots
                 ? [.. RepositoryPathPolicy.DistinctRoots(value).Order(StringComparer.Ordinal)]
                 : [.. value.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
@@ -277,6 +289,7 @@ internal static class SecurityPolicyConfigurationLoader
                 .Distinct(comparer).Order(comparer)];
         }
 
+        // Resolve executable grants and require literal bare executable or script names.
         var executables = ResolveList("tools:allowedExecutables", [OperatingSystem.IsWindows() ? "powershell" : "bash", "dotnet", "git"]);
         if (executables.Any(name => name.IndexOfAny(['/', '\\', '*', '?', ':']) >= 0
             || name.Any(char.IsControl)
@@ -285,6 +298,7 @@ internal static class SecurityPolicyConfigurationLoader
             throw new InvalidDataException("PolicyValueInvalid: tools:allowedExecutables requires exact bare executable names; correct the indicated policy input.");
         }
 
+        // Load trusted execution preferences and mutation defaults before enforcing restrictions.
         var requireShellApproval = true;
         var parallelEnabled = true;
 
@@ -327,6 +341,7 @@ internal static class SecurityPolicyConfigurationLoader
             threshold = ReadThreshold(source, threshold);
         }
 
+        // Enforced settings can only narrow mutation, parallelism, and approval behavior.
         foreach (var source in restrictions)
         {
             if (source.Values.TryGetValue("mutation:approvalPolicy", out var mode))
@@ -374,12 +389,14 @@ internal static class SecurityPolicyConfigurationLoader
             throw new InvalidDataException("PolicyValueInvalid: tools:allowedNetworkHosts requires exact hostnames, without URL paths or wildcard grants.");
         }
 
+        // Resolve editable roots and default to mandatory mutation review without an explicit ceiling.
         var editableRoots = ResolveList("editableRoots", ["."], pathsAreRoots: true);
         if (!hasExplicitMutationCeiling)
         {
             mutationCeiling = MutationApprovalPolicy.ReviewAll;
         }
 
+        // Compile command policy only from machine and user documents for the active platform.
         const string commandKey = "tools:runProcess:commandPolicy";
         if (projectSources.Any(source => source.Values.ContainsKey(commandKey))
             || trusted.Any(source => source.Kind is not ("Machine" or "User") && source.Values.ContainsKey(commandKey)))
@@ -395,6 +412,7 @@ internal static class SecurityPolicyConfigurationLoader
         var commandPolicies = Threadsmith.Policies.Evaluation.PolicyCompiler.CompileAll(commandDefaults, commandMachine, commandUser)
             .Values.Where(snapshot => snapshot.Platform == platform).ToImmutableDictionary(snapshot => snapshot.Shell, StringComparer.Ordinal);
 
+        // Materialize a detached host-owned policy with its sources and protected control paths.
         var policy = new EffectiveSessionPolicy
         {
             BindingId = bindingId,
@@ -442,6 +460,8 @@ internal static class SecurityPolicyConfigurationLoader
             Sources = [.. sources],
             Diagnostics = [.. diagnostics.Distinct(StringComparer.Ordinal)],
         };
+
+        // Fingerprint the canonical authority inputs before returning the validated candidate.
         var normalized = string.Join('\n', new[]
         {
             repository, string.Join('|', policy.AllowedExecutables),
@@ -470,6 +490,7 @@ internal static class SecurityPolicyConfigurationLoader
 
     private static string[] ResolveScriptAssemblies(Source[] trusted, List<Source> restrictions)
     {
+        // Resolve the trusted assembly merge/override mode and configured assembly names.
         const string actionKey = "tools:config:csharp_script:assembly_config_action";
         var action = PermissionConfiguration.ToolsConfigCsharpScriptSettings.DefaultAssemblyConfigAction;
         string[]? configured = null;
@@ -484,6 +505,7 @@ internal static class SecurityPolicyConfigurationLoader
             configured = ReadAssemblies(source) ?? configured;
         }
 
+        // Restrictions may intersect assembly names but cannot change the trusted merge mode.
         var assemblies = PermissionConfiguration.ToolsConfigCsharpScriptSettings.ResolveAllowedAssemblies(configured, action);
         foreach (var source in restrictions)
         {
@@ -561,6 +583,7 @@ internal static class SecurityPolicyConfigurationLoader
 
     private static Source ReadFile(string path, string kind, List<PolicyInputSource> provenance, long maximumBytes = TrustedConfigurationMaximumBytes)
     {
+        // Use the common bounded reader and validate permissions against the source's ownership scope.
         var values = ConfigurationDocument.Read(path, maximumBytes).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         var allowedSource = kind == "Machine" ? PermissionConfigurationSources.Machine : PermissionConfigurationSources.User;
         if (kind is "Machine" or "User" && values.Keys.Any(key => !ConfigurationPermissionCatalog.Allows(key, allowedSource)))
@@ -568,6 +591,7 @@ internal static class SecurityPolicyConfigurationLoader
             throw new InvalidDataException($"Configuration '{path}' contains a permission property forbidden in {kind} scope.");
         }
 
+        // Preserve the origin of each declared permission alongside the parsed values.
         foreach (var key in ConfigurationPermissionCatalog.Paths.Where(values.ContainsKey))
         {
             provenance.Add(new PolicyInputSource(key, kind, path));
@@ -578,6 +602,7 @@ internal static class SecurityPolicyConfigurationLoader
 
     private static Source[] ReadTrustedSources(ConfigurationPaths paths, List<PolicyInputSource> provenance, IConfiguration launch)
     {
+        // Record user-owned repository permissions before assembling the trusted precedence chain.
         var store = new RepositoryPermissionStore(paths.UserConfiguration);
         var local = store.Read(paths.RepositoryRoot);
         foreach (var key in ConfigurationPermissionCatalog.Paths.Where(local.Settings.ContainsKey))
@@ -585,6 +610,7 @@ internal static class SecurityPolicyConfigurationLoader
             provenance.Add(new(key, "UserRepository", store.GetPath(paths.RepositoryRoot)));
         }
 
+        // Keep file, repository-specific, and launch sources distinct for later policy resolution.
         return
         [
             ReadFile(paths.MachineConfiguration, "Machine", provenance),
@@ -617,6 +643,7 @@ internal static class SecurityPolicyConfigurationLoader
             provenance.Add(new PolicyInputSource("tools:runtime:byTool", "Environment", "THREADSMITH_ launch environment"));
         }
 
+        // Parse only declared launch keys and validate indexed-list versus scalar shapes.
         foreach (var key in ListKeys.Concat(ScalarKeys).Concat(ResourceDefaults.Keys).Concat(TimeoutMappings.Select(mapping => mapping.Key)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var section = configuration.GetSection(key);
@@ -640,6 +667,7 @@ internal static class SecurityPolicyConfigurationLoader
                 continue;
             }
 
+            // Reject launch-forbidden permissions before recording their provenance.
             if (!ConfigurationPermissionCatalog.Allows(key, PermissionConfigurationSources.Launch))
             {
                 throw new InvalidDataException($"Permission '{key}' cannot be defined by the launch environment.");
@@ -690,6 +718,7 @@ internal static class SecurityPolicyConfigurationLoader
 
     private static void ResolveRuntimeOverrides(Source[] trusted, Source[] restrictions, ImmutableDictionary<string, int>.Builder limits, List<PolicyInputSource> provenance)
     {
+        // Process whole per-tool override arrays in source order while retaining enforced ceilings.
         const string key = "tools:runtime:byTool";
         foreach (var source in trusted.Concat(restrictions))
         {
@@ -703,6 +732,7 @@ internal static class SecurityPolicyConfigurationLoader
                 throw Invalid(source, key);
             }
 
+            // A new trusted array replaces earlier exceptions; enforcement never clears them.
             var isRestriction = IsRestriction(source);
             if (!isRestriction)
             {
@@ -712,6 +742,7 @@ internal static class SecurityPolicyConfigurationLoader
                 }
             }
 
+            // Validate unique tool identities before applying each bounded override field.
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in array.EnumerateArray())
             {
@@ -762,11 +793,14 @@ internal static class SecurityPolicyConfigurationLoader
 
     private static ToolTimeoutPolicy ResolveToolTimeouts(Source[] trusted, Source[] restrictions)
     {
+        // Keep preferred timeouts separate from enforced maximums and explicit per-tool overrides.
         var preferences = ImmutableDictionary.CreateBuilder<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
         var overrides = ImmutableDictionary.CreateBuilder<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
         var maximums = ImmutableDictionary.CreateBuilder<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
         TimeSpan? fallback = null;
         TimeSpan? maximum = null;
+
+        // Resolve the default, legacy tool-specific mappings, and runtime exceptions by source order.
         foreach (var source in trusted.Concat(restrictions))
         {
             var enforced = IsRestriction(source);
@@ -782,6 +816,7 @@ internal static class SecurityPolicyConfigurationLoader
                 }
             }
 
+            // Map legacy timeout settings to their affected tool identities.
             foreach (var mapping in TimeoutMappings)
             {
                 if (ReadTimeout(source, mapping.Key, mapping.Seconds) is not { } timeout)
@@ -802,6 +837,7 @@ internal static class SecurityPolicyConfigurationLoader
                 }
             }
 
+            // Replace trusted runtime timeout exceptions while retaining enforced maximums.
             if (!source.Values.TryGetValue("tools:runtime:byTool", out var array))
             {
                 continue;
@@ -834,6 +870,7 @@ internal static class SecurityPolicyConfigurationLoader
             }
         }
 
+        // Explicit runtime exceptions take precedence over legacy timeout preferences.
         foreach (var pair in overrides)
         {
             preferences[pair.Key] = pair.Value;
@@ -844,6 +881,7 @@ internal static class SecurityPolicyConfigurationLoader
 
     private static TimeSpan? ReadTimeout(Source source, string key, bool seconds)
     {
+        // Treat an absent value as no preference and reject invalid configured durations.
         if (!source.Values.TryGetValue(key, out var node))
         {
             return null;
@@ -855,6 +893,7 @@ internal static class SecurityPolicyConfigurationLoader
             throw Invalid(source, key);
         }
 
+        // Convert the declared units and enforce the supported timer range.
         var timeout = seconds ? TimeSpan.FromSeconds(value) : TimeSpan.FromMilliseconds(value);
         return timeout.TotalMilliseconds <= uint.MaxValue - 1L ? timeout : throw Invalid(source, key);
     }

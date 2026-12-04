@@ -75,6 +75,8 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
         var dirty = command.Parameters.Add("$dirty", SqliteType.Integer);
         var unknown = command.Parameters.Add("$unknown", SqliteType.Integer);
         var sequence = command.Parameters.Add("$sequence", SqliteType.Integer);
+
+        // Preserve dirty or unknown status when newer observations invalidate a supplied support.
         foreach (var support in entry.Supports)
         {
             path.Value = NormalizeSourcePath(support.Path);

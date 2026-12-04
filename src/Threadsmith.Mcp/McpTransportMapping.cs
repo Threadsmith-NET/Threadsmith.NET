@@ -143,6 +143,7 @@ internal sealed class McpTransportMapping
                     throw new InvalidOperationException("An MCP prompt declares invalid, duplicate, or oversized argument names.");
                 }
 
+                // Freeze validated argument metadata into the capability's change-detection identity.
                 McpImportedPromptArgument[] arguments =
                 [
                     .. protocolArguments.Select(argument => new McpImportedPromptArgument

@@ -246,6 +246,7 @@ public sealed partial class ArtifactStore : IArtifactStore, IReceiptEvidenceStor
             }
         }
 
+        // Register metadata only after the content-addressed body is present and verified or replaced.
         await RegisterTextArtifactAsync(metadata, connection, transaction, cancellationToken);
         return metadata;
     }
@@ -284,6 +285,7 @@ public sealed partial class ArtifactStore : IArtifactStore, IReceiptEvidenceStor
     private async Task<bool> DeleteUnreferencedAsync(
         SqliteConnection connection, SqliteTransaction transaction, string contentHash, CancellationToken cancellationToken)
     {
+        // Honor conversation ownership when its optional schema is present before checking other references.
         await using var schema = connection.CreateCommand();
         schema.Transaction = transaction;
         schema.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'conversation_messages';";

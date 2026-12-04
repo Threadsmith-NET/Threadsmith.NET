@@ -59,6 +59,8 @@ public sealed class SemanticDisclosureTests
         var screen = Render(view);
         Assert.Contains("CS1002", screen, StringComparison.Ordinal);
         Assert.DoesNotContain("CS1001", screen, StringComparison.Ordinal);
+
+        // Replace the retained output to verify expansion state does not follow the reused item.
         view.Present(new PresentationBatch([second]) { ReplaceOutput = true });
         Assert.DoesNotContain("CS1002", Render(view), StringComparison.Ordinal);
     }

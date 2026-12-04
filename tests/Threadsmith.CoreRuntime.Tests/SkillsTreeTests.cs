@@ -158,6 +158,8 @@ public static class SkillsTreeTests
             await WaitForTextAsync("Verification cancelled.");
             Assert.False(dialog.IsCompleted);
             Assert.Equal(["review"], actions);
+
+            // Use the still-open parent modal to toggle the group after verification cancellation.
             backend.FeedInput(" ");
             await changed.Task.WaitAsync(token);
             await WaitForTextAsync("Enabled 3/3");
@@ -213,10 +215,14 @@ public static class SkillsTreeTests
             backend.FeedInput("\u001b[27u");
             await WaitForTextAsync("Stopping after current item...");
             Assert.False(inFlight.IsCancellationRequested);
+
+            // Finish the acknowledged in-flight item before the batch stops at its next boundary.
             release.SetResult();
             await WaitForTextAsync("Cancelled: Enabled 2/3; 1 not processed");
             Assert.False(dialog.IsCompleted);
             Assert.Equal([("review", true), ("other", true)], changes);
+
+            // Start a fresh disable batch against the states retained from the cancelled batch.
             backend.FeedInput(" ");
             await WaitForTextAsync("Disabled 3/3");
             Assert.Equal([("review", false), ("other", false), ("repository", false)], changes.Skip(2));

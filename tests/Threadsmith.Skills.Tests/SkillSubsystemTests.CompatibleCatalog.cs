@@ -197,6 +197,8 @@ public sealed partial class SkillSubsystemTests
         });
         var refresh = catalog.RefreshAsync(token);
         await Task.WhenAll(claude.RefreshStarted.Task, nativeRefreshCompleted.Task).WaitAsync(token);
+
+        // Verify the refreshed native package while Claude discovery still holds combined publication.
         SkillCatalogCandidate verified;
         try
         {

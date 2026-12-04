@@ -15,6 +15,7 @@ internal static class AgentRoleModelConfiguration
         EffectiveModelProviderCatalog? trustedCatalog,
         EffectiveModelProviderCatalog? providerCatalog = null)
     {
+        // Reject the retired routing schema before binding the current section.
         ArgumentNullException.ThrowIfNull(trustedConfiguration);
         if (trustedConfiguration.GetSection("agents").GetChildren().Any(section =>
             string.Equals(section.Key, "roleProfiles", StringComparison.OrdinalIgnoreCase)))
@@ -23,15 +24,18 @@ internal static class AgentRoleModelConfiguration
                 "Trusted agents:roleProfiles is no longer supported; use agents:roleModels.");
         }
 
+        // Require an object of role entries rather than a scalar setting.
         var section = trustedConfiguration.GetSection(SectionPath);
         if (section.Value is not null)
         {
             throw new InvalidOperationException("Trusted agents:roleModels must be an object of role entries.");
         }
 
+        // Validate each route against the trusted enabled model catalog.
         var routes = new List<AgentRoleModelPreference>();
         foreach (var entry in section.GetChildren())
         {
+            // Accept only known roles and the supported scalar routing fields.
             if (!AgentRoleNames.TryParse(entry.Key, out var role))
             {
                 throw new InvalidOperationException("Trusted agents:roleModels contains an unknown role key.");
@@ -45,6 +49,7 @@ internal static class AgentRoleModelConfiguration
                     "Trusted agents:roleModels entries allow only scalar providerId, profileId, and reasoningLevel fields.");
             }
 
+            // Require the provider identity and an exact nonempty profile GUID.
             var providerId = entry["providerId"];
             if (string.IsNullOrWhiteSpace(providerId))
             {
@@ -56,6 +61,7 @@ internal static class AgentRoleModelConfiguration
                 throw new InvalidOperationException("Trusted agents:roleModels requires a valid profileId GUID for every entry.");
             }
 
+            // Resolve the profile's default reasoning, then apply any explicit override.
             var profileId = new ModelProfileId(id);
             var profile = trustedCatalog?.Definitions.FirstOrDefault(item => item.Profile.Id == profileId)?.Profile
                 ?? throw new InvalidOperationException(

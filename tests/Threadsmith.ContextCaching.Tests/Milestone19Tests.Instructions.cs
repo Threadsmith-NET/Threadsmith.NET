@@ -94,6 +94,8 @@ public sealed partial class Milestone19Tests
             var sourcePath = variant == "out-of-scope" ? "sibling/AGENTS.md" : "src/AGENTS.md";
             var evidence = CreateInstructionReadEvidence(sessionId, runId, sourcePath, variant == "partial" ? ["child-marker"] : ["first", "child-marker", "last"], variant == "partial" ? 2 : 1, 3);
             var payload = JsonNode.Parse(evidence.Content)?.AsObject() ?? throw new InvalidOperationException("Missing test payload.");
+
+            // Alter one proof dimension while retaining the rest of the read-file envelope.
             switch (variant)
             {
                 case "changed":

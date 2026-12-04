@@ -607,6 +607,8 @@ public static class ModelToolCanonicalizer
                     ["Description"] = System.Security.SecurityElement.Escape(definition.Description),
                     ["Schema"] = System.Security.SecurityElement.Escape(definition.ArgumentsJsonSchema),
                 })).ToArray();
+
+        // Map each rendered tool back to its exact range in the joined inventory.
         var position = 0;
         sources = Array.AsReadOnly(definitions.Select((definition, index) =>
         {
@@ -638,6 +640,7 @@ public static class ModelToolCanonicalizer
             throw new InvalidOperationException($"Tool '{toolName}' argument schema must be a JSON object.");
         }
 
+        // Reject duplicate properties before canonical ordering can discard their distinction.
         using (var document = JsonDocument.Parse(schemaJson))
         {
             ValidateNoDuplicateProperties(toolName, document.RootElement, "$");
@@ -841,6 +844,7 @@ public static class ModelWireEstimator
             stablePrefixTokens = checked(stablePrefixTokens + tools.NativeToolTokens);
         }
 
+        // Attribute messages in context order, inserting native tools at their wire position.
         for (var index = 0; index < messages.Count; index++)
         {
             if (tools.NativeToolTokens > 0 && index == nativeToolInsertionIndex)
@@ -870,6 +874,7 @@ public static class ModelWireEstimator
             components.AddRange(toolComponents);
         }
 
+        // Add framing and remaining tool allowances to complete the capacity estimate.
         var framingTokens = checked((messages.Count * 3) + 3 + (providerInstructions is null ? 0 : 3));
         var wireInputTokens = checked(
             logicalTokens

@@ -41,6 +41,7 @@ public sealed partial class GitQueryService
             throw new InvalidOperationException("Complete onboarding history requires a non-shallow repository. Fetch the missing history before onboarding.");
         }
 
+        // Retain shallow boundaries so paging can reject an incomplete requested history depth.
         var shallowBoundaries = new HashSet<string>(StringComparer.Ordinal);
         if (shallow.Text.Trim() != "false")
         {
@@ -56,6 +57,7 @@ public sealed partial class GitQueryService
             }
         }
 
+        // Pin the history stream to one immutable revision before starting chronological enumeration.
         var revision = await RunAsync(root, ["rev-parse", "--revs-only", "HEAD"], cancellationToken);
         var pinned = revision.Text.Trim();
         if (pinned.Length == 0)
@@ -169,6 +171,8 @@ public sealed partial class GitQueryService
                     var message = _message.Substring(_messageOffset, count);
                     _messageOffset += count;
                     remaining -= count;
+
+                    // Finish message delivery before consuming paths, retaining either continuation for the next page.
                     var messageContinues = _messageOffset < _message.Length;
                     var paths = new List<string>();
                     var continues = messageContinues;
@@ -216,6 +220,7 @@ public sealed partial class GitQueryService
                     }
                 }
 
+                // Verify process completion before publishing the terminal history page.
                 if (_ended && _process is not null)
                 {
                     await _process.WaitForExitAsync(timeout.Token);

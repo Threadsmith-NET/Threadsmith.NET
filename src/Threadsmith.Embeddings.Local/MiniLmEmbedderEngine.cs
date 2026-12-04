@@ -25,6 +25,8 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(vocabulary);
         ArgumentOutOfRangeException.ThrowIfZero(model.Length, nameof(model));
+
+        // Configure BERT tokenization and bounded sequential CPU inference without spinning threads.
         var tokenizer = CreateTokenizer(vocabulary);
         using var options = new SessionOptions
         {
@@ -35,9 +37,13 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
         };
         options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
         options.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
+
+        // Measure native session creation independently of tokenization and inference.
         var timer = Stopwatch.StartNew();
         var session = new InferenceSession(model, options);
         SessionLoadDuration = timer.Elapsed;
+
+        // Retain native ownership only after metadata validation succeeds.
         try
         {
             ValidateMetadata(session);
@@ -110,6 +116,7 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
     /// <summary>Mean-pools attended states and returns all normalized float32 components.</summary>
     internal static float[] PoolAndNormalize(Tensor<float> hidden, ReadOnlySpan<long> attentionMask)
     {
+        // Require a single-batch hidden-state tensor matching the mask and pinned vector dimensions.
         ArgumentNullException.ThrowIfNull(hidden);
         if (hidden.Dimensions.Length != 3 || hidden.Dimensions[0] != 1
             || hidden.Dimensions[1] != attentionMask.Length || hidden.Dimensions[2] != Dimensions)
@@ -117,6 +124,7 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
             throw new TextEmbeddingUnavailableException("Local embedding model returned an incompatible output shape.");
         }
 
+        // Accumulate only attended token states and reject malformed attention masks.
         var pooled = new float[Dimensions];
         var included = 0;
         for (var token = 0; token < attentionMask.Length; token++)
@@ -151,6 +159,7 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
             squaredNorm += pooled[component] * pooled[component];
         }
 
+        // Reject degenerate vectors before normalizing every component and checking finite output.
         var norm = MathF.Sqrt(squaredNorm);
         if (!float.IsFinite(norm) || norm <= 0)
         {
@@ -172,11 +181,14 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
     /// <summary>Runs one cancellable inference and returns a detached, complete embedding and input accounting.</summary>
     internal TextEmbeddingResult Embed(string text, Action? inferenceStarted, CancellationToken cancellationToken = default)
     {
+        // Validate the engine lifetime and encode the complete input before allocating native run state.
         ArgumentNullException.ThrowIfNull(text);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         var encoded = Encode(_tokenizer, text);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Bind cancellation to native termination and create the dynamic input tensors.
         using var options = new RunOptions();
         using var registration = cancellationToken.Register(() => options.Terminate = true);
         int[] shape = [1, encoded.Ids.Length];
@@ -187,6 +199,7 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
             NamedOnnxValue.CreateFromTensor("token_type_ids", new DenseTensor<long>(encoded.TokenTypeIds, shape)),
         ];
 
+        // Keep native output ownership, pooling, and cancellation translation within one inference boundary.
         try
         {
             inferenceStarted?.Invoke();
@@ -205,6 +218,7 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
 
     private static void ValidateMetadata(InferenceSession session)
     {
+        // Require the pinned integer input names and dynamic sequence shapes.
         foreach (var name in (string[])["input_ids", "attention_mask", "token_type_ids"])
         {
             if (!session.InputMetadata.TryGetValue(name, out var input)
@@ -215,6 +229,7 @@ internal sealed class MiniLmEmbedderEngine : IDisposable
             }
         }
 
+        // Require exactly one compatible float output with the complete embedding dimension.
         if (session.InputMetadata.Count != 3 || session.OutputMetadata.Count != 1
             || !session.OutputMetadata.TryGetValue("last_hidden_state", out var output)
             || output.ElementType != typeof(float) || output.Dimensions.Length != 3

@@ -49,6 +49,8 @@ public sealed class SqliteToolStatisticsWorker : IToolTelemetryProducer, IToolSt
             SingleWriter = false,
             AllowSynchronousContinuations = false,
         });
+
+        // Start the sole storage consumer only after retry policy and admission queue are ready.
         var thread = new Thread(Run)
         {
             IsBackground = true,
@@ -277,6 +279,7 @@ public sealed class SqliteToolStatisticsWorker : IToolTelemetryProducer, IToolSt
             throw new InvalidOperationException("A tool completion has an unsupported telemetry status.");
         }
 
+        // Accumulate every completion atomically, retaining latest values by completion time rather than arrival order.
         using var connection = OpenConnection(entry.Binding);
         using var transaction = connection.BeginTransaction(deferred: false);
         var previous = ReadExistingRow(connection, transaction, entry.ToolId);

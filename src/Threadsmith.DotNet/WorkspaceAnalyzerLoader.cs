@@ -92,6 +92,7 @@ internal sealed class WorkspaceAnalyzerLoader : IAnalyzerService, IAnalyzerAssem
                 slot = existing;
             }
 
+            // Validate or replace this directory independently of the global cache membership lock.
             lock (slot.Gate)
             {
                 if (slot.Context is { } current && current.CanReuse(bindings))
@@ -301,6 +302,7 @@ internal sealed class WorkspaceAnalyzerLoader : IAnalyzerService, IAnalyzerAssem
                 _loads[assemblyName.FullName] = (assemblyName, path, hash);
             }
 
+            // Load the captured image after releasing the binding lock, allowing dependency resolution to proceed.
             using var stream = new MemoryStream(image, writable: false);
             return LoadFromStream(stream);
         }

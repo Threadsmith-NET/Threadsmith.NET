@@ -60,6 +60,7 @@ public sealed class InteractionEventDispatcher
                     continue;
                 }
 
+                // Coalesce adjacent events without crossing a queued frontend-work boundary.
                 batch.Add(item.Event ?? throw new InvalidOperationException("A dispatch item has no operation."));
                 while (batch.Count < 64 && _channel.Reader.TryPeek(out var next) && next.Work is null
                     && _channel.Reader.TryRead(out next))

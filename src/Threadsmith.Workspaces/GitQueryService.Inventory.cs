@@ -41,6 +41,7 @@ public sealed partial class GitQueryService
             files.Add(new GitTreeFile(fields[0], fields[2], record[(tab + 1)..], size));
         }
 
+        // Collect optional live worktree metadata separately from the pinned revision's tree page.
         string? branch = null;
         string? defaultBranch = null;
         string? statusDigest = null;
@@ -103,6 +104,8 @@ public sealed partial class GitQueryService
                 var buffer = new char[4096];
                 var exceeded = false;
                 int read;
+
+                // Drain and count all records while retaining only the requested bounded page.
                 while ((read = await reader.ReadAsync(buffer, token)) > 0)
                 {
                     for (var index = 0; index < read; index++)

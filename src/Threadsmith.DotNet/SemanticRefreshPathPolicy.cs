@@ -13,6 +13,7 @@ internal static class SemanticRefreshPathPolicy
             return SemanticInputKind.None;
         }
 
+        // Honor evaluated membership before ordinary path exclusions, except for known generated inputs above.
         if (inventory?.SourceDocuments.Contains(path) == true)
         {
             return SemanticInputKind.Source;

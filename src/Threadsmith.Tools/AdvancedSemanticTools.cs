@@ -368,6 +368,8 @@ public abstract class AdvancedSemanticTool<TInput, TOutput> : Tool<TInput, TOutp
         var workspaceId = context.Invocation.WorkspaceId
             ?? throw new InvalidOperationException("Advanced semantic inspection requires an opened workspace.");
         var result = await QueryAsync(workspaceId, input, cancellationToken);
+
+        // Confine returned evidence before deriving truncation, provenance, and model-visible output.
         result = Confine(result, context.Invocation, _promptLoader);
         return new(
             result,

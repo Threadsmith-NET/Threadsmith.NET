@@ -41,6 +41,7 @@ internal static class TerminalSessionStatusFormatter<TMetrics>
         var branch = $"branch {Bound(status.Branch ?? "--")}";
         var folder = $"folder {AbbreviatePath(status.Folder)}";
 
+        // Drop location details progressively while preserving model, context, and usage.
         var layout = string.Join(separator, folder, repository, branch, model, context, tokens);
         if (GetWidth(layout) <= availableWidth)
         {
@@ -59,6 +60,7 @@ internal static class TerminalSessionStatusFormatter<TMetrics>
             return PadToWidth(layout, availableWidth);
         }
 
+        // Reserve context, usage, and reasoning width before truncating only the model name.
         var fixedWidth = GetWidth(context) + GetWidth(tokens) + (2 * GetWidth(separator));
         var modelWidth = availableWidth - fixedWidth;
         var reasoning = $" ({reasoningName})";

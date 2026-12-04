@@ -149,6 +149,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             Assert.Null(outcome.Implementation);
             Assert.Equal(0, outcome.Usage.Corrections);
         });
+
+        // Project the joined outcomes without shortening the arbitrary reviewer response.
         var result = new DelegateAgentsResultProjector(CreateOptions(), TestPromptLoader.Instance).Project(plan, checkpoint).Result;
         Assert.Equal(providerFails ? DelegateAgentsStatus.Partial : DelegateAgentsStatus.Completed, result.Status);
         Assert.Equal(new[] { "Explorer", "SecurityReviewer", "TestReviewer" }, result.Children.Select(item => item.Role));
@@ -157,6 +159,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var rendered = new DelegateAgentsResultRenderer(TestPromptLoader.Instance).Render(result);
         Assert.Contains(longResponse, rendered, StringComparison.Ordinal);
         Assert.All(checkpoint.ChildOutcomes, outcome => Assert.NotNull(outcome.ModelSelection));
+
+        // Round-trip the checkpoint to verify role, routing, and response retention independently of rendering.
         var restored = JsonSerializer.Deserialize<DelegationCheckpoint>(JsonSerializer.Serialize(checkpoint));
         Assert.NotNull(restored);
         Assert.Equal(3, restored.Assignments.Count);
@@ -168,9 +172,9 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             item.RunId == plan.Provenance.ParentRunId && item.Provenance.ChildRunId is not null);
     }
 
-    /// <summary>The complete child evidence is rechecked against a larger fallback without trimming it.</summary>
+    /// <summary>Complete child evidence that cannot fit the assigned model stops before dispatch.</summary>
     [Fact]
-    public async Task RunAsync_CompleteRoleContextRequiresLargerModel_RebuildsBeforeDispatch()
+    public async Task RunAsync_CompleteRoleContextExceedsModel_StopsBeforeDispatch()
     {
         await using var events = new DomainEventStream();
         var sanitizer = new SecretOutputSanitizer();
@@ -184,19 +188,13 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var provider = new FindingSequenceProvider(CreateEmptyFindingJson());
         var runner = CreateRunner(provider, CreatePipeline(new ToolRegistry([]), events, sanitizer), evidence, sanitizer, new[] { preferred, fallback }, CreateParentContext(plan, []), []);
 
-        var outcome = await runner.RunAsync(plan, assignment);
-
-        var request = Assert.Single(provider.Requests);
-        Assert.Equal(fallback.Id, request.ResolvedProfileId);
-        Assert.Equal(preferred.Id, outcome.ModelSelection?.ConfiguredProfileId);
-        Assert.Equal(fallback.Id, outcome.ModelSelection?.EffectiveProfileId);
-        Assert.NotNull(outcome.ModelSelection?.FallbackReason);
-        Assert.Contains(request.Messages, item => item.GetModelVisibleContent().Contains(content, StringComparison.Ordinal));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(plan, assignment));
+        Assert.Empty(provider.Requests);
     }
 
-    /// <summary>Tool evidence records the effective dispatch profile after complete-request fallback.</summary>
+    /// <summary>Oversized initial context cannot dispatch tools through an alternative profile.</summary>
     [Fact]
-    public async Task RunAsync_FallbackThenToolCall_RecordsEffectiveEvidenceModel()
+    public async Task RunAsync_OversizedContext_DoesNotDispatchAnotherModel()
     {
         await using var events = new DomainEventStream();
         var sanitizer = new SecretOutputSanitizer();
@@ -218,13 +216,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             CreateParentContext(plan, [tool.Definition.Id]),
             registry.GetRegistrations(plan.Provenance.SessionId, plan.Provenance.ParentRunId));
 
-        var outcome = await runner.RunAsync(plan, assignment);
-
-        Assert.Equal(AgentRunStatus.Completed, outcome.Status);
-        Assert.All(provider.Requests, request => Assert.Equal(fallback.Id, request.ResolvedProfileId));
-        var childEvidence = Assert.Single(evidence.Snapshot(plan.Provenance.SessionId), item => item.RunId == assignment.ChildRunId);
-        Assert.Equal(fallback.Id, childEvidence.Provenance.ModelProfileId);
-        Assert.Equal(preferred.Id, outcome.ModelSelection?.ConfiguredProfileId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(plan, assignment));
+        Assert.Empty(provider.Requests);
     }
 
     private static ModelProfile CreateRoleProfile()

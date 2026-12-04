@@ -281,6 +281,8 @@ public static class ModelStreamResilienceTests
         try
         {
             await entered.Task.WaitAsync(cancellationToken);
+
+            // Queue expiry without invoking it so each branch controls the race against the first answer.
             clock.Advance(policy.BusyTimeout - TimeSpan.FromMilliseconds(250));
             var expire = Assert.IsType<Action>(clock.DeferredTimerCallback);
             if (expiryFirst)

@@ -101,6 +101,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             sourceReader,
             context.Invocation.VisibleSourceFrontier,
             cancellationToken);
+
+        // Apply invocation confinement and exact output bounds before deriving delivered provenance.
         result = ApplyBudgetSource(result, budgetSource);
         result = Confine(result, context.Invocation);
         result = BoundResultForModelBudget(result, context.Invocation);
@@ -502,6 +504,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return measuredBytes <= maximumSerializedBytes;
         }
 
+        // Reduce optional metadata first, preserving prioritized source until those reductions are exhausted.
         Predicate<CodeExploreResult> fits = FitsBudget;
         var prioritizedSections = PrioritizeFileSectionsForModelBudget(result);
         var bounded = result;
@@ -522,6 +525,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return bounded;
         }
 
+        // Fall back to a minimal incomplete envelope, retaining one source continuation when it fits.
         var minimalContinuationTargets = bounded.ContinuationTargets
             .Where(IsSourceContinuationTarget)
             .Take(1)
@@ -966,6 +970,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             };
         }
 
+        // Remove artifact entries only after content removal, preserving recovery targets for omitted content.
         while (artifacts is { Count: > 0 } && !fits(result))
         {
             var retainedCount = artifacts.Count / 2;
@@ -1544,6 +1549,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             || presentationOmitted
             || fileRelevanceOmitted;
         var omitted = csharpOmitted || associatedArtifactOmitted;
+
+        // Reconcile availability with the source that survives policy filtering before publishing coverage.
         var hadVisibleSourceBeforeConfinement = HasVisibleCodeExploreSource(
             result.FileSections,
             result.BackReferences);
@@ -1797,6 +1804,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             confinedNodeCandidates.Add(confinedNode);
         }
 
+        // Rebuild edge ordinals and dependent paths against the admitted node set.
         var keptNodeIds = confinedNodeCandidates
             .Select(node => node.Symbol.Id)
             .ToHashSet(StringComparer.Ordinal);
@@ -2303,6 +2311,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 throw new InvalidOperationException($"The associated artifact exceeds the {effectiveMaximumBytes}-byte code exploration read limit.");
             }
 
+            // Verify capture stability before decoding and exposing associated artifact content.
             var bytes = await ReadBoundedBytesAsync(stream, effectiveMaximumBytes, cancellationToken);
             var after = new FileInfo(normalized);
             if (beforeLength != after.Length || beforeLastWriteTimeUtc != after.LastWriteTimeUtc)
@@ -3331,6 +3340,7 @@ internal sealed class CodeExploreContinuationCursor
             return false;
         }
 
+        // Parse the versioned field layout only after the complete cursor checksum matches.
         try
         {
             using var stream = new MemoryStream(bytes, 0, content.Length, writable: false);

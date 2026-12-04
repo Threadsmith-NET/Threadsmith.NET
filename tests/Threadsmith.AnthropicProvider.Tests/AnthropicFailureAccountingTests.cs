@@ -175,6 +175,8 @@ public sealed class AnthropicFailureAccountingTests
                 if (chunk.Usage is { } usage)
                 {
                     reports.Add(usage);
+
+                    // Observe the failed attempt's charge before another attempt can start or cancellation is requested.
                     if (reports.Count == 1)
                     {
                         Assert.Equal(1, attempts);
@@ -200,6 +202,7 @@ public sealed class AnthropicFailureAccountingTests
             await Assert.ThrowsAsync<TransientModelException>(CollectAsync);
         }
 
+        // Check the first failed charge separately from the cumulative terminal report.
         Assert.Equal(600, reports[0].InputTokens);
         Assert.Equal(500, reports[0].OutputTokens);
         Assert.Equal(0.00576m, reports[0].EstimatedCost);

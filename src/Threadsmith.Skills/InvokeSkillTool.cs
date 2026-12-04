@@ -82,12 +82,15 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        // Normalize duplicate-key identity while preserving original JSON for workflow schema admission.
         var inputJson = SkillCanonicalJson.CanonicalizeValue(input.Input.GetRawText());
         var normalizedInputJson = TryCanonicalizeStringifiedJson(inputJson, out var normalized)
             && !string.Equals(normalized, inputJson, StringComparison.Ordinal)
                 ? normalized
                 : null;
         var operationInputJson = normalizedInputJson ?? inputJson;
+
+        // Claim one operation-scoped invocation for the exact selector and canonical input.
         var operationState = context.Invocation.OperationScope?.GetOrCreate(
             SkillInvocationOperationState.OperationScopeKey,
             static () => new SkillInvocationOperationState());
@@ -111,6 +114,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             return CreateDuplicateExecution(existing);
         }
 
+        // Use the ordinary workflow path and retain checkpoint/effect evidence if invocation throws.
         SkillInvocationResult result;
         try
         {
@@ -144,6 +148,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             throw;
         }
 
+        // Retain completion for duplicate callers before publishing the tool/model result.
         CompleteOperation(operationState, operationKey, result);
         return CreateExecution(result, input.Input.ValueKind);
     }
@@ -157,6 +162,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             throw new ToolArgumentValidationException("Skill input must be a JSON value.");
         }
 
+        // Bound a defined JSON value and selector before canonicalizing invocation payloads.
         var inputJson = input.Input.GetRawText();
         if (input.Selector.Length > _limits.MaximumSelectorCharacters || inputJson.Length > _limits.MaximumInputCharacters)
         {
@@ -177,6 +183,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             return selector;
         }
 
+        // Resolve pins and qualified selectors to the same exact key used by inspection.
         var candidate = await SkillInvocationSelection.ResolveAsync(
             _catalog,
             _state,
@@ -189,6 +196,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
     {
         if (existing.Result is null)
         {
+            // Pending duplicates report observed effects rather than manufacturing a replacement workflow.
             var sideEffects = (existing.SideEffects ?? []).Select(ProjectSideEffect).ToArray();
             var reason = sideEffects.Length == 0
                 ? "A matching skill invocation is already running or its completion state is not yet known."
@@ -204,6 +212,8 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
                 [],
                 null,
                 sideEffects);
+
+            // Keep model-facing duplicate state consistent with the full host projection.
             var modelOutput = new InvokeSkillModelOutput(
                 null,
                 null,
@@ -219,6 +229,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
                 ModelResultContent: JsonSerializer.Serialize(modelOutput, ModelJsonOptions));
         }
 
+        // Reuse settled completion with duplicate status instead of rerunning the workflow.
         return CreateExecution(
             existing.Result,
             JsonValueKind.Undefined,
@@ -236,6 +247,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             return false;
         }
 
+        // Recover authoritative state even when the original invocation's caller has been cancelled.
         try
         {
             var checkpoint = await _state.GetCheckpointAsync(invocationId, CancellationToken.None);
@@ -244,6 +256,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
                 return false;
             }
 
+            // Retain the checkpoint and its effects as the duplicate-visible interrupted/failed result.
             var checkpointReason = checkpoint.Status == SkillInvocationStatus.Failed
                 ? "workflow failed after writing a checkpoint"
                 : "workflow stopped after writing a checkpoint";
@@ -269,6 +282,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             return;
         }
 
+        // Record the original duplicate key and any distinct checkpoint-canonicalized input key.
         operationState.Complete(operationKey, result);
         if (!string.Equals(operationKey.CanonicalInputJson, result.Checkpoint.InputJson, StringComparison.Ordinal))
         {
@@ -310,6 +324,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             reason = $"{reasonPrefix} {reason}";
         }
 
+        // Project durable identity, pending actions, and observed effects into the full host result.
         var sideEffects = result.Checkpoint.Steps.SelectMany(item => item.SideEffects).Select(ProjectSideEffect).ToArray();
         var nextAction = ResolveNextAction(result, sideEffects);
         var output = new InvokeSkillOutput(
@@ -326,6 +341,8 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
                 action.PayloadJson)).ToArray(),
             result.OutputJson,
             sideEffects);
+
+        // Keep nested JSON native for the model while retaining raw payloads in the host result.
         var modelOutput = new InvokeSkillModelOutput(
             result.Package.SkillId.Value,
             result.Package.Version,
@@ -338,6 +355,8 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
                 ParsePayload(action.PayloadJson))).ToArray(),
             ParseOptionalPayload(result.OutputJson),
             sideEffects);
+
+        // Map underlying workflow failure independently of display overrides and attach package provenance.
         var failure = result.Status switch
         {
             SkillInvocationStatus.Failed => new ToolExecutionFailure(ToolErrorClassification.ExecutionFailure, reason),
@@ -444,6 +463,8 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
         out string canonicalJson)
     {
         canonicalJson = string.Empty;
+
+        // Consider nonempty JSON strings only for duplicate-key shape normalization.
         try
         {
             using var valueDocument = JsonDocument.Parse(valueJson);
@@ -453,6 +474,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
                 return false;
             }
 
+            // Normalize embedded objects/arrays only; scalar strings retain their original identity.
             using var embeddedDocument = JsonDocument.Parse(text);
             if (embeddedDocument.RootElement.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
             {

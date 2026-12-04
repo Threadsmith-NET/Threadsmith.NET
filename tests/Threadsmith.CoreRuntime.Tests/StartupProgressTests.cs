@@ -70,6 +70,8 @@ public static class StartupProgressTests
         Assert.Equal(TimeSpan.FromSeconds(2), completed.Elapsed);
         using var other = progress.Observe(SessionId.New());
         Assert.Empty(other.Snapshot);
+
+        // Dispose the old observer after replacement to verify it cannot detach the new one.
         using var replacement = progress.Observe(session);
         observation.Dispose();
         using var next = progress.Begin(session, SemanticStartupPhase.ReconcileSnapshots, TestContext.Current.CancellationToken);
@@ -121,6 +123,7 @@ public static class StartupProgressTests
         Assert.Same(completed, observation.Snapshot);
         Assert.Same(first.Snapshot, completed[0]);
 
+        // Replace the live slot without changing the previously captured completed snapshot.
         using var replacement = progress.Begin("first", "Replacement", cancellationToken: TestContext.Current.CancellationToken);
         var replaced = observation.Snapshot;
         Assert.Equal("Replacement", replaced[0].Label);
@@ -146,6 +149,8 @@ public static class StartupProgressTests
 
         using var active = progress.Begin("active", "Active", cancellationToken: TestContext.Current.CancellationToken);
         _ = observation.Snapshot;
+
+        // Measure refresh allocations only after warming the mixed active/completed snapshot.
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var index = 0; index < 100; index++)
         {

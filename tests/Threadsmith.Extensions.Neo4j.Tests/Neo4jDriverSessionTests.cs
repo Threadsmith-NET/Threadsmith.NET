@@ -55,6 +55,7 @@ public static class Neo4jDriverSessionTests
             }
         }
 
+        // Contrast acknowledged rollback with a lost acknowledgement after truncation.
         var uncertain = new DriverBoundary(available: 100, rollbackFails: true);
         await using var failing = new Neo4jDriverSession(TestGraph.Settings(), uncertain.Driver);
         var unknown = await failing.RunAsync(
@@ -98,6 +99,8 @@ public static class Neo4jDriverSessionTests
             await caller.CancelAsync();
             Assert.False(pending.IsCompleted);
             Assert.False(disposalEntered.Task.IsCompleted);
+
+            // Release fetching while keeping transaction cleanup blocked to verify retained ownership.
             returnFetched.SetResult(false);
             await disposalEntered.Task.WaitAsync(cancellationToken);
             Assert.False(pending.IsCompleted);
@@ -176,6 +179,8 @@ public static class Neo4jDriverSessionTests
                         throw new NotSupportedException(method.Name);
                 }
             });
+
+            // Wrap the cursor with independently observable commit, rollback, and cleanup boundaries.
             var transaction = Stub<IAsyncTransaction>((method, _) =>
             {
                 switch (method.Name)
@@ -200,6 +205,8 @@ public static class Neo4jDriverSessionTests
                         throw new NotSupportedException(method.Name);
                 }
             });
+
+            // Layer session and driver ownership around the scripted transaction.
             var session = Stub<IAsyncSession>((method, args) =>
             {
                 switch (method.Name)

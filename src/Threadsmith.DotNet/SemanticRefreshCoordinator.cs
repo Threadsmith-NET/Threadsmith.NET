@@ -335,6 +335,7 @@ public sealed class SemanticRefreshCoordinator :
 
         await DisposeBindingsAsync(bindingsToDispose);
 
+        // Establish monitoring and reconcile loaded identities before opening refresh admission.
         try
         {
             using var monitoringProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.StartMonitoring, cancellationToken);
@@ -615,6 +616,7 @@ public sealed class SemanticRefreshCoordinator :
             await initialLoad.WaitAsync(cancellationToken);
         }
 
+        // Coalesce concurrent force requests onto one version, then await that exact obligation.
         long requestedForce;
         lock (binding.Gate)
         {
@@ -714,6 +716,8 @@ public sealed class SemanticRefreshCoordinator :
         lock (binding.Gate)
         {
             ThrowIfObsolete(binding);
+
+            // Register expected identities atomically with the mutation fence that delays refresh.
             var pathShapes = prepared.ToDictionary(
                 item => item.Path,
                 item => item.ExistedBefore,
@@ -1713,6 +1717,7 @@ public sealed class SemanticRefreshCoordinator :
             return;
         }
 
+        // Select project-membership refresh where possible, otherwise incremental replacement or full reload.
         var projectRefresh = !prepared.ForceFull && prepared.Changes.Any(change => change.IsSourceAddition)
             && prepared.Changes.All(change => !change.RequiresFullRefresh || change.IsSourceAddition);
         var mode = prepared.ForceFull || (!projectRefresh && prepared.Changes.Any(change => change.RequiresFullRefresh))
@@ -1784,6 +1789,7 @@ public sealed class SemanticRefreshCoordinator :
                 publicationToken);
         }
 
+        // Publish through the workspace gate before verifying which captured inputs remain current.
         var loadResult = _publicationGate is null
             ? await PublishAsync(cancellationToken)
             : await _publicationGate.PublishAsync(
@@ -1854,6 +1860,7 @@ public sealed class SemanticRefreshCoordinator :
             continueEdit?.Invoke();
         }
 
+        // Commit verified identities and settled versions only after graph-refresh continuation completes.
         var duration = _timeProvider.GetElapsedTime(startedAt);
         lock (binding.Gate)
         {
@@ -2181,6 +2188,7 @@ public sealed class SemanticRefreshCoordinator :
             QueueRecovery(binding);
         }
 
+        // Confirm unchanged current inputs and queue differences across the union of both snapshots.
         var confirmed = new Dictionary<string, StableFileContent>(PathComparer);
         var paths = new HashSet<string>(beforeSnapshot.Contents.Keys, PathComparer);
         paths.UnionWith(currentSnapshot.Contents.Keys);
@@ -2334,6 +2342,7 @@ public sealed class SemanticRefreshCoordinator :
             binaryPaths.Add(normalized);
         }
 
+        // Capture admitted inputs with bounded concurrency, retaining identities rather than source text.
         var orderedPaths = paths.ToArray();
         var captured = await ReadStableFilesAsync(binding, orderedPaths, binaryPaths, cancellationToken);
         var contents = new Dictionary<string, StableFileContent>(PathComparer);
@@ -2737,6 +2746,7 @@ public sealed class SemanticRefreshCoordinator :
                 return new StableFileContent(File.Exists(path), false, null, "unreadable");
             }
 
+            // Recheck confinement and file metadata before accepting the paired text and byte identities.
             var after = new FileInfo(path);
             if (!IsSafeForRead(binding, path))
             {
@@ -3224,6 +3234,7 @@ public sealed class SemanticRefreshCoordinator :
                         replacements.Add(replacement);
                     }
 
+                    // Transfer coverage to the complete replacement set before disposing prior subscriptions.
                     var replaced = _watchers.ToArray();
                     _watchers.Clear();
                     _watchers.AddRange(replacements);
@@ -3301,6 +3312,7 @@ public sealed class SemanticRefreshCoordinator :
                 CaptureDirectory(current, discoverChildren: true);
             }
 
+            // Add nonrecursive coverage for loaded inputs beneath directories excluded from ordinary traversal.
             foreach (var path in AppliedIdentities.Keys)
             {
                 if (SemanticRefreshPathPolicy.IsIgnoredGeneratedDocument(Request.RepositoryPath, path))

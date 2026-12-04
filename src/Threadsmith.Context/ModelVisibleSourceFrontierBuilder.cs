@@ -162,6 +162,8 @@ public static class ModelVisibleSourceFrontierBuilder
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         var searchIndex = 0;
+
+        // Match exact numbered source only within its rendered section, never across another section header.
         while ((searchIndex = normalizedContent.IndexOf(header, searchIndex, StringComparison.Ordinal)) >= 0)
         {
             var sectionStart = searchIndex + header.Length;

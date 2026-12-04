@@ -37,6 +37,7 @@ public static partial class Milestone1Tests
             Assert.False((await action(maintained.Id, "verify", token)).Enabled);
             Assert.True((await change(maintained.Id, true, token)).Enabled);
 
+            // External verification updates the digest without granting maintained-package trust.
             var external = await action(claude.Id, "verify", token);
             Assert.False(external.Enabled);
             Assert.Contains("Unverified", external.UpdatedOption!.Label, StringComparison.Ordinal);
@@ -81,6 +82,8 @@ public static partial class Milestone1Tests
             var revoked = await action(maintained.Id, "verify", token);
             Assert.False(revoked.Enabled);
             Assert.Contains("Revoked", revoked.UpdatedOption!.Label, StringComparison.Ordinal);
+
+            // Replace the catalog identity before replaying the dialog's original selection.
             manager.ReplaceRepository();
             var calls = manager.Changes.Count;
             var changed = await change(repository.Id, true, token);

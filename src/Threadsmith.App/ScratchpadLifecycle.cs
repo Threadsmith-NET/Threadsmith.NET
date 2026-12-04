@@ -93,6 +93,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
     /// <inheritdoc />
     async ValueTask IAsyncDisposable.DisposeAsync()
     {
+        // Revoke scratchpad access before bounded cleanup and release the lifecycle gate afterward.
         await _gate.WaitAsync();
         try
         {
@@ -137,6 +138,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            // Disable the old session capability before removing any transient contents.
             _current = ScratchpadSessionCapability.Disabled(ScratchpadDisabledReason.NotConfigured);
             var clearedRoot = _lifecycleRoot;
             if (clearedRoot is not null)
@@ -144,6 +146,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
                 await ClearAsync(clearedRoot, cancellationToken);
             }
 
+            // Reevaluate activation only after the previous session's cleanup has completed.
             _revokedUntilBoundary = false;
             return _lastActivationWarnings = await ActivateCoreAsync(cancellationToken, clearedRoot, failOnCleanup: true);
         }
@@ -159,17 +162,20 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            // Keep an unchanged repository binding and its existing lifecycle state intact.
             if (PathEquals(repositoryRoot, _paths.RepositoryRoot))
             {
                 return;
             }
 
+            // Revoke and clean the old root before binding the replacement repository.
             _current = ScratchpadSessionCapability.Disabled(ScratchpadDisabledReason.NotConfigured);
             if (_lifecycleRoot is not null)
             {
                 await ClearAsync(_lifecycleRoot, cancellationToken);
             }
 
+            // Rebuild repository-specific configuration and reset activation-boundary state.
             _paths = ConfigurationBootstrap.ResolvePaths(repositoryRoot);
             _configuration = ConfigurationBootstrap.Build(_arguments, _paths);
             _lifecycleRoot = null;
@@ -193,6 +199,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
         string? alreadyClearedRoot = null,
         bool failOnCleanup = false)
     {
+        // Reload configuration and translate invalid activation settings into a disabled capability.
         var warnings = new List<string>();
         bool enabled;
         try
@@ -213,6 +220,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return warnings;
         }
 
+        // A disabled preference carries no active lifecycle root.
         if (!enabled)
         {
             _lifecycleRoot = null;
@@ -220,6 +228,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return warnings;
         }
 
+        // Validate the canonical root before inspecting or creating its directory.
         var root = Path.GetFullPath(Path.Combine(_paths.RepositoryRoot, ".threadsmith", ".scratchpad"));
         try
         {
@@ -232,6 +241,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return warnings;
         }
 
+        // Reject a file at the root and create a missing directory only beneath safe ancestors.
         if (File.Exists(root))
         {
             _current = ScratchpadSessionCapability.Disabled(ScratchpadDisabledReason.InvalidConfiguration);
@@ -254,6 +264,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             }
         }
 
+        // Require repository-owned ignore proof before cleaning and retaining the lifecycle root.
         try
         {
             ValidateNoReparsePoints(root, _paths.RepositoryRoot);
@@ -282,6 +293,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return warnings;
         }
 
+        // Scratchpad authority depends on the ordinary built-in write tool remaining available.
         if (!IsWriteFileAvailable())
         {
             _current = ScratchpadSessionCapability.Disabled(ScratchpadDisabledReason.WriteFileUnavailable);
@@ -289,6 +301,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return warnings;
         }
 
+        // Publish a fresh capability generation only after every activation check succeeds.
         _current = new ScratchpadSessionCapability
         {
             IsActive = true,
@@ -304,6 +317,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
 
     private bool IsWriteFileAvailable()
     {
+        // Require the enabled built-in registration rather than an extension replacement.
         try
         {
             var registration = _tools.GetRegistration("write_file");
@@ -319,6 +333,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return false;
         }
 
+        // Current authority must allow write_file without per-invocation review.
         try
         {
             var policy = _policyBinding?.Current ?? _fallbackPolicy;
@@ -333,6 +348,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
 
     private async Task<bool> IsIgnoredByRepositoryGitIgnoreAsync(string root, CancellationToken cancellationToken)
     {
+        // Query Git's exact ignore rule and fail closed when inspection is indeterminate.
         var relative = Path.GetRelativePath(_paths.RepositoryRoot, root).Replace('\\', '/') + "/";
         try
         {
@@ -351,6 +367,8 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
                     Origin = ProcessRequestOrigin.Host,
                 },
                 cancellationToken);
+
+            // Accept only a complete successful result with a positive ignore rule.
             if (result.ExitCode != 0 || result.StandardOutputTruncated || string.IsNullOrWhiteSpace(result.StandardOutput))
             {
                 return false;
@@ -362,6 +380,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
                 return false;
             }
 
+            // The ignore source must be a repository .gitignore, not local Git metadata.
             var source = fields[0];
             var sourcePath = Path.GetFullPath(source, _paths.RepositoryRoot);
             return Path.GetFileName(sourcePath).Equals(".gitignore", StringComparison.OrdinalIgnoreCase)
@@ -377,11 +396,13 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
 
     private async Task ClearAsync(string root, CancellationToken cancellationToken)
     {
+        // Do not remove a directory still owned by a tracked running process.
         if (_processes.ActiveProcesses.Any(process => RepositoryPathPolicy.ContainsPath(root, process.WorkingDirectory)))
         {
             throw new IOException("Scratchpad cleanup requires tracked processes to finish terminating first.");
         }
 
+        // Revalidate confinement before deleting entries cooperatively.
         ValidateRoot(root);
         ValidateNoReparsePoints(root, _paths.RepositoryRoot);
         foreach (var entry in Directory.EnumerateFileSystemEntries(root))
@@ -391,6 +412,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             await Task.Yield();
         }
 
+        // Treat any surviving contents as a failed cleanup rather than a clean boundary.
         if (Directory.EnumerateFileSystemEntries(root).Any())
         {
             throw new IOException("Scratchpad cleanup left entries behind.");
@@ -399,6 +421,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
 
     private static void DeleteEntry(string path, CancellationToken cancellationToken)
     {
+        // Remove reparse points themselves without following their targets.
         cancellationToken.ThrowIfCancellationRequested();
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReparsePoint) != 0)
@@ -416,6 +439,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return;
         }
 
+        // Recursively clear ordinary directories before removing the directory entry.
         if ((attributes & FileAttributes.Directory) != 0)
         {
             foreach (var child in Directory.EnumerateFileSystemEntries(path))
@@ -428,18 +452,21 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             return;
         }
 
+        // Normalize ordinary file attributes before deletion.
         File.SetAttributes(path, FileAttributes.Normal);
         File.Delete(path);
     }
 
     private void ValidateRoot(string root)
     {
+        // Restrict cleanup to the canonical scratchpad within the active repository.
         var repository = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_paths.RepositoryRoot));
         if (!PathEquals(root, Path.Combine(repository, ".threadsmith", ".scratchpad")))
         {
             throw new UnauthorizedAccessException("Scratchpad cleanup is restricted to .threadsmith/.scratchpad in the active repository.");
         }
 
+        // Protect filesystem, repository, and user-profile roots from recursive deletion.
         var filesystemRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetPathRoot(root) ?? throw new IOException("Scratchpad has no filesystem root.")));
         if (PathEquals(root, filesystemRoot)
             || IsSameOrChild(repository, root))
@@ -453,6 +480,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             throw new UnauthorizedAccessException("The configured scratchpad cannot be the user profile or its ancestor.");
         }
 
+        // Reject overlaps with application, configuration, and Git storage paths.
         foreach (var protectedPath in new[]
         {
             AppContext.BaseDirectory,
@@ -475,6 +503,7 @@ internal sealed class ScratchpadLifecycle : IScratchpadSessionCapabilityProvider
             }
         }
 
+        // Apply the current policy's prohibited-path rules to the confined scratchpad.
         var relative = Path.GetRelativePath(repository, root).Replace('\\', '/');
         var prohibited = (_policyBinding?.Current ?? _fallbackPolicy)?.ProhibitedPaths ?? [];
         if (IsStrictChild(root, repository) && RepositoryPathPolicy.IsProhibited(relative, prohibited, repository))

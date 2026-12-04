@@ -156,6 +156,7 @@ internal sealed class ActiveTurnSourceProjector
             return null;
         }
 
+        // Rewrite copies of affected messages and retain recovery references without changing history.
         var projectedMessages = new Dictionary<long, IReadOnlyList<ModelMessage>>();
         var evidenceReferences = new List<ActiveTurnEvidenceReference>();
         var reclaimedCharacters = 0;
@@ -260,6 +261,7 @@ internal sealed class ActiveTurnSourceProjector
             return false;
         }
 
+        // Require each omission receipt to name covering source that remains visible in the final request.
         foreach (var receipt in receipts)
         {
             if (!claims.Any(claim =>
@@ -399,6 +401,8 @@ internal sealed class ActiveTurnSourceProjector
     {
         var retainedLater = new List<SourceCandidate>();
         var removals = new List<SourceRemoval>();
+
+        // Keep later source first, omitting earlier verbatim deliveries only when retained source covers them exactly.
         foreach (var candidate in candidates.OrderByDescending(item => item.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -528,6 +532,8 @@ internal sealed class ActiveTurnSourceProjector
             FileSections = original.FileSections.Where((_, index) => !removedIndexes.Contains(index)).ToArray(),
             BackReferences = [.. original.BackReferences ?? [], .. addedBackReferences],
         };
+
+        // Re-render only originally visible sections so projection cannot expose hidden source.
         var visibleProjection = projected with
         {
             FileSections = original.FileSections

@@ -272,14 +272,20 @@ public static class FencedBlockTranscriptTests
         var childRow = CopyRow(Render(child, 40));
         child.HandleMouse(Mouse(MouseEventKind.Press, 33, childRow));
         Assert.Equal(["child\n"], copies);
+
+        // Close the completed child before replaying its old mouse and keyboard actions.
         workspace.Update(new AgentPresentationSnapshot(target, "Child", AgentRole.Explorer, AgentRunStatus.Completed, 2));
         workspace.Close(childView);
         child.HandleMouse(Mouse(MouseEventKind.Press, 33, childRow));
         child.HandleKey(KeyEvent.Special(KeyCode.Enter));
         Assert.Single(copies);
+
+        // Repaint MAIN to restore a current copy target after closing the child.
         mainRow = CopyRow(Render(workspace.Main.Transcript, 40));
         workspace.Main.Transcript.HandleMouse(Mouse(MouseEventKind.Press, 33, mainRow));
         Assert.Equal(["child\n", "main\n"], copies);
+
+        // A new session invalidates the restored target even while prior text remains visible.
         workspace.Attach(SessionId.New());
         workspace.Main.Transcript.HandleMouse(Mouse(MouseEventKind.Press, 33, mainRow));
         workspace.Main.Transcript.HandleKey(KeyEvent.Special(KeyCode.Enter));

@@ -89,6 +89,7 @@ public static class Plan113ActiveTurnSourceProjectionTests
                 compactionPolicy = compactionPolicy with { PressureTargetPercent = 75 };
             }
 
+            // Run ordinary conversation with summary preparation forbidden by the test double.
             var summaryProvider = new UnexpectedSummaryProvider();
             var application = new SessionApplication(
                 events,
@@ -166,6 +167,7 @@ public static class Plan113ActiveTurnSourceProjectionTests
             var originalRead = JsonSerializer.Deserialize<ReadFileOutput>(originalReadResult.GetModelVisibleContent());
             Assert.NotNull(originalRead);
             Assert.Equal(string.Join('\n', originalRead.Lines).Length, inspection.SourceReclaimedCharacters);
+
             // Prompt wording and advertised schemas may grow; the source reduction must still
             // reclaim the fixture's payload and account for the complete dispatched request.
             Assert.True(inspection.BeforeInputTokens > inspection.AfterInputTokens);
@@ -354,6 +356,7 @@ public static class Plan113ActiveTurnSourceProjectionTests
             workspaceId: null,
             historyRewriteGeneration: 1));
 
+        // Remove summarized groups before checking surviving receipts and stranded references.
         var afterOldestSummary = projection.RetainGroups(new HashSet<long> { 2, 3 });
         Assert.NotNull(afterOldestSummary);
         var afterSummaryMessages = groups
@@ -796,6 +799,7 @@ public static class Plan113ActiveTurnSourceProjectionTests
         Assert.True(pageCount > 1);
         Assert.Null(page.NextLine);
 
+        // Check lifecycle labels and request authorization independently of successful paging.
         var staleResult = await InvokeAsync(staleId);
         Assert.True(staleResult.Succeeded, staleResult.Error);
         var stale = JsonSerializer.Deserialize<ActiveTurnEvidenceOutput>(staleResult.ResultJson!);

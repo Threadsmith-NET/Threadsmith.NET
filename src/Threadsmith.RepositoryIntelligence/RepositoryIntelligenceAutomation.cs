@@ -96,6 +96,7 @@ public sealed class RepositoryIntelligenceAutomation : ICommandHandler<TakeRepos
                 return;
             }
 
+            // Join the previous observer before resetting generations for a different repository.
             await StopAsync();
             lock (_gate)
             {
@@ -206,6 +207,8 @@ public sealed class RepositoryIntelligenceAutomation : ICommandHandler<TakeRepos
 
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _monitor.FailureToken);
             await _events.PublishAsync(new DiagnosticObserved(CaptureSession(), DateTimeOffset.UtcNow, "intelligence.commit.observing", "Commit refresh observes validated standard reflog creation records. Disabled reflogs or custom client messages may be missed; use /intelligence refresh when needed. Repository changes from offline periods remain pending for explicit refresh."), lifetime.Token);
+
+            // Coalesce distinct commits into pending generations while bounding deduplication history.
             await foreach (var commit in _commits.ObserveAsync(repositoryPath, lifetime.Token))
             {
                 lock (_gate)

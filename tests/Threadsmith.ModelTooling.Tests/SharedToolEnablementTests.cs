@@ -47,8 +47,12 @@ public static class SharedToolEnablementTests
             Assert.Equal("policy_denied", Assert.Single(state.GetAllStates()).AvailabilityReasonCode);
             Assert.False(binding.Current.AllowsTool(tool.Definition.Id));
             Assert.False(tool.Ready); // A tool checkbox must not start or enable a feature service.
+
+            // Reconstruct preference state independently of the live registry and policy binding.
             var reload = new ToolStateManager([tool.Definition], new ConfigurationBuilder().AddJsonFile(path).Build(), path, mcpApprovalPath: approvals);
             Assert.True(reload.IsEnabled(tool.Definition.Id));
+
+            // Remove the tool from every registry view and verify rebinding preserves the disabled preference.
             await state.DisableAsync(tool.Definition.Id, token);
             Assert.Empty(registry.Definitions);
             Assert.Empty(registry.GetDefinitions(session, run));

@@ -198,6 +198,7 @@ public static class SessionResumeCommandTests
             exitOutput: output);
         try
         {
+            // Stop the terminal while host cleanup remains blocked.
             await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
             repository = Path.GetFullPath("final-repo");
             active = Entry(repository);
@@ -205,6 +206,8 @@ public static class SessionResumeCommandTests
             await backend.Stopped.Task.WaitAsync(TestContext.Current.CancellationToken);
             Assert.False(run.IsCompleted);
             Assert.Equal(string.Empty, output.ToString());
+
+            // Let host cleanup capture the final session before checking exit output.
             releaseCleanup.SetResult();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await run.WaitAsync(TestContext.Current.CancellationToken));
             Assert.Contains(active.SessionId.Value.ToString("D"), output.ToString(), StringComparison.Ordinal);

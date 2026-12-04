@@ -96,6 +96,8 @@ public static class ToolInvocationPipelineCommandApprovalTests
             {
                 await Task.WhenAny(manager.Entered.Task, holding).WaitAsync(ct);
                 Assert.True(manager.Entered.Task.IsCompletedSuccessfully);
+
+                // Cancel the second approved invocation while the first still owns source admission.
                 admission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var waiting = pipeline.InvokeAsync(invocation, cancellation.Token);
                 await Task.WhenAny(admission.Task, waiting).WaitAsync(ct);

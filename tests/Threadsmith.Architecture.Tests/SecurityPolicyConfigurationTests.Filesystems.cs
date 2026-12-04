@@ -48,6 +48,8 @@ public sealed partial class SecurityPolicyConfigurationTests
         Assert.True(RepositoryPathPolicy.IsProhibited("Mount/File.txt", ["Mount/**"], _paths.RepositoryRoot, context));
         Assert.False(RepositoryPathPolicy.IsProhibited("Mount/File.txt", ["Elsewhere/**"], _paths.RepositoryRoot, context));
         Assert.Empty(probes);
+
+        // Reuse one case context across many files to expose directory-probe caching.
         for (var index = 0; index < 1000; index++)
         {
             Assert.True(RepositoryPathPolicy.IsProhibited($"Mount/File{index}.txt", ["mount/file*.txt"], _paths.RepositoryRoot, context));

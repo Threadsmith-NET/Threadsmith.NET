@@ -17,6 +17,7 @@ internal sealed class SourceDocument
     /// <summary>Initializes a new instance of the <see cref="SourceDocument"/> class, with cached safe highlighting.</summary>
     internal SourceDocument(string source, string language, ISourceHighlighter highlighter)
     {
+        // Normalize terminal display text while mapping every display boundary to original source.
         RawSource = source;
         var display = new StringBuilder(source.Length);
         var offsets = new List<int>(source.Length + 1) { 0 };
@@ -51,6 +52,8 @@ internal sealed class SourceDocument
 
         DisplaySource = display.ToString();
         _sourceOffsets = [.. offsets];
+
+        // Validate highlighting and fill unstyled gaps without changing display or copy text.
         try
         {
             var ranges = highlighter.Highlight(DisplaySource, language);

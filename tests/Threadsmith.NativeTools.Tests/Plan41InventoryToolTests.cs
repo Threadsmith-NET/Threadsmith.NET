@@ -181,6 +181,7 @@ public sealed partial class Plan41InventoryToolTests
             await File.WriteAllTextAsync(System.IO.Path.Combine(repository.Path, "tracked.txt"), "initial\n");
             await repository.RunGitAsync("add", "tracked.txt");
             await repository.RunGitAsync("commit", "-m", "initial commit");
+
             // Git resolves platform temp-directory aliases (for example /var on macOS).
             return new TestRepository((await repository.RunGitAsync("rev-parse", "--show-toplevel")).Trim());
         }

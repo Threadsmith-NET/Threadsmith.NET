@@ -56,6 +56,8 @@ public sealed class Plan44FileLifecycleMutationTests
         Assert.Equal(3, staged.Preview.LifecycleChanges.Count);
         Assert.Contains("--- a/src/Move.cs", staged.Preview.UnifiedDiff, StringComparison.Ordinal);
         Assert.Contains("+++ b/src/Moved.cs", staged.Preview.UnifiedDiff, StringComparison.Ordinal);
+
+        // Approve the staged set before checking published files and lifecycle events.
         var committed = await workspace.CommitAsync(
             set.MutationSetId,
             new MutationApproval
@@ -83,6 +85,7 @@ public sealed class Plan44FileLifecycleMutationTests
         Assert.True(created.AsSpan().StartsWith(Encoding.UTF8.GetPreamble()));
         Assert.Contains("\r\n", Encoding.UTF8.GetString(created), StringComparison.Ordinal);
 
+        // Roll back the committed lifecycle set and verify restoration of the exact baseline.
         var rollback = await workspace.RollbackAsync(
             set.MutationSetId,
             TestContext.Current.CancellationToken);
@@ -280,6 +283,7 @@ public sealed class Plan44FileLifecycleMutationTests
             TestContext.Current.CancellationToken));
         Assert.Equal(FileLifecycleReconciliationState.NotStarted, notStarted.State);
 
+        // Change the live source after staging to distinguish external edits from untouched staging.
         await File.WriteAllTextAsync(
             repository.PathOf("src/Delete.cs"),
             "external\n",

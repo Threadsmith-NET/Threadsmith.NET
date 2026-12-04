@@ -61,12 +61,14 @@ public sealed class CapturedTextDocument
             endPosition--;
         }
 
+        // Bound the selected window without splitting a UTF-16 surrogate pair at its end.
         var count = Math.Min(Math.Min(MaximumReadCharacters, maximumCharacters), endPosition - position);
         if (count > 0 && position + count < totalLength && char.IsHighSurrogate(CharacterAt(position + count - 1)))
         {
             count--;
         }
 
+        // Slice across retained segments and map the next absolute position back to line and column.
         var content = Slice(position, count);
         var nextPosition = position + count;
         var nextLineIndex = Array.BinarySearch(_lineStarts, nextPosition);

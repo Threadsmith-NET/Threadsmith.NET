@@ -56,6 +56,8 @@ public static partial class OpenRouterProviderTests
         }
 
         Assert.Single(chunks, chunk => chunk.Usage is not null);
+
+        // Check optional wire controls independently of host batch admission.
         using var json = JsonDocument.Parse(handler.Body!);
         if (parallelParameterSupported && allowMultiple is { } expected)
         {
@@ -87,6 +89,7 @@ public static partial class OpenRouterProviderTests
             Assert.True(chunks.FindIndex(chunk => chunk.Usage is not null) < chunks.FindIndex(chunk => chunk.ResponseEnvelope is not null));
             Assert.True(chunks.FindIndex(chunk => chunk.ResponseEnvelope is not null) < chunks.FindIndex(chunk => chunk.Output is not null));
             var replay = Assert.Single(chunks, chunk => chunk.ResponseEnvelope is not null).ResponseEnvelope!;
+
             // A direct consumer does not retain envelopes; the provider clears them on iteration advance.
             Assert.DoesNotContain("signature", JsonSerializer.Serialize(chunks), StringComparison.Ordinal);
             Assert.Equal(1, handler.Calls);

@@ -119,6 +119,7 @@ public sealed class UserQuestionCoordinator : IUserQuestionCoordinator, ICommand
                 throw;
             }
 
+            // Expose the live question only after its pending state has been published successfully.
             var pending = new PendingQuestion(request);
             _requests[request.RequestId] = pending;
             _pending[request.SessionId] = pending;
@@ -212,6 +213,7 @@ public sealed class UserQuestionCoordinator : IUserQuestionCoordinator, ICommand
                 ValidateBinding(pending.Request);
             }
 
+            // Persist the selected terminal state before releasing the waiting continuation.
             await _events.PublishAsync(new UserQuestionStateChanged(sessionId, DateTimeOffset.UtcNow, pending.Request, result), cancellationToken);
             pending.Result = result;
             pending.Completion.TrySetResult(result);

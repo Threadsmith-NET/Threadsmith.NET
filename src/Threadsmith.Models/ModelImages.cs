@@ -52,6 +52,7 @@ public static class ModelImages
             throw new ModelProviderException("Images cannot be text-redacted. The selected model must allow sensitive content.");
         }
 
+        // Admit supported roles and raster metadata before applying aggregate transport bounds.
         long bytes = 0;
         foreach (var (role, part) in parts)
         {
@@ -80,6 +81,8 @@ public static class ModelImages
             .Where(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image)
             .Select(part => part.Image ?? throw new ModelProviderException("Missing image descriptor.")).ToArray();
         var data = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+
+        // Resolve each admitted artifact once without retaining duplicate byte payloads.
         foreach (var image in images)
         {
             if (!data.ContainsKey(image.Id))

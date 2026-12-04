@@ -35,6 +35,8 @@ public sealed partial class InteractionCoordinator
         {
             new PresentationTextItem([new($"Threadsmith: Resumed session {history.SessionId.Value:D}{availability}.{warnings}\n", role)]),
         };
+
+        // Rebuild visible messages through the ordinary user-input and answer presentation paths.
         foreach (var message in history.Messages)
         {
             cancellationToken.ThrowIfCancellationRequested();

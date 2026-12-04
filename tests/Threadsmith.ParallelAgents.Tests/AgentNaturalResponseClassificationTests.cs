@@ -140,6 +140,8 @@ public sealed class AgentNaturalResponseClassificationTests
         Assert.False(DelegationOutcomeClassifier.HasNaturalResponse(plan.Assignments[0], outcome));
         Assert.False(DelegationOutcomeClassifier.HasUsableResult(plan, outcome));
         Assert.Null(DelegationOutcomeClassifier.Normalize(plan, outcome).Response);
+
+        // Supply the legacy handoff and common findings independently to verify both are required.
         outcome = outcome with { Response = null, Implementation = CreateImplementation(outcome) };
         Assert.False(DelegationOutcomeClassifier.HasUsableResult(plan, outcome));
         outcome = outcome with { Findings = CreateFindings(outcome) };

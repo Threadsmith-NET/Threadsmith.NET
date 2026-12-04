@@ -101,6 +101,8 @@ public sealed partial class SkillSubsystemTests
         Assert.Equal(1, writer.Writes);
         Assert.Equal(".inbox/report.md", Assert.Single(result.SideEffects!).Path);
         Assert.Equal(3, model.Requests.Count);
+
+        // Inspect the repair request independently of the completed write and its retained side effect.
         var correction = model.Requests[2];
         Assert.Empty(correction.Tools);
         Assert.False(correction.RequiredCapabilities.ToolCalls);

@@ -53,6 +53,7 @@ public static class Program
             return 2;
         }
 
+        // Handle version and help output before any configuration or host composition.
         var commandLine = parsedCommandLine.Options
             ?? throw new InvalidOperationException("Successful command-line parsing did not produce options.");
         if (commandLine.ShowVersion)
@@ -76,6 +77,7 @@ public static class Program
             return 0;
         }
 
+        // Normalize the conversational authentication alias into the standalone host action.
         var codexAuthenticationAction = commandLine.CodexAuthenticationAction;
         if (codexAuthenticationAction is null
             && commandLine.RequestArguments.Count is 2 or 3
@@ -95,6 +97,7 @@ public static class Program
                 CancellationToken.None);
         }
 
+        // Own process cancellation and tolerate callbacks racing with shutdown.
         using var processCancellation = new CancellationTokenSource();
         void Cancel(object? sender, ConsoleCancelEventArgs eventArgs)
         {
@@ -109,11 +112,13 @@ public static class Program
             }
         }
 
+        // Keep the process callback registered only while the selected startup path is running.
         Console.CancelKeyPress += Cancel;
         try
         {
             if (commandLine.UseInteractiveTerminal && commandLine.McpAction is null)
             {
+                // Capture the launch shell so shutdown can print a correctly quoted resume command.
                 var (launchShell, launchLabel) = ResumeShellDetection.Capture();
                 var resumeShell = launchShell == ResumeShell.Unknown
                     ? OperatingSystem.IsWindows() ? ResumeShell.PowerShell : ResumeShell.Posix
@@ -122,6 +127,8 @@ public static class Program
                     ? $"{(OperatingSystem.IsWindows() ? "PowerShell" : "POSIX shell")} fallback; {(launchLabel.Length == 0 ? "launch shell not identified" : launchLabel)}"
                     : launchLabel;
                 string? resumeCommand = null;
+
+                // Begin terminal ownership before composing services that may report startup progress.
                 return await InteractiveFrontendRunner.RunStartupAsync(
                     (surface, progress, token) => ComposeAsync(args, commandLine, processCancellation, progress, surface, command => resumeCommand = command, token, resumeShell),
                     processCancellation,
@@ -130,6 +137,7 @@ public static class Program
                     resumeShellLabel: resumeLabel);
             }
 
+            // Headless and MCP modes compose the same host without a terminal surface.
             return await ComposeAsync(args, commandLine, processCancellation, startupProgress, null, null, processCancellation.Token);
         }
         finally
@@ -147,6 +155,7 @@ public static class Program
     /// <summary>Preserves nested error causes in a sanitized, bounded diagnostic shared by startup surfaces.</summary>
     internal static string FormatErrorDetails(Exception exception, string prefix = "")
     {
+        // Collect distinct nested causes while retaining the outer error context.
         ArgumentNullException.ThrowIfNull(exception);
         var messages = new List<string>();
         for (var current = exception; current is not null; current = current.InnerException)
@@ -158,6 +167,7 @@ public static class Program
             }
         }
 
+        // Sanitize and normalize whitespace before adding a bounded user-facing prefix.
         var message = string.Join(
             ' ',
             new SecretOutputSanitizer().Sanitize(string.Join(" ", messages)).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
@@ -182,12 +192,16 @@ public static class Program
         bool useInteractiveTerminal,
         CancellationToken cancellationToken)
     {
+        // Scope the standalone authentication transport and credential/catalog services.
         using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         using var oauth = new OpenAiCodexOAuthManager(httpClient);
         var cache = new OpenAiCodexCatalogCache();
+
+        // Dispatch the requested authentication action and return its process exit code.
         switch (action)
         {
             case "status":
+                // Report whether stored authentication is currently usable.
                 var status = await oauth.GetStatusAsync(cancellationToken);
                 await Console.Out.WriteLineAsync(
                     (status.IsAuthenticated
@@ -197,11 +211,13 @@ public static class Program
                     cancellationToken);
                 return status.IsAuthenticated ? 0 : 1;
             case "logout":
+                // Remove credentials together with the cached model metadata.
                 await oauth.LogoutAsync();
                 await cache.ClearAsync();
                 await Console.Out.WriteLineAsync("OpenAI Codex authentication removed from Threadsmith.".AsMemory(), cancellationToken);
                 return 0;
             case "login":
+                // Select browser-loopback or device authorization according to terminal mode.
                 if (useInteractiveTerminal)
                 {
                     var listener = new LoopbackOAuthCallbackListener();
@@ -221,6 +237,8 @@ public static class Program
 
                 var accessToken = await oauth.GetAccessTokenAsync(cancellationToken)
                     ?? throw new InvalidOperationException("Codex authentication completed without an access token.");
+
+                // Discover and persist the model catalog after authentication completes.
                 await Console.Out.WriteLineAsync("Getting latest Codex model list...".AsMemory(), cancellationToken);
                 var catalog = await new OpenAiCodexCatalogClient(httpClient)
                     .DiscoverAsync(accessToken, cancellationToken: cancellationToken);
@@ -288,6 +306,7 @@ public static class Program
             throw;
         }
 
+        // Retain configuration ownership and apply startup display preferences to the early surface.
         using var configurationLifetime = configuration as IDisposable;
         using var trustedConfigurationLifetime = trustedConfiguration as IDisposable;
         if (surface is not null)
@@ -300,6 +319,7 @@ public static class Program
         var useInteractiveTerminal = commandLine.UseInteractiveTerminal
             && commandLine.McpAction is null;
 
+        // Attach metadata-only startup timing to the process logging lifetime.
         using var loggerFactory = LoggerFactory.Create(builder => builder.AddDebug());
         var startupLogger = loggerFactory.CreateLogger("Threadsmith.Startup");
         progress.AttachReporter(snapshot =>
@@ -316,6 +336,8 @@ public static class Program
                     progress.ReadyTimestamp);
             }
         });
+
+        // Load deployed prompts and bounded repository overrides before constructing consumers.
         var promptLoader = await progress.RunAsync(
             "prompts.deployed",
             "Deployed prompts",
@@ -332,6 +354,8 @@ public static class Program
             paths.UserConfiguration,
             token),
             cancellationToken));
+
+        // Report prompt catalog metadata without logging prompt contents.
         var promptLogger = loggerFactory.CreateLogger("Threadsmith.Context.DeployedPrompts");
         if (promptLogger.IsEnabled(LogLevel.Information))
         {
@@ -494,6 +518,7 @@ public static class Program
                 foundation.SecretResolver,
                 async (sessionId, token) =>
                 {
+                    // Admit session trust only when the projection matches the composed repository.
                     var state = await foundation.Projections.GetAsync<SessionProjection>(new ProjectionKey("session", sessionId.Value.ToString("D")), token);
                     if (state?.RepositoryPath is { } path && string.Equals(
                         Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)),
@@ -503,6 +528,7 @@ public static class Program
                         return state.RepositoryTrust ?? RepositoryTrustLevel.UntrustedInspection;
                     }
 
+                    // Missing or mismatched projections cannot supply repository authority.
                     return RepositoryTrustLevel.UntrustedInspection;
                 },
                 cancellationToken);
@@ -575,9 +601,12 @@ public static class Program
         HookInvocationEnvelope envelope,
         CancellationToken cancellationToken)
     {
+        // Resolve the approved immutable capability registration before invoking the hook.
         (var toolId, var registration) = ResolveCapabilityHookRegistration(
             toolPipeline,
             descriptor);
+
+        // Invoke through the ordinary host pipeline with the hook's session and storage binding.
         var result = await toolPipeline.InvokeAsync(
             new ToolInvocationRequest
             {
@@ -597,6 +626,8 @@ public static class Program
                 },
             },
             cancellationToken);
+
+        // Translate transport failures or absent output before decoding a host-owned hook result.
         if (!result.Succeeded || string.IsNullOrWhiteSpace(result.ResultJson))
         {
             return new HookFailureResult(
@@ -612,11 +643,13 @@ public static class Program
         IToolInvocationPipeline toolPipeline,
         HookHandlerDescriptor descriptor)
     {
+        // Require the concrete host registry rather than accepting a foreign pipeline.
         if (toolPipeline is not ToolInvocationPipeline concretePipeline)
         {
             throw new InvalidOperationException("Capability hooks require the host-owned tool pipeline.");
         }
 
+        // Decode the adapter-specific approved target and locate its current registration.
         var target = descriptor.Target.Split("::", StringSplitOptions.None);
         var toolId = descriptor.AdapterKind switch
         {
@@ -626,6 +659,8 @@ public static class Program
                 "MCP hook targets must be 'profile::server::schema-digest::tool' and extension hook targets must be 'generation::tool'."),
         };
         var registration = concretePipeline.Registry.GetRegistration(toolId);
+
+        // Match the server/schema or extension generation against the approved target identity.
         var identityMatches = descriptor.AdapterKind switch
         {
             HookAdapterKind.Mcp when registration.Implementation is McpImportedTool mcp =>
@@ -641,6 +676,8 @@ public static class Program
                 && extension.GenerationId == new ExtensionGenerationId(generationId),
             _ => false,
         };
+
+        // Return only registrations whose immutable identity still matches the hook declaration.
         return identityMatches
             ? (toolId, registration)
             : throw new InvalidOperationException("The connected capability does not match the hook's approved immutable identity.");

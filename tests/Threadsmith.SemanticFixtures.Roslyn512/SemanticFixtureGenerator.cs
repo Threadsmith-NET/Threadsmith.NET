@@ -11,10 +11,13 @@ public sealed class SemanticFixtureGenerator : IIncrementalGenerator
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
+        // Register the optional test-owned generation barrier.
 #pragma warning disable RS1035 // The test-only additional file identifies the physical generation barrier.
         var barrier = context.AdditionalTextsProvider.Where(static file => Path.GetFileName(file.Path) == "generator.block");
         context.RegisterSourceOutput(barrier, static (_, file) => SemanticFixtureConstruction.WaitForRelease(file.Path));
 #pragma warning restore RS1035
+
+        // Publish the deterministic probe type independently of the barrier input.
         context.RegisterPostInitializationOutput(static output => output.AddSource(
             "GeneratedByRoslyn512.g.cs",
             SourceText.From(

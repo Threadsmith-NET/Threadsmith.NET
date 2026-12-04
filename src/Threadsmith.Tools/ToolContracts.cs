@@ -1142,6 +1142,7 @@ public abstract class Tool<TInput, TOutput> : ITool
             return false;
         }
 
+        // Remove only optional nulls rejected by their schema, then recurse into declared nested shapes.
         var required = ReadRequiredProperties(effectiveSchema);
         var changed = false;
         foreach (var property in valueObject.ToArray())

@@ -114,6 +114,7 @@ internal static class ProviderResponseReplay
             return;
         }
 
+        // Validate active history before checking each retained response's provider authority.
         state.ValidateHistory(request);
         var credentialDigest = Hash(JsonSerializer.SerializeToUtf8Bytes(new { credential, profile.Endpoint, profile.SecretKeyReference }));
         var tools = ModelToolCanonicalizer.ComputeDigest(ModelToolCanonicalizer.Canonicalize(request.Tools));
@@ -141,6 +142,7 @@ internal static class ProviderResponseReplay
                 throw new ModelProviderException("Private response content changed.");
             }
 
+            // Verify the original or host-rebased history position before projecting protocol data.
             var payload = JsonNode.Parse(bytes)?.AsObject() ?? throw new ModelProviderException("Private response is missing.");
             var count = payload["history_count"]?.GetValue<int>() ?? -1;
             var originalInput = request.Messages.Count > 0 ? request.Messages[0].GetModelVisibleContent() : request.Input;

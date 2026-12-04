@@ -27,6 +27,7 @@ internal sealed class CodexAuthenticationApplication :
         ManageModelProviderAuthenticationCommand command,
         CancellationToken cancellationToken = default)
     {
+        // Reject providers without the host-owned Codex authentication flow.
         ArgumentNullException.ThrowIfNull(command);
         if (!string.Equals(command.ProviderId, "openai-codex", StringComparison.OrdinalIgnoreCase))
         {
@@ -38,12 +39,16 @@ internal sealed class CodexAuthenticationApplication :
                 "The requested provider does not expose host-owned authentication.");
         }
 
+        // Scope the authentication transport and credential/catalog stores to this command.
         using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         using var oauth = new OpenAiCodexOAuthManager(httpClient, _credentialPath);
         var cache = new OpenAiCodexCatalogCache(_catalogPath);
+
+        // Dispatch the requested authentication lifecycle action.
         switch (command.Action)
         {
             case ModelProviderAuthenticationAction.Status:
+                // Report authentication status without changing stored credentials.
                 var status = await oauth.GetStatusAsync(cancellationToken);
                 var statusMessage = status.IsAuthenticated
                     ? $"OpenAI Codex authenticated; token expires {status.ExpiresAt:O}."
@@ -55,6 +60,7 @@ internal sealed class CodexAuthenticationApplication :
                     false,
                     statusMessage);
             case ModelProviderAuthenticationAction.Logout:
+                // Remove both credentials and cached discovery metadata.
                 await oauth.LogoutAsync();
                 await cache.ClearAsync();
                 return new ModelProviderAuthenticationResult(
@@ -64,6 +70,7 @@ internal sealed class CodexAuthenticationApplication :
                     true,
                     "OpenAI Codex authentication and cached model metadata were removed. Restart Threadsmith to rebuild the model selector.");
             case ModelProviderAuthenticationAction.Login:
+                // Complete browser authorization through the reserved loopback callback.
                 var listener = new LoopbackOAuthCallbackListener();
                 var reservation = listener.ReserveRedirectUri(1455);
                 var redirectUri = new Uri($"http://localhost:{reservation.Port}/auth/callback");
@@ -73,6 +80,8 @@ internal sealed class CodexAuthenticationApplication :
                 await oauth.CompleteBrowserAsync(challenge, callback, cancellationToken);
                 var accessToken = await oauth.GetAccessTokenAsync(cancellationToken)
                     ?? throw new InvalidOperationException("Codex authentication completed without an access token.");
+
+                // Refresh cached model metadata for the next application startup.
                 var catalog = await new OpenAiCodexCatalogClient(httpClient)
                     .DiscoverAsync(accessToken, cancellationToken: cancellationToken);
                 await cache.SaveAsync(catalog, cancellationToken);

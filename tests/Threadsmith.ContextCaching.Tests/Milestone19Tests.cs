@@ -228,6 +228,8 @@ public sealed partial class Milestone19Tests
                 [],
                 trustGeneration: 1,
                 TestContext.Current.CancellationToken);
+
+            // Change the instruction file between resolutions without delivering a watcher event.
             await File.WriteAllTextAsync(
                 Path.Combine(root, "src", "AGENTS.md"),
                 "child-v2",
@@ -296,6 +298,8 @@ public sealed partial class Milestone19Tests
             Assert.Contains(
                 result.Inspection.PromptAssets,
                 asset => asset.Source == PromptFileNames.SystemScratchpad);
+
+            // Reassemble after capability loss so stale scratchpad guidance cannot survive.
             capability.Current = ScratchpadSessionCapability.Disabled(ScratchpadDisabledReason.WriteFileUnavailable);
             result = await assembler.AssembleAsync(
                 new ContextAssemblyRequest

@@ -36,6 +36,8 @@ public static partial class Milestone5Tests
             cancellationToken: TestContext.Current.CancellationToken);
         var mutation = CreateReplacement(original, "src/value.txt", 0, "old", "new");
         var staged = await workspace.StageAsync(CreateMutationSet(original, [mutation]), TestContext.Current.CancellationToken);
+
+        // Optionally retire the staged policy generation before presenting its exact approval.
         if (changeGeneration)
         {
             binding.Publish(policy with { Generation = 2 });

@@ -62,6 +62,7 @@ internal static class JiraDescriptionReader
             blockIndex++;
         }
 
+        // Report resource truncation separately from unsupported-content coverage loss.
         if (state.BodyLimitReached)
         {
             state.AddLimitation("body-byte-limit");
@@ -207,6 +208,7 @@ internal static class JiraDescriptionReader
             throw new InvalidDataException("Jira returned malformed ADF text marks.");
         }
 
+        // Collect semantic mark wrappers within the byte budget before rendering the nested text.
         var prefixes = new List<string>();
         var suffixes = new List<string>();
         var renderedBytes = Encoding.UTF8.GetByteCount(text);
@@ -353,6 +355,7 @@ internal static class JiraDescriptionReader
                 break;
             }
 
+            // Charge list markers and continuation indentation against the remaining output bytes.
             var renderedItem = PrefixLinesBounded(
                 itemText,
                 itemPrefix,
@@ -933,6 +936,8 @@ internal static class JiraDescriptionReader
     {
         var builder = new StringBuilder(Math.Min(state.MaximumBodyBytes, 4096));
         var bytesUsed = 0;
+
+        // Reverse opening wrappers and preserve closing order to reproduce sequential mark nesting.
         for (var index = prefixes.Count - 1; index >= 0 && !state.BodyLimitReached; index--)
         {
             AppendBounded(builder, ref bytesUsed, string.Empty, prefixes[index], state);

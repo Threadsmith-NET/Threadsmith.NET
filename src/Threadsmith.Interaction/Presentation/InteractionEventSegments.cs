@@ -165,6 +165,7 @@ internal static class InteractionEventSegments
                 return null;
         }
 
+        // Derive the disclosure boundary from the existing rendered output without changing its text.
         var text = string.Concat(segments.Select(segment => segment.Text));
         var header = text.Split('\n').FirstOrDefault(line => !string.IsNullOrWhiteSpace(line))?.Trim();
         if (header is null)

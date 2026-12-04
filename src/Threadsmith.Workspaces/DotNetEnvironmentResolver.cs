@@ -27,6 +27,8 @@ public sealed class DotNetEnvironmentResolver
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration);
         ArgumentException.ThrowIfNullOrWhiteSpace(platform);
+
+        // Locate the installed host, preferring DOTNET_ROOT over PATH.
         var executableName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
         string? dotNetPath = null;
         var dotNetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
@@ -58,6 +60,7 @@ public sealed class DotNetEnvironmentResolver
             return null;
         }
 
+        // Inspect the nearest SDK configuration without evaluating repository projects.
         string? globalJsonPath = null;
         for (var directory = new DirectoryInfo(repositoryPath); directory is not null; directory = directory.Parent)
         {
@@ -101,6 +104,7 @@ public sealed class DotNetEnvironmentResolver
             }
         }
 
+        // Select SDK facts according to whether repository-directed resolution is permitted.
         var versionWorkingDirectory = allowRepositorySdkResolution
             ? repositoryPath
             : hostDirectory;
@@ -213,6 +217,7 @@ public sealed class DotNetEnvironmentResolver
             return new DotNetProcessResult(-1, string.Empty, "The dotnet process did not start.");
         }
 
+        // Drain both pipes concurrently, terminating the process tree if the wait is cancelled.
         var standardOutput = ReadBoundedAsync(process.StandardOutput, maximumCapturedCharacters);
         var standardError = ReadBoundedAsync(process.StandardError, maximumCapturedCharacters);
         try

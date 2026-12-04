@@ -59,6 +59,7 @@ public sealed partial class HybridRepositoryMemoryRetriever
                 throw new InvalidOperationException("The cross-encoder descriptor is invalid.");
             }
 
+            // Bound hybrid and concept-only comparison windows independently before batching inference.
             RepositoryMemoryRetrievalCandidate[] candidates = [.. ranked.Where(candidate => candidate.LexicalRank is not null || candidate.SemanticRank is not null)
                 .Take(options.RerankerCandidateLimit)
                 .Concat(ranked.Where(candidate => candidate.LexicalRank is null && candidate.SemanticRank is null)
@@ -79,6 +80,7 @@ public sealed partial class HybridRepositoryMemoryRetriever
                 scores.AddRange(batchScores);
             }
 
+            // Accept reranking only when every candidate has a valid, completely represented score.
             cancellationToken.ThrowIfCancellationRequested();
             if (scores.Count != candidates.Length || scores.Any(score => score is null || !double.IsFinite(score.Score) || score.InputTokenCount < 0))
             {
@@ -105,6 +107,7 @@ public sealed partial class HybridRepositoryMemoryRetriever
                 diagnostics.Add($"Recall reranker question shortened from {original} to {used} tokens; complete candidate memories preserved.");
             }
 
+            // Order admitted scores deterministically, retaining hybrid rank as the first tie-breaker.
             var qualified = candidates.Select((candidate, index) => candidate with
             {
                 CrossEncoderScore = scores[index].Score,

@@ -8,6 +8,7 @@ internal static class CommandLineParser
     /// <summary>Parses repository, trust, terminal, request, and layered configuration arguments.</summary>
     internal static CommandLineParseResult Parse(string[] args)
     {
+        // Initialize host options separately from the conversational request arguments.
         ArgumentNullException.ThrowIfNull(args);
         string? requestedRepository = null;
         string? requestedSolution = null;
@@ -37,6 +38,7 @@ internal static class CommandLineParser
         // available to ConfigurationBootstrap but likewise never become model input.
         for (var index = 0; index < args.Length; index++)
         {
+            // Select one interactive frontend before processing other host switches.
             if (string.Equals(args[index], "--tui", StringComparison.OrdinalIgnoreCase)
                 || args[index].StartsWith("--tui=", StringComparison.OrdinalIgnoreCase))
             {
@@ -59,6 +61,7 @@ internal static class CommandLineParser
                 continue;
             }
 
+            // Capture side-effect-free help and version requests.
             if (string.Equals(args[index], "--help", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(args[index], "-h", StringComparison.OrdinalIgnoreCase))
             {
@@ -72,6 +75,7 @@ internal static class CommandLineParser
                 continue;
             }
 
+            // Route standalone Codex authentication actions away from model input.
             if (string.Equals(args[index], "--codex-login", StringComparison.OrdinalIgnoreCase))
             {
                 codexAuthenticationAction = "login";
@@ -90,6 +94,7 @@ internal static class CommandLineParser
                 continue;
             }
 
+            // Parse transient reasoning-display and raw-log preferences.
             if (string.Equals(args[index], "--thinking", StringComparison.OrdinalIgnoreCase))
             {
                 if (includeReasoningText is not null || !TryReadValue(args, ref index, out var thinking)
@@ -114,6 +119,7 @@ internal static class CommandLineParser
                 continue;
             }
 
+            // Capture the MCP action and its explicit identity-mutation flags.
             if (string.Equals(args[index], "--mcp", StringComparison.OrdinalIgnoreCase))
             {
                 if (!TryReadValue(args, ref index, out var action))
@@ -146,6 +152,7 @@ internal static class CommandLineParser
                 continue;
             }
 
+            // Validate resume storage paths and the exact durable session identity.
             if (string.Equals(args[index], "--resume-database", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(args[index], "--resume-artifacts", StringComparison.OrdinalIgnoreCase))
             {
@@ -182,6 +189,7 @@ internal static class CommandLineParser
                 continue;
             }
 
+            // Read repository discovery paths and the requested trust level.
             if (string.Equals(args[index], "--repository", StringComparison.OrdinalIgnoreCase))
             {
                 repositoryOptionsSpecified = true;
@@ -225,12 +233,14 @@ internal static class CommandLineParser
                 continue;
             }
 
+            // Preserve only non-configuration arguments as the conversational request.
             if (!args[index].StartsWith("--set:", StringComparison.Ordinal))
             {
                 requestArguments.Add(args[index]);
             }
         }
 
+        // Reject incompatible resume, request, authentication, and MCP combinations.
         if (requestedSession is null && (resumeDatabasePath is not null || resumeArtifactDirectory is not null))
         {
             return CommandLineParseResult.Failure("Resume storage options require --tui --resume <session-id>.");
@@ -248,6 +258,7 @@ internal static class CommandLineParser
             return CommandLineParseResult.Failure(mcpError);
         }
 
+        // Publish immutable startup options only after all validation succeeds.
         return CommandLineParseResult.Success(new CommandLineOptions
         {
             RequestedRepository = requestedRepository,
@@ -273,6 +284,7 @@ internal static class CommandLineParser
 
     private static string? ValidateMcpArguments(string action, IReadOnlyList<string> arguments)
     {
+        // Derive argument counts and payload syntax from the requested MCP action.
         var normalized = action.ToLowerInvariant();
         int minimum;
         int maximum;
@@ -315,11 +327,13 @@ internal static class CommandLineParser
                 return $"Unknown MCP action '{action}'.";
         }
 
+        // Enforce the action's positional argument range before inspecting optional values.
         if (arguments.Count < minimum || arguments.Count > maximum)
         {
             return $"MCP action '{action}' requires between {minimum} and {maximum} argument(s).";
         }
 
+        // Validate an optional capability-kind filter against the supported aliases.
         if (normalized == "capabilities" && arguments.Count == 2)
         {
             var kind = arguments[1].ToLowerInvariant();
@@ -330,6 +344,7 @@ internal static class CommandLineParser
             }
         }
 
+        // Require bounded, uniquely named key/value payloads for resources and prompts.
         if (keyValueArguments)
         {
             var keys = new HashSet<string>(StringComparer.Ordinal);

@@ -45,6 +45,8 @@ internal sealed class DelegationActivityRegistry
     {
         DelegationSnapshot[] delegations;
         var total = 0;
+
+        // Capture bounded immutable snapshots under the lock, then format outside it.
         lock (_gate)
         {
             var matching = _delegations.Values

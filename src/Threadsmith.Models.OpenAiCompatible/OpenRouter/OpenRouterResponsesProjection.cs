@@ -11,6 +11,7 @@ internal static class OpenRouterResponsesProjection
     /// <summary>Creates the same deterministic projection for admission and dispatch.</summary>
     internal static byte[] Create(ModelStreamRequest request, ModelProfile profile, OpenRouterModelConfiguration model)
     {
+        // Build the shared history, tool names, and base routing envelope.
         var tools = ModelToolCanonicalizer.Canonicalize(request.Tools);
         var names = ModelToolWireNameMap.Create(tools);
         var input = CreateInput(request, names);
@@ -26,6 +27,8 @@ internal static class OpenRouterResponsesProjection
             ["session_id"] = (request.CacheAffinityId ?? request.RunId.Value).ToString("D"),
             ["provider"] = routing,
         };
+
+        // Apply configured upstream restrictions and optional sampling controls.
         if (upstreams.Count > 0)
         {
             routing["only"] = new JsonArray([.. upstreams.Select(entry => (JsonNode?)JsonValue.Create(entry.Provider))]);
@@ -42,6 +45,7 @@ internal static class OpenRouterResponsesProjection
             body["seed"] = request.Seed;
         }
 
+        // Admit the selected reasoning level and project its supported control mode.
         if (!model.SupportedReasoningLevels.Contains(request.ReasoningLevel))
         {
             throw new ModelProviderException("The selected reasoning level is unsupported by this OpenRouter profile.");
@@ -80,6 +84,7 @@ internal static class OpenRouterResponsesProjection
             body["include"] = new JsonArray("reasoning.encrypted_content");
         }
 
+        // Prefer function definitions over tool-free structured response formatting.
         if (tools.Count > 0)
         {
             var definitions = new JsonArray();
@@ -136,6 +141,7 @@ internal static class OpenRouterResponsesProjection
             body["text"] = new JsonObject { ["format"] = new JsonObject { ["type"] = "json_object" } };
         }
 
+        // Place an admitted cache boundary on the last eligible input-text block.
         if (OpenRouterProviderRegistration.CachePlan(request, model).Breakpoints.Count > 0)
         {
             for (var index = input.Count - 1; index >= 0; index--)
@@ -188,10 +194,13 @@ internal static class OpenRouterResponsesProjection
             return [Message("user", Text("input_text", request.Input))];
         }
 
+        // Track chronological replay and defer tool images until their result group ends.
         var input = new JsonArray();
         var pendingImages = new List<JsonObject>();
         var replay = request.TransientState?.Responses.ToDictionary(item => item.Binding.ModelRound) ?? [];
         var usedReplay = new HashSet<int>();
+
+        // Preserve message order while replacing replayed assistant rounds exactly once.
         for (var index = 0; index < request.Messages.Count; index++)
         {
             var message = request.Messages[index];
@@ -223,6 +232,7 @@ internal static class OpenRouterResponsesProjection
                 continue;
             }
 
+            // Project ordinary history using protocol-specific roles and tool correlation.
             var content = message.GetModelVisibleContent();
             switch (message.Role)
             {
@@ -282,6 +292,7 @@ internal static class OpenRouterResponsesProjection
             }
         }
 
+        // Flush trailing tool images and reject replay without a history position.
         foreach (var image in pendingImages)
         {
             input.Add(image);
@@ -301,6 +312,7 @@ internal static class OpenRouterResponsesProjection
 
     private static JsonArray CreateContent(ModelStreamRequest request, ModelMessage message)
     {
+        // Identify tool-sourced image evidence without duplicating its result text.
         var content = new JsonArray();
         if (message.Role == ModelMessageRole.Tool)
         {
@@ -311,6 +323,7 @@ internal static class OpenRouterResponsesProjection
             });
         }
 
+        // Preserve visible content order and encode image data for transport.
         foreach (var part in message.Content.Where(part => part.IsModelVisible))
         {
             if (part.Kind == ModelContentPartKind.Image && part.Image is { } image)

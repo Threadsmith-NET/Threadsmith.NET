@@ -100,6 +100,7 @@ public static class ModalWrappingTests
             Assert.Contains("Server", rendered, StringComparison.Ordinal);
         }
 
+        // Contrast overflow previews with details that fit exactly within the three-row allowance.
         modal.Reconcile("server", new(false) { UpdatedOption = new("server", "Server", "Profiles", false, Reason: "ONE\nTWO\nTHREE") });
         var exact = new CellBuffer(70, 30);
         modal.Render(new BufferSurface(exact));
@@ -126,6 +127,8 @@ public static class ModalWrappingTests
         modal.HandleKey(KeyEvent.Special(KeyCode.End));
         modal.Render(new BufferSurface(cells));
         Assert.Contains("HIDDENTAIL", TUIKit.Testing.Snapshot.ToText(cells), StringComparison.Ordinal);
+
+        // Return from read-only details before exercising actions on the preserved selection.
         modal.HandleKey(KeyEvent.Special(KeyCode.Escape));
         modal.Render(new BufferSurface(cells));
         Assert.False(modal.IsClosed);

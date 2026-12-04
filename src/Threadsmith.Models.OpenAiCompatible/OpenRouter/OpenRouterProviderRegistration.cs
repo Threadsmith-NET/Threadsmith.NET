@@ -89,6 +89,7 @@ public sealed class OpenRouterProviderRegistration : IModelProviderRegistration,
             throw new ArgumentException("Incompatible OpenRouter provider configuration.", nameof(provider));
         }
 
+        // Validate provider identity, secret provenance, and shared image settings.
         ArgumentException.ThrowIfNullOrWhiteSpace(configured.Id);
         ArgumentException.ThrowIfNullOrWhiteSpace(configured.Name);
         if (configured.SecretKeyReference is not { Length: > 8 } secret
@@ -98,6 +99,8 @@ public sealed class OpenRouterProviderRegistration : IModelProviderRegistration,
         }
 
         ModelImages.ValidateConfiguration(configured);
+
+        // Admit exact model identities and manually declared protocol capabilities.
         var ids = new HashSet<ModelProfileId>();
         foreach (var entry in configured.Models)
         {
@@ -121,6 +124,7 @@ public sealed class OpenRouterProviderRegistration : IModelProviderRegistration,
                 throw new InvalidOperationException("OpenRouter capability declarations do not match their protocol support metadata.");
             }
 
+            // Check routing identity before allowing upstream-bound reasoning replay.
             var upstreams = model.Upstreams ?? [];
             if (model.Upstreams is { Count: 0 }
                 || upstreams.Any(entry => entry is null || string.IsNullOrWhiteSpace(entry.Provider)
@@ -139,6 +143,7 @@ public sealed class OpenRouterProviderRegistration : IModelProviderRegistration,
                 throw new InvalidOperationException("OpenRouter reasoning replay requires a supported mode and configured upstream list.");
             }
 
+            // Require one complete effort or budget mapping for selectable reasoning.
             var enabled = model.SupportedReasoningLevels.Where(level => level != ReasoningLevel.None).ToArray();
             if (model.ReasoningControl == ReasoningControllability.Selectable)
             {
@@ -200,10 +205,13 @@ public sealed class OpenRouterProviderRegistration : IModelProviderRegistration,
             throw new ModelProviderException("Incompatible OpenRouter preparation configuration.");
         }
 
+        // Reuse shared replay admission and serialize the deterministic cache projection.
         var prepared = ProviderResponseReplay.Prepare(context);
         var capabilities = CacheCapabilities(model);
         var plan = CachePlan(context.Request, model);
         var bytes = OpenRouterModelProvider.PrepareWire(context.Request with { CachePlan = plan, CacheCapabilities = capabilities }, context.Profile, model);
+
+        // Bind the prepared estimate to wire identity, then clear temporary request bytes.
         try
         {
             // The shared estimator already accounts for messages, tools, image dimensions and
@@ -261,6 +269,7 @@ public sealed class OpenRouterProviderRegistration : IModelProviderRegistration,
             return new ModelCachePlan([]);
         }
 
+        // Reuse host prefix admission, then collapse eligible markers to one tail boundary.
         var toolEstimate = request.ToolTransportMode == ToolTransportMode.Text
             ? new ModelWireToolEstimate { TextToolTokens = request.WireEstimate?.TextToolTokens ?? throw new ModelProviderException("Missing text-tool capacity estimate.") }
             : ModelWireEstimator.EstimateTools(ModelToolCanonicalizer.Canonicalize(request.Tools), request.ToolTransportMode);

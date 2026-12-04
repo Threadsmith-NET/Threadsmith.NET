@@ -33,6 +33,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(Encoding.UTF8.GetByteCount("class Example { }"), measurements.First);
         Assert.Equal(Encoding.UTF8.GetByteCount("class Changed { }"), measurements.Refresh);
         Assert.Equal("class Changed { }", await fixture.Workspace.ReadBaselineTextAsync("Example.cs", ct));
+
+        // Replay through a fresh application without recapturing recovery bytes or committing again.
         var replay = await fixture.CreateApplication().HandleAsync(command, ct);
         Assert.Equal(SourceEditStatus.Applied, replay.Status);
         Assert.Equal(1, fixture.Commits.Count);
@@ -48,6 +50,7 @@ public sealed partial class SourceEditApplicationTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct, deferRecovery: true);
+
         // Direct editing refreshes endpoint identities before staging; use a BOM and CRLF to
         // distinguish exact recovery from reconstruction of decoded original text.
         await File.WriteAllTextAsync(fixture.SourcePath, "class Example { }\r\n", Encoding.Unicode, ct);
@@ -99,6 +102,8 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(2, fixture.Commits.Count);
         Assert.Equal("class Example { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
         Assert.Empty(await fixture.Store.GetUnresolvedEffectsAsync(RepositoryIdentity.Create(fixture.Repository), ct));
+
+        // Reject changed instructions even after the original effect has completed and been repaired.
         var different = command with
         {
             Instructions = command.Instructions with { Rationale = "Different instructions cannot reuse an effect identity." },
@@ -271,6 +276,8 @@ public sealed partial class SourceEditApplicationTests
         var trial = consent with { Approval = consent.Approval with { Level = MutationApprovalLevel.ApplyThenAccept } };
         await Assert.ThrowsAsync<NotSupportedException>(() => fixture.Application.HandleAsync(trial, ct));
         Assert.False(edit.IsCompleted);
+
+        // Cancel the still-pending edit and verify its staged mutation is no longer available to commit.
         await editCancellation.CancelAsync();
 #pragma warning disable VSTHRD003 // The test owns the pending edit and cancellation boundary.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit);
@@ -525,6 +532,8 @@ public sealed partial class SourceEditApplicationTests
             var workspaceId = WorkspaceId.New();
             var baseline = new WorkspaceBaseline(workspaceId, repo, DateTimeOffset.UtcNow, [new("Example.cs", Hash("class Example { }"), Encoding.UTF8.GetByteCount("class Example { }"))], TrustLevel: RepositoryTrustLevel.TrustedMutation);
             await workspaces.RegisterBaselineAsync(baseline, null, null, deferRecovery, ct);
+
+            // Initialize durable effect and artifact storage after registering the workspace baseline.
             var connection = $"Data Source={Path.Combine(root, "state.db")};Pooling=False";
             await new MigrationRunner(connection, DefaultMigrations.All).RunAsync(ct);
             await new SqliteEventStore(connection).InitializeAsync(ct);
@@ -541,12 +550,15 @@ public sealed partial class SourceEditApplicationTests
             var policy = new MutationApprovalPolicyService();
             await policy.SetPolicyAsync(MutationApprovalPolicy.TrustSession, ct);
             _workspaces = new TransactionalWorkspaceCoordinator(Events, mutationApprovalPolicy: mutationPolicy ?? policy, resourceLimits: _limits);
+
             // Metadata-only registration deliberately excludes recovered paths. Recovery must refresh them.
             var baseline = new WorkspaceBaseline(WorkspaceId, Repository, DateTimeOffset.UtcNow, [], TrustLevel: trust, ProhibitedPaths: prohibited)
             {
                 SecurityPolicy = mutationPolicy?.SecurityPolicy,
             };
             await _workspaces.RegisterBaselineAsync(baseline, null, null, deferRecovery: true, ct);
+
+            // Recreate application services over the existing durable records without replaying writes.
             var connection = $"Data Source={Path.Combine(_root, "state.db")};Pooling=False";
             Store = new ExecutionCheckpointStore(connection);
             Artifacts = new ExecutionArtifactPublisher(new ArtifactStore(connection, Path.Combine(_root, "artifacts"), new SecretOutputSanitizer()));

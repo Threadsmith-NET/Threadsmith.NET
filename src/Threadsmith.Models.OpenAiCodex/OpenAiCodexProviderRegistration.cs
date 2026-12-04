@@ -76,6 +76,7 @@ public sealed class OpenAiCodexProviderRegistration : IModelProviderRegistration
             throw new InvalidOperationException("The Codex provider requires the compiled Threadsmith OAuth reference.");
         }
 
+        // Admit bounded model metadata before checking exact identifier uniqueness.
         if (configured.Models.Count is 0 or > 256
             || configured.Models.Any(model => model is not OpenAiCodexModelConfiguration codex
                 || string.IsNullOrWhiteSpace(codex.ModelId)
@@ -156,6 +157,8 @@ public sealed class OpenAiCodexProviderRegistration : IModelProviderRegistration
 
         var accessToken = context.ResolvedSecret
             ?? throw new InvalidOperationException("Codex authentication is required before provider activation.");
+
+        // Require explicit discovery support before activating trusted priority processing.
         if (RequestPriorityTier && model.SupportsPriorityTier != true)
         {
             throw new ModelProviderException(

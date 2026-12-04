@@ -31,11 +31,16 @@ public sealed class CommandTelemetryMiddleware : ICommandMiddleware
         Func<CancellationToken, Task<TResponse>> next,
         CancellationToken cancellationToken = default)
     {
+        // Validate the dispatch inputs before starting telemetry.
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(next);
+
+        // Capture metadata and start the command's timing and activity.
         var commandType = command.GetType().Name;
         var startTimestamp = Stopwatch.GetTimestamp();
         var activity = ThreadsmithActivity.Source.StartActivity(ActivityName);
+
+        // Record one terminal outcome and dispose the activity without masking dispatch failures.
         try
         {
             var response = await next(cancellationToken).ConfigureAwait(false);
@@ -68,6 +73,7 @@ public sealed class CommandTelemetryMiddleware : ICommandMiddleware
 
     private void Record(string commandType, string outcome, long startTimestamp, Activity? activity)
     {
+        // Attach elapsed time and the terminal outcome to the command activity.
         var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
         var elapsedMilliseconds = (long)elapsed.TotalMilliseconds;
         activity?.SetTag("threadsmith.command.type", commandType);
@@ -78,6 +84,7 @@ public sealed class CommandTelemetryMiddleware : ICommandMiddleware
             activity?.SetStatus(ActivityStatusCode.Error);
         }
 
+        // Keep logging best-effort so a provider failure cannot change dispatch behavior.
         try
         {
             _logger.LogInformation(

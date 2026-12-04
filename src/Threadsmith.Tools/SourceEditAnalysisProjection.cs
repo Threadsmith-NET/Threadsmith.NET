@@ -311,6 +311,7 @@ internal static class SourceEditAnalysisProjection
             result.Remove(nameof(analysis.ResolvedErrors));
         }
 
+        // Apply analyzer completion and comparison availability independently of compiler status.
         if (result[nameof(analysis.Analyzers)] is JsonObject analyzers)
         {
             if (analysis.Obsolete || analysis.Analyzers.Status is not ("completed" or "partial"))
@@ -334,6 +335,7 @@ internal static class SourceEditAnalysisProjection
             }
         }
 
+        // Compact repeated locations only after retaining the applicable findings and coverage metadata.
         if (analysis.Diagnostics.Count > 1 && result[nameof(analysis.Diagnostics)] is JsonArray diagnostics)
         {
             GroupRepeatedLocations(analysis.Diagnostics, diagnostics);

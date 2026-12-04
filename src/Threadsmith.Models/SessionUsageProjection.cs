@@ -90,6 +90,8 @@ public sealed class SessionUsageProjection
                 Memories = request.MemorySubmission?.Items.ToArray() ?? [],
             }
             : null;
+
+        // Publish preparation now and mark dispatch only when this invocation starts transport.
         ObserveRequest(sessionId, identity.RunId, new AgentRequestStatus(request.ResolvedProfileId, request.ReasoningLevel, estimate?.WireInputTokens, contextWindow, System.Diagnostics.Stopwatch.GetTimestamp()) { ContextUsage = snapshot });
         return request with
         {
@@ -297,6 +299,7 @@ public sealed class SessionUsageProjection
                 _ownerTotals.Remove(key);
             }
 
+            // Discard transient ownership and request detail that cannot be restored from the subtotal.
             _children.Remove(sessionId);
             _rootRequests.Remove(sessionId);
             foreach (var key in _latestUsage.Keys.Where(key => key.Session == sessionId).ToArray())
@@ -359,6 +362,7 @@ public sealed class SessionUsageProjection
             return;
         }
 
+        // Rebuild affected totals when an existing observation changes.
         if (replacing)
         {
             _restored.TryGetValue(sessionId, out var restored);
@@ -372,6 +376,7 @@ public sealed class SessionUsageProjection
             return;
         }
 
+        // Increment session, exact-run and root totals only for a new request identity.
         if (!_sessionTotals.TryGetValue(sessionId, out var session))
         {
             _restored.TryGetValue(sessionId, out var restored);
@@ -455,6 +460,7 @@ public sealed class SessionUsageProjection
                 return;
             }
 
+            // Add available token counters without inventing usage for missing reports.
             _input = SaturatingAdd(_input, usage.InputTokens);
             _output = SaturatingAdd(_output, usage.OutputTokens);
             _estimate |= usage.IsEstimate;

@@ -49,6 +49,7 @@ internal sealed class TestPromptLoader : IPromptLoader
             throw new ArgumentException("An undeclared prompt token was supplied.", nameof(tokens));
         }
 
+        // Scan only the template so inserted token values remain literal.
         var template = Get(promptFileName);
         var rendered = new StringBuilder(template.Length);
         var cursor = 0;

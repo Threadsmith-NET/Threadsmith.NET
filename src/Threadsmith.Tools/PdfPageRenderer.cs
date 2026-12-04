@@ -66,6 +66,7 @@ internal static class PdfPageRenderer
                 throw new ToolArgumentValidationException($"startPage exceeds the PDF's {total} pages.");
             }
 
+            // Render the selected range within per-page dimension, pixel, and encoded-byte limits.
             var pages = new List<byte[]>();
             var count = Math.Min(maximumPages, total - startPage + 1);
             for (var offset = 0; offset < count; offset++)

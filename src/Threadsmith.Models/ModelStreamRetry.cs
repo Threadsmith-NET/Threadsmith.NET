@@ -16,6 +16,7 @@ public static class ModelStreamRetry
             return current;
         }
 
+        // Accumulate billable usage across attempts while retaining reported counter provenance.
         checked
         {
             var reads = AddReported(previous.Cache?.CacheReadTokens, current.Cache?.CacheReadTokens);
@@ -103,6 +104,7 @@ public static class ModelStreamRetry
             error = nested;
         }
 
+        // Match only structured identifiers from the selected error object.
         foreach (var property in error.EnumerateObject())
         {
             if (property.Name is not ("code" or "type" or "status" or "status_code" or "error_type"))
@@ -127,6 +129,8 @@ public static class ModelStreamRetry
     {
         ArgumentNullException.ThrowIfNull(error);
         error = error["error"] as JsonObject ?? error;
+
+        // Match only structured identifiers from the selected error object.
         foreach (var property in error)
         {
             if (property.Key is not ("code" or "type" or "status" or "status_code" or "error_type") || property.Value is not JsonValue value)

@@ -107,6 +107,7 @@ public static class DelegationPlanValidator
             }
         }
 
+        // Validate dependency identities only after every assignment has entered the lookup.
         foreach (var assignment in plan.Assignments)
         {
             if (assignment.Dependencies.Count != assignment.Dependencies.Distinct().Count()
@@ -249,6 +250,7 @@ public static class DelegationPlanValidator
             }
         }
 
+        // Remove dependency-free nodes; any unvisited assignments prove the graph contains a cycle.
         var pending = new Queue<AgentAssignmentId>(remaining.Where(item => item.Value == 0).Select(item => item.Key));
         var visited = 0;
         while (pending.TryDequeue(out var id))
@@ -495,6 +497,7 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
         ];
         try
         {
+            // Drain every terminal result and join producers before releasing scheduling ownership.
             var outcomes = new List<AgentRunOutcome>(plan.Assignments.Count);
             while (outcomes.Count < plan.Assignments.Count)
             {
@@ -1082,6 +1085,7 @@ public sealed class DelegationCoordinator :
                 outcomes = CreateUnjoinedFailureOutcomes(outcomes, FailurePolicyReason);
             }
 
+            // Persist the normalized terminal disposition before attempting parent evidence admission.
             observedOutcomes = outcomes;
             var phase = ResolveTerminalPhase(
                 plan,
@@ -1108,6 +1112,7 @@ public sealed class DelegationCoordinator :
                     return await SaveCancellationAsync(plan, outcomes, revisions, active);
                 }
 
+                // Arbitrate evidence-join commitment against cancellation through the active disposition.
                 var joinCommitted = 0;
                 bool TryCommitJoin()
                 {

@@ -47,6 +47,7 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
     /// <inheritdoc />
     public async Task<TextEmbeddingResult> GenerateAsync(string text, CancellationToken cancellationToken = default)
     {
+        // Serialize admission against shutdown before handing native work to its lifetime owner.
         ArgumentNullException.ThrowIfNull(text);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
@@ -69,11 +70,13 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
     /// <summary>Cancels pending work and releases native resources without an unbounded terminal shutdown.</summary>
     public async ValueTask DisposeAsync()
     {
+        // Publish disposal once so no new inference can be admitted.
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
+        // Cancel pending work and wait only within the configured native-disposal backstop.
         await _shutdown.CancelAsync().ConfigureAwait(false);
         if (await _inferenceGate.WaitAsync(_disposalTimeout).ConfigureAwait(false))
         {
@@ -93,6 +96,7 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
 
     private TextEmbeddingResult GenerateOnWorker(string text, CancellationTokenSource linked)
     {
+        // Own generation, failure translation, and eventual gate/native cleanup as one worker boundary.
         try
         {
             var cancellationToken = linked.Token;
@@ -131,6 +135,7 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
             return;
         }
 
+        // Verify both deployed artifacts against the embedded application manifest before native loading.
         using var manifestStream = typeof(LocalTextEmbeddingGenerator).Assembly.GetManifestResourceStream(
             "Threadsmith.Embeddings.Local.minilm-assets.json")
             ?? throw new TextEmbeddingUnavailableException("The application embedding asset manifest is missing.");
@@ -138,10 +143,14 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
         var artifacts = manifest.RootElement.GetProperty("artifacts");
         var model = ReadVerifiedArtifact(artifacts, "model.onnx", cancellationToken);
         var vocabulary = ReadVerifiedArtifact(artifacts, "vocab.txt", cancellationToken);
+
+        // Construct the native engine only from verified model and vocabulary bytes.
         using var vocabularyStream = new MemoryStream(vocabulary, writable: false);
         cancellationToken.ThrowIfCancellationRequested();
         var engine = new MiniLmEmbedderEngine(model, vocabularyStream);
         SessionLoadDuration = engine.SessionLoadDuration;
+
+        // Publish only a still-needed engine; cancellation retains responsibility for disposing it.
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -156,6 +165,7 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
 
     private byte[] ReadVerifiedArtifact(JsonElement artifacts, string name, CancellationToken cancellationToken)
     {
+        // Require the pinned artifact's size and an ordinary file before reading its bytes.
         var artifact = artifacts.EnumerateArray().Single(entry => entry.GetProperty("name").GetString() == name);
         var path = Path.Combine(_assetDirectory, name);
         var info = new FileInfo(path);
@@ -165,6 +175,7 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
             throw new TextEmbeddingUnavailableException("A required bundled MiniLM asset is missing or has an unexpected size. Run eng/Stage-EmbeddingAssets.ps1 during source setup or reinstall the complete release.");
         }
 
+        // Accept bytes only after their SHA-256 digest matches the application-owned manifest.
         cancellationToken.ThrowIfCancellationRequested();
         var bytes = File.ReadAllBytes(path);
         var actual = Convert.ToHexStringLower(SHA256.HashData(bytes));

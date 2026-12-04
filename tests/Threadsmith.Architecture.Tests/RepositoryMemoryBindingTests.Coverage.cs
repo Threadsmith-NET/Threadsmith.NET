@@ -40,6 +40,8 @@ public static partial class RepositoryMemoryBindingTests
         await tool.ExecuteAsync(new MemoriesInput("updateCoverage", Coverage: update with { Status = "investigating", Gaps = "Compare another caller." }), context, ct);
         Assert.Equal("investigating", Assert.Single(run.Collection.Coverage).Status);
         Assert.Equal(before, run.Collection.Snapshot());
+
+        // Fill the checklist with multibyte content to exercise byte-bounded paging.
         for (var index = 0; index < 5; index++)
         {
             var large = update with
@@ -53,6 +55,7 @@ public static partial class RepositoryMemoryBindingTests
             await tool.ExecuteAsync(new MemoriesInput("updateCoverage", Coverage: large), context, ct);
         }
 
+        // Traverse the serialized tool boundary and consume every continuation page.
         var pipeline = new ToolInvocationPipeline(new ToolRegistry([tool]), new DefaultPolicyEngine(), new AllowApprovalPolicy(), intelligence.Events, new SecretOutputSanitizer(), NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var invocation = new ToolInvocationRequest
         {

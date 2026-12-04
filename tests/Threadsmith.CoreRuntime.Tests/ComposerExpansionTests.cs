@@ -128,6 +128,7 @@ public static class ComposerExpansionTests
             await grown.WaitAsync(token);
             await OnOwnerAsync(() => CheckPane(8, "↑"));
 
+            // Transfer input ownership to a modal while leaving the composer draft intact.
             var selection = surface.SelectAsync(new InteractionSelectionRequest("Select test", [new("one", "One")]), token);
             await backend.WaitForOutputAsync("Select test", token);
             await OnOwnerAsync(() =>

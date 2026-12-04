@@ -52,6 +52,7 @@ internal static class SemanticFirstSearchPolicy
             return false;
         }
 
+        // Preserve exact paths and symbols while deriving a bounded semantic query for broader discovery.
         var suggestedQuery = isExactPathQuery || isExactSymbolQuery
             ? boundedQuery
             : isFileQuery

@@ -90,6 +90,8 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
         var truncated = false;
         var singleFile = File.Exists(root);
         IEnumerable<string> candidates = singleFile ? [root] : EnumerateFiles(root);
+
+        // Recheck each candidate's read authority before counting it toward the delivered listing.
         foreach (var path in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -365,6 +367,7 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
             throw new ToolArgumentValidationException("mode must be auto, text, image, or pdf.");
         }
 
+        // Classify a bounded prefix before selecting PDF, image, snapshot, or line-oriented delivery.
         await using (var imageStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.Asynchronous))
         {
             var prefix = new byte[16];
@@ -462,6 +465,7 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
             return new ToolExecution<ReadFileOutput>(snapshot, [new ToolProvenanceSource("file", ToolPathRules.IsWithinScratchpad(path, context.Invocation) ? path : relativePath)]);
         }
 
+        // Capture and sanitize the complete text before selecting a bounded line page.
         var sourceCheckpoint = context.Invocation.IntelligenceSourceObserver is { } intelligenceRun && !ToolPathRules.IsWithinScratchpad(path, context.Invocation) && RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, path)
             ? await intelligenceRun.CaptureSourceCheckpointAsync(Path.GetRelativePath(context.Invocation.RepositoryPath, path).Replace('\\', '/'), cancellationToken) : 0;
         var sourceBytes = await File.ReadAllBytesAsync(path, cancellationToken);
@@ -718,6 +722,7 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
             return ripgrepAttempt.Execution;
         }
 
+        // Fall back to managed matching over the available ignore-aware file inventory.
         var fileSet = await GetManagedSearchFilesAsync(
             repositoryPath,
             searchPath,
@@ -1014,6 +1019,8 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
                 }
 
                 relative = relative.Replace('\\', '/');
+
+                // Authorize the raw match path independently of its sanitized display projection.
                 string matchedPath;
                 try
                 {

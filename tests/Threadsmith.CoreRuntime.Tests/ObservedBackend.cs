@@ -103,6 +103,7 @@ internal sealed class ObservedBackend : ITerminalBackend
                     return consume ? Input.TakeOutput() : output;
                 }
 
+                // Capture the next flush signal under the same lock as the output check.
                 changed = _changed.Task;
             }
 

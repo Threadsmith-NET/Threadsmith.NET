@@ -24,6 +24,8 @@ public sealed class ScratchpadLifecycleTests
         Assert.True(fixture.Lifecycle.Current.IsActive);
         Assert.Equal(".threadsmith/.scratchpad", fixture.Lifecycle.Current.ModelPath);
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, "configuration", "user", "repositories")));
+
+        // Exercise the scratchpad capability through the normal policy pipeline without approval.
         await using var events = new DomainEventStream();
         var pipeline = new ToolInvocationPipeline(
             new ToolRegistry([fixture.Tool]),
@@ -52,6 +54,8 @@ public sealed class ScratchpadLifecycleTests
             ct);
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal("temporary", await File.ReadAllTextAsync(Path.Combine(fixture.Lifecycle.Current.RootPath!, "temporary.txt"), ct));
+
+        // Session rotation clears scratch contents while preserving adjacent repository files.
         _ = await fixture.Lifecycle.BeginNewSessionAsync(ct);
         Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Lifecycle.Current.RootPath!));
         Assert.Equal("keep", await File.ReadAllTextAsync(adjacent, ct));
@@ -335,6 +339,8 @@ public sealed class ScratchpadLifecycleTests
                 SessionConfiguration = Path.Combine(threadsmith, "session.json"),
                 SecretsConfiguration = Path.Combine(threadsmith, "secrets", "config.json"),
             };
+
+            // Build the production write-tool configuration and capability state.
             var configuration = ConfigurationBootstrap.Build(arguments ?? [], paths);
             var writeConfiguration = new WriteFileConfiguration(configuration, configuration, repository);
             var write = new WriteFileTool(
@@ -347,6 +353,8 @@ public sealed class ScratchpadLifecycleTests
                 repositoryConfiguration,
                 writeFileConfiguration: writeConfiguration);
             var registry = new ToolRegistry([write], state);
+
+            // Prepare repository metadata and ignore rules before constructing the lifecycle.
             var processes = new ProcessManager(
                 new SecretOutputSanitizer(),
                 NullLogger<ProcessManager>.Instance,

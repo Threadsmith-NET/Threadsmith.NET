@@ -21,6 +21,7 @@ internal static class SkillScriptAssets
     /// <summary>Limits native scripts to portable filenames in the flat scripts folder.</summary>
     internal static void ValidateMetadata(SkillAssetMetadata asset)
     {
+        // Ignore only assets with no native-script kind, folder, or filename signal.
         var path = asset.Path.Replace('\\', '/');
         var script = string.Equals(asset.Kind, "script", StringComparison.OrdinalIgnoreCase);
         var folder = path.StartsWith("scripts/", StringComparison.OrdinalIgnoreCase);
@@ -29,6 +30,7 @@ internal static class SkillScriptAssets
             return;
         }
 
+        // Require every script-like asset to be an explicit flat, portable native-script declaration.
         var name = path[(path.LastIndexOf('/') + 1)..];
         if (!script || !folder || !asset.Path.Equals(path, StringComparison.Ordinal)
             || !path.Equals("scripts/" + name, StringComparison.OrdinalIgnoreCase)
@@ -52,10 +54,12 @@ internal static class SkillScriptAssets
             return [];
         }
 
+        // Reuse only the same request-owned package, repository, scratchpad, and policy preparation.
         var preparation = Preparations.GetValue(plan.Request, _ => new WorkflowPreparation(plan, context));
         preparation.ValidateScope(plan, context);
         var paths = await preparation.GetPathsAsync(plan, context, cancellationToken).WaitAsync(cancellationToken);
 
+        // Revalidate current policy and read scope even when prepared paths are being reused.
         if (context.SecurityPolicy is { } policy)
         {
             context.PolicyBinding?.Validate(policy);
@@ -83,6 +87,7 @@ internal static class SkillScriptAssets
         IReadOnlyList<SkillScriptPath> paths,
         ToolInvocationContext context)
     {
+        // Merge exact package expectations without replacing conflicting inherited integrity requirements.
         var integrity = new Dictionary<string, ScriptSourceIntegrity>(context.ScriptSourceIntegrity, RepositoryPathPolicy.GetPathComparer(context.RepositoryPath));
         for (var index = 0; index < paths.Count; index++)
         {
@@ -97,6 +102,7 @@ internal static class SkillScriptAssets
             integrity[path] = expected;
         }
 
+        // Publish immutable path-keyed expectations for the ordinary source-capture path.
         return integrity.ToFrozenDictionary(integrity.Comparer);
     }
 
@@ -111,11 +117,13 @@ internal static class SkillScriptAssets
             context.PolicyBinding?.Validate(policy);
         }
 
+        // Bound total materialization before inspecting or staging individual scripts.
         if (plan.ScriptAssets.Sum(source => source.Asset.Bytes) > MaximumPreparationBytes)
         {
             throw new InvalidDataException("Packaged scripts exceed the aggregate preparation byte limit.");
         }
 
+        // Apply effective source byte/character ceilings before reading individual assets.
         var maximumCharacters = context.SecurityPolicy?.ResourceLimits.GetValueOrDefault("tools:config:csharp_script:max_code_characters", int.MaxValue) ?? int.MaxValue;
         var maximumWriteBytes = context.SecurityPolicy?.ResourceLimits.GetValueOrDefault("tools:writeFile:maxContentBytes", int.MaxValue) ?? int.MaxValue;
         foreach (var source in plan.ScriptAssets)
@@ -126,6 +134,7 @@ internal static class SkillScriptAssets
             }
         }
 
+        // Resolve each declaration to an admitted repository source or a verified scratchpad copy.
         var paths = new List<SkillScriptPath>();
         foreach (var source in plan.ScriptAssets)
         {
@@ -134,6 +143,8 @@ internal static class SkillScriptAssets
             var original = SkillPathPolicy.ResolveConfined(source.PackageRoot, source.Asset.Path);
             var name = Path.GetFileName(original);
             string executable;
+
+            // Keep repository-contained scripts on the normal verified read-admission path.
             if (RepositoryPathPolicy.TryNormalizeContainedPath(context.RepositoryPath, original, out var contained))
             {
                 ValidateSourceBytes(await SkillAssetContent.ReadAsync(source.PackageRoot, source.Asset, cancellationToken), maximumCharacters, maximumWriteBytes);
@@ -146,12 +157,14 @@ internal static class SkillScriptAssets
             }
             else
             {
+                // External assets require the active session scratchpad, never an arbitrary write root.
                 if (context.Scratchpad is not { IsActive: true, RootPath: { } scratchpad }
                     || !RepositoryPathPolicy.ContainsPath(context.RepositoryPath, scratchpad))
                 {
                     throw new UnauthorizedAccessException("External skill scripts require an active session scratchpad inside the repository.");
                 }
 
+                // Reuse scoped file policy for destination admission and atomic-writer rechecks.
                 var scope = new ScriptFileScope
                 {
                     RepositoryPath = context.RepositoryPath,
@@ -168,6 +181,7 @@ internal static class SkillScriptAssets
                     _ = ScopedFilePaths.ValidateRead(executable, scratchpad, context.RepositoryPath, [scratchpad], context.ProhibitedPaths);
                 }
 
+                // Publish only a missing immutable copy; any concurrently published copy is verified below.
                 ValidateDestination();
                 if (!File.Exists(executable))
                 {
@@ -184,6 +198,7 @@ internal static class SkillScriptAssets
                     }
                 }
 
+                // Re-read both newly staged and reused copies before exposing an executable path.
                 ValidateDestination();
                 var copy = source.Asset with { Path = name };
                 var parent = Path.GetDirectoryName(executable)

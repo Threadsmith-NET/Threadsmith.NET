@@ -40,6 +40,8 @@ public sealed class OpenAiCodexCatalogClient
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+
+        // Resolve backend compatibility before constructing the authenticated catalog request.
         var clientVersion = await ResolveClientVersionAsync(cancellationToken).ConfigureAwait(false);
         using HttpRequestMessage request = new(HttpMethod.Get, BuildModelsUri(clientVersion));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
@@ -63,6 +65,7 @@ public sealed class OpenAiCodexCatalogClient
                 response.StatusCode);
         }
 
+        // Bound and parse model metadata before projecting any account catalog.
         await response.Content.LoadIntoBufferAsync(1024 * 1024, cancellationToken).ConfigureAwait(false);
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var document = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -72,6 +75,7 @@ public sealed class OpenAiCodexCatalogClient
             throw new InvalidDataException("The Codex model response does not contain a models array.");
         }
 
+        // Project distinct usable model identifiers and admit the complete returned count.
         var returnedCount = models.GetArrayLength();
         OpenAiCodexModelConfiguration[] discovered =
         [
@@ -105,6 +109,8 @@ public sealed class OpenAiCodexCatalogClient
     {
         using var deadline = new CancellationTokenSource(ReleaseLookupTimeout, _timeProvider);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        // Prefer a newer valid release, with a compiled fallback for unavailable lookup metadata.
         try
         {
             using HttpRequestMessage request = new(HttpMethod.Get, LatestCodexRelease);
@@ -119,6 +125,7 @@ public sealed class OpenAiCodexCatalogClient
                 return CodexModelsClientCompatibilityVersion;
             }
 
+            // Bound the release payload and accept only the expected version-tag shape.
             await response.Content.LoadIntoBufferAsync(MaximumReleaseMetadataBytes, timeout.Token).ConfigureAwait(false);
             await using var body = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
             using var document = await JsonDocument.ParseAsync(body, cancellationToken: timeout.Token).ConfigureAwait(false);
@@ -166,6 +173,7 @@ public sealed class OpenAiCodexCatalogClient
             name = slug;
         }
 
+        // Resolve conservative capacity defaults and an advertised supported reasoning preference.
         var contextWindow = GetPositiveInt(element, "context_window")
             ?? GetPositiveInt(element, "max_context_window")
             ?? DefaultContextWindow;
@@ -224,6 +232,7 @@ public sealed class OpenAiCodexCatalogClient
             }
         }
 
+        // Retain the existing compatibility defaults when discovery supplies no additional levels.
         if (levels.Count == 1)
         {
             levels.UnionWith([ReasoningLevel.Low, ReasoningLevel.Medium, ReasoningLevel.High]);

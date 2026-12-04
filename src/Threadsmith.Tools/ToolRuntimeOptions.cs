@@ -221,6 +221,8 @@ internal sealed class ConfiguredTool : ITool
             lock (_definitionGate)
             {
                 var source = Inner.Definition;
+
+                // Refresh changing capability metadata while retaining the wrapper's configured runtime limits.
                 if (!ReferenceEquals(source, _sourceDefinition))
                 {
                     _definition = source with

@@ -80,6 +80,8 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         ClaudeSkillCompatibilityOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(roots);
+
+        // Capture bounded discovery configuration before admitting root provenance.
         _roots = roots.ToArray();
         _options = options ?? new ClaudeSkillCompatibilityOptions();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaximumRoots);
@@ -93,6 +95,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new ArgumentException("Claude skill root count is outside configured bounds.", nameof(roots));
         }
 
+        // Repository-controlled roots must remain in repository scope.
         foreach (var root in _roots)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(root.RootPath);
@@ -122,11 +125,15 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
+
+        // Rebind repository-controlled locations without changing external root configuration.
         var canonicalRepository = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot));
         var previous = _roots;
         ClaudeSkillRoot[] rebound = [.. previous.Select(root => root.IsRepositoryControlled
             ? root with { RootPath = Path.Combine(canonicalRepository, ".claude", "skills") }
             : root)];
+
+        // Publish provisionally and restore the prior roots if metadata refresh fails.
         _roots = rebound;
         try
         {
@@ -143,6 +150,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
     public async Task<IReadOnlyList<ClaudeSkillCandidate>> RefreshAsync(
         CancellationToken cancellationToken = default)
     {
+        // Advance discovery generation and scan only immediate skill directories.
         var generation = Interlocked.Increment(ref _generation);
         var candidates = new List<ClaudeSkillCandidate>();
         foreach (var root in _roots)
@@ -159,6 +167,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 throw new InvalidDataException("Configured Claude skill roots cannot be symbolic links or junctions.");
             }
 
+            // Bound candidate admission and skip linked directories or SKILL.md files.
             foreach (var directory in Directory.EnumerateDirectories(canonicalRoot)
                          .Order(StringComparer.Ordinal))
             {
@@ -179,6 +188,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                     continue;
                 }
 
+                // Preserve invalid metadata as an inert candidate without loading instruction bodies.
                 try
                 {
                     candidates.Add(await ParseMetadataAsync(root, directory, skillPath, generation, cancellationToken));
@@ -193,6 +203,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             }
         }
 
+        // Publish one deterministically ordered metadata-only snapshot under the catalog lock.
         IReadOnlyList<ClaudeSkillCandidate> snapshot = candidates
             .OrderBy(candidate => candidate.Identity.Scope)
             .ThenBy(candidate => candidate.Identity.Name, StringComparer.Ordinal)
@@ -212,6 +223,8 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(candidate);
+
+        // Resolve configured root provenance before admitting a concrete skill directory.
         var root = _roots.Single(item =>
             item.Scope == candidate.Identity.Scope
             && string.Equals(item.Source, candidate.Identity.Source, StringComparison.Ordinal));
@@ -221,6 +234,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("The configured Claude skill root is missing or linked.");
         }
 
+        // Validate physical skill-directory confinement and availability before activation.
         var skillRoot = ResolvePhysicalPath(Path.Combine(rootPath, candidate.Identity.Name));
         EnsureContained(rootPath, skillRoot);
         if (!Directory.Exists(skillRoot) || IsLink(skillRoot))
@@ -228,6 +242,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("Missing or linked skill directories are not eligible for activation.");
         }
 
+        // Require the exact discovery generation and source identity in the current catalog.
         ClaudeSkillCandidate current;
         lock (_gate)
         {
@@ -239,6 +254,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 ?? throw new InvalidDataException("The Claude skill candidate is stale; refresh the catalog before activation.");
         }
 
+        // Re-read metadata and reject stale selection before snapshotting resource bytes.
         var skillPath = Path.Combine(skillRoot, SkillFileName);
         if (!File.Exists(skillPath) || IsLink(skillPath))
         {
@@ -256,12 +272,14 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("Claude skill metadata changed; refresh the catalog before activation.");
         }
 
+        // Enumerate a bounded, link-free inventory before building the content-addressed snapshot.
         var files = EnumerateFilesWithoutLinks(skillRoot, _options.MaximumFiles);
         if (files.Length == 0)
         {
             throw new InvalidDataException("Claude skill file count is outside configured bounds.");
         }
 
+        // Hash ordered path/length/content framing while retaining per-file integrity metadata.
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var resources = new Dictionary<string, string>(StringComparer.Ordinal);
         var snapshotFiles = new List<ClaudeSkillSnapshotFile>();
@@ -272,6 +290,8 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Recheck confinement and opened-file identity before charging actual bytes to the aggregate bound.
             var fullPath = Path.GetFullPath(file);
             EnsureContained(skillRoot, fullPath);
             var relativePath = Path.GetRelativePath(skillRoot, fullPath).Replace('\\', '/');
@@ -282,6 +302,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 throw new InvalidDataException("Claude skill content exceeds configured aggregate bounds.");
             }
 
+            // Commit admitted file metadata and length-delimited bytes to the snapshot digest.
             snapshotFiles.Add(new ClaudeSkillSnapshotFile
             {
                 Path = relativePath,
@@ -294,6 +315,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             digest.AppendData(BitConverter.GetBytes(bytes.Length));
             digest.AppendData(bytes);
 
+            // Record executable-resource restrictions separately from text-projection eligibility.
             var extension = Path.GetExtension(relativePath);
             if (relativePath.StartsWith("scripts/", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".ps1", StringComparison.OrdinalIgnoreCase)
@@ -305,6 +327,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 hasExecutableResource = true;
             }
 
+            // Decode only explicit text extensions; other resources remain hashed but unprojected.
             var isText = extension.Equals(".md", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".json", StringComparison.OrdinalIgnoreCase)
@@ -315,6 +338,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 continue;
             }
 
+            // Separate bounded instructions from inert text resources and detect dynamic-shell syntax.
             var text = StrictUtf8.GetString(bytes);
             if (string.Equals(relativePath, SkillFileName, StringComparison.Ordinal))
             {
@@ -337,6 +361,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("SKILL.md disappeared during activation.");
         }
 
+        // Derive exact identity and compatibility restrictions without granting execution authority.
         var hash = Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant();
         var activationReasons = revalidated.ReasonCodes.ToList();
         if (hasExecutableResource)
@@ -349,6 +374,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             activationReasons.Add("dynamic-shell-injection-inert");
         }
 
+        // Preserve unsupported status while projecting the exact digest, reasons, and retained content.
         var activationStatus = revalidated.Status == ClaudeSkillCompatibilityStatus.Unsupported
             ? revalidated.Status
             : activationReasons.Count > 0
@@ -377,6 +403,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         long generation,
         CancellationToken cancellationToken)
     {
+        // Validate directory-bound identity and independently bounded description scalars.
         var metadata = await ReadFrontmatterAsync(skillPath, cancellationToken);
         var directoryName = Path.GetFileName(directory);
         var name = GetRequired(metadata, "name");
@@ -393,6 +420,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("Claude skill description is outside configured bounds.");
         }
 
+        // Map known tool names and disclose unmapped requests without granting tool access.
         var declaredTools = metadata.TryGetValue("allowed-tools", out var tools)
             ? tools.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             : [];
@@ -403,6 +431,8 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         string[] unavailable = [.. declaredTools
             .Where(tool => !ToolMappings.ContainsKey(tool))
             .Distinct(StringComparer.Ordinal)];
+
+        // Classify unsupported runtime extensions independently of inert or unmapped metadata.
         var hasUnsupportedExecution = metadata.ContainsKey("hooks")
             || (metadata.TryGetValue("context", out var context)
                 && string.Equals(context, "fork", StringComparison.OrdinalIgnoreCase))
@@ -412,6 +442,8 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             : unavailable.Length > 0 || metadata.Keys.Any(key => !IsKnownMetadataKey(key))
                 ? ClaudeSkillCompatibilityStatus.CompatibleWithRestrictions
                 : ClaudeSkillCompatibilityStatus.Compatible;
+
+        // Retain explicit restrictions and unknown metadata keys for host-facing projection.
         var reasons = new List<string>();
         if (unavailable.Length > 0)
         {
@@ -473,6 +505,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         string path,
         CancellationToken cancellationToken)
     {
+        // Keep the stream alive while validating link status and its actual opened-handle target.
         await using FileStream stream = new(
             path,
             FileMode.Open,
@@ -485,6 +518,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("Linked Claude skill resources are not eligible for activation.");
         }
 
+        // Resolve the opened target through the platform-specific file-identity mechanism.
         string openedPath;
         if (OperatingSystem.IsWindows())
         {
@@ -516,6 +550,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 ?? throw new InvalidDataException("The opened Claude skill resource could not be validated.");
         }
 
+        // Reject handle/path identity changes before allocating the resource buffer.
         if (!string.Equals(
                 Path.GetFullPath(openedPath),
                 Path.GetFullPath(path),
@@ -524,6 +559,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("Claude skill resources must be opened without following links.");
         }
 
+        // Reject unsupported buffer sizes before allocating and reading the opened file.
         if (stream.Length > int.MaxValue)
         {
             throw new InvalidDataException("Claude skill resource exceeds supported bounds.");
@@ -545,6 +581,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
         string skillPath,
         CancellationToken cancellationToken)
     {
+        // Bound SKILL.md size before strict UTF-8 frontmatter-only discovery.
         await using FileStream stream = new(
             skillPath,
             FileMode.Open,
@@ -557,6 +594,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("SKILL.md exceeds configured discovery bounds.");
         }
 
+        // Read strict UTF-8 and require the opening frontmatter delimiter.
         using var reader = new StreamReader(stream, StrictUtf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
         var first = await reader.ReadLineAsync(cancellationToken)
             ?? throw new InvalidDataException("SKILL.md must begin with YAML frontmatter.");
@@ -565,6 +603,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("SKILL.md must begin with YAML frontmatter.");
         }
 
+        // Parse a byte-bounded scalar subset with only the supported metadata nesting.
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         string? parentKey = null;
         var bytes = first.Length + 1;
@@ -579,6 +618,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 throw new InvalidDataException("SKILL.md frontmatter exceeds configured bounds.");
             }
 
+            // Stop at the closing delimiter and ignore blank/comment lines before scalar validation.
             if (string.Equals(line, "---", StringComparison.Ordinal))
             {
                 break;
@@ -589,6 +629,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 continue;
             }
 
+            // Reject anchors, aliases, merges, and tags rather than interpreting YAML runtime features.
             if (line.Contains('&', StringComparison.Ordinal)
                 || line.Contains('*', StringComparison.Ordinal)
                 || line.Contains("<<", StringComparison.Ordinal)
@@ -597,6 +638,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 throw new InvalidDataException("SKILL.md uses unsupported YAML features.");
             }
 
+            // Permit indentation only beneath metadata and require a scalar key/value delimiter.
             var isNested = char.IsWhiteSpace(line[0]);
             if (isNested && !string.Equals(parentKey, "metadata", StringComparison.Ordinal))
             {
@@ -610,6 +652,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 throw new InvalidDataException("SKILL.md frontmatter must contain scalar key/value pairs.");
             }
 
+            // Unquote scalars and retain parent-key state for the supported metadata namespace.
             var key = scalarLine[..separator].Trim();
             var value = Unquote(scalarLine[(separator + 1)..].Trim());
             if (!isNested)
@@ -617,6 +660,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 parentKey = string.IsNullOrEmpty(value) ? key : null;
             }
 
+            // Bound names/values and reject duplicate keys after flattening metadata nesting.
             var storedKey = isNested ? $"metadata.{key}" : key;
             if (key.Length > 64
                 || value.Length > 4096
@@ -638,6 +682,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             throw new InvalidDataException("SKILL.md frontmatter is unterminated.");
         }
 
+        // Strip the closing delimiter line while preserving the instruction body verbatim.
         var body = text.IndexOf('\n', closing + 1);
         return body < 0 ? string.Empty : text[(body + 1)..];
     }
@@ -676,12 +721,14 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
 
     private static string ResolvePhysicalPath(string path)
     {
+        // Preserve Windows lexical roots; Unix paths are resolved component by component.
         var fullPath = Path.GetFullPath(path);
         if (OperatingSystem.IsWindows())
         {
             return fullPath;
         }
 
+        // Resolve existing Unix directory components while preserving missing path suffixes.
         var resolved = Path.GetPathRoot(fullPath)!;
         foreach (var segment in fullPath[resolved.Length..]
             .Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
@@ -716,6 +763,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
 
     private static string[] EnumerateFilesWithoutLinks(string skillRoot, int maximumFiles)
     {
+        // Walk iteratively and reject linked directories before descending.
         var files = new List<string>();
         var pending = new Stack<string>();
         pending.Push(skillRoot);
@@ -727,6 +775,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 throw new InvalidDataException("Linked Claude skill directories are not eligible for activation.");
             }
 
+            // Admit only unlinked files within the shared snapshot file-count ceiling.
             foreach (var file in Directory.EnumerateFiles(directory))
             {
                 if (IsLink(file))
@@ -741,6 +790,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
                 }
             }
 
+            // Queue only unlinked child directories for subsequent traversal.
             foreach (var child in Directory.EnumerateDirectories(directory).OrderDescending())
             {
                 if (IsLink(child))
@@ -752,6 +802,7 @@ public sealed partial class ClaudeSkillCompatibilityCatalog : IClaudeSkillCompat
             }
         }
 
+        // Fix digest framing order independently of filesystem enumeration order.
         return [.. files.Order(StringComparer.Ordinal)];
     }
 

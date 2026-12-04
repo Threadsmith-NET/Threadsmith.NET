@@ -86,6 +86,8 @@ public static class SessionStatusTests
                     new Guid(round + 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
                 new ModelUsage(1, 2));
         })).ToArray();
+
+        // Join all observers at the barrier before allowing concurrent publication.
         try
         {
             await allObserversEntered.Task.WaitAsync(TestContext.Current.CancellationToken);

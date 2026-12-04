@@ -65,6 +65,7 @@ public static class WorkspaceAnalyzerLoaderTests
             Assert.Equal(4, RuleValue(separate.LoadFromPath(analyzer)));
             Assert.Equal(2, RuleValue(replacement));
 
+            // Replace the analyzer itself while the refreshed workspace retains its previously loaded image.
             Emit(analyzer, "public static class Rule { public static int Value => 3; }", token);
             Assert.Equal(3, RuleValue(Open().LoadFromPath(analyzer)));
             Assert.Equal(2, RuleValue(refreshed.LoadFromPath(analyzer)));

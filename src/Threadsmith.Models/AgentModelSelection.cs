@@ -70,7 +70,7 @@ public sealed class AgentModelSelector
     }
 
     /// <summary>Previews ordinary child routing using the same preference and compatibility policy as assignment admission.</summary>
-    /// <remarks>Actual request capacity and sensitivity may require a later compatible fallback.</remarks>
+    /// <remarks>Actual request capacity and sensitivity are rechecked before dispatch; incompatibility stops the request.</remarks>
     public AgentModelSelection Preview(
         AgentRole role,
         ModelProfileId parentProfileId,
@@ -99,6 +99,7 @@ public sealed class AgentModelSelector
             return assignment.Policy;
         }
 
+        // Freeze preference precedence and the initial compatible route together.
         var preference = CreatePreference(
             assignment,
             applicationProfileId,
@@ -117,7 +118,7 @@ public sealed class AgentModelSelector
         };
     }
 
-    /// <summary>Checks the complete assembled request before every child call and selects a compatible fallback.</summary>
+    /// <summary>Checks the complete assembled request before every child call without changing the assigned model.</summary>
     /// <remarks>
     /// A changed profile requires the caller to rebuild provider instructions, output reserve, and wire estimates,
     /// then repeat this check. The caller retains deadline cancellation through provider enumeration.
@@ -154,6 +155,7 @@ public sealed class AgentModelSelector
             throw new InvalidOperationException("Child model request capacity is invalid or exceeds supported limits.");
         }
 
+        // Combine actual request requirements with the frozen assignment constraints.
         var requirements = new ModelSelectionRequest
         {
             WorkloadClass = GetWorkload(assignment.Role),
@@ -297,6 +299,7 @@ public sealed class AgentModelSelector
             reasoning = inheritedReasoning;
         }
 
+        // Bind the chosen preference to its permitted catalog and reasoning metadata.
         var trusted = source == AgentModelSelectionSource.RoleConfiguration
             || (source == AgentModelSelectionSource.Inherited && inheritTrustedModelCatalog);
         var catalog = trusted ? _roleModels.TrustedCatalog : _catalog;
@@ -347,12 +350,15 @@ public sealed class AgentModelSelector
 
         // Retain complete message/tool input while substituting only candidate-owned instructions and reserves.
         var candidates = catalog.Profiles.Where(profile =>
-            (maximumOutputTokens is null || profile.MaximumOutputTokens >= maximumOutputTokens)
+            (preference.EffectiveProfileId == default || profile.Id == preference.EffectiveProfileId)
+            && (maximumOutputTokens is null || profile.MaximumOutputTokens >= maximumOutputTokens)
             && NegotiateRequest(profile, request, wireInputTokens, preference.UsesTrustedCatalog).IsCompatible).ToArray();
         if (candidates.Length == 0)
         {
             throw new InvalidOperationException(
-                "No configured child model satisfies the request within the frozen routing authority.");
+                "The assigned child model is unavailable or cannot satisfy the complete request. Automatic model failover is disabled. "
+                + (preferred is null ? "The assigned profile is missing or disabled."
+                    : string.Join("; ", NegotiateRequest(preferred, request, wireInputTokens, preference.UsesTrustedCatalog).RejectionReasons)));
         }
 
         var policy = candidates.Length != catalog.Profiles.Count
@@ -366,32 +372,16 @@ public sealed class AgentModelSelector
             throw new InvalidOperationException("Child model selection did not satisfy the actual request.");
         }
 
-        var retained = selected.ProfileId == preference.EffectiveProfileId;
-        var reasoning = retained
+        // Keep the assigned route and reasoning; initial unassigned selection uses the host default.
+        var reasoning = selected.ProfileId == preference.EffectiveProfileId
             ? ParseReasoning(preference.EffectiveReasoningLevel, profile)
             : profile.DefaultReasoningLevel;
-        var fallbackReason = preference.FallbackReason;
-        if (!retained && preference.EffectiveProfileId != default)
-        {
-            List<string> reasons = preferred is null
-                ? ["frozen profile is missing or disabled"]
-                : [.. NegotiateRequest(preferred, request, wireInputTokens, preference.UsesTrustedCatalog).RejectionReasons];
-            if (preferred is not null && maximumOutputTokens > preferred.MaximumOutputTokens)
-            {
-                reasons.Add("requested output exceeds the profile limit");
-            }
-
-            fallbackReason = reasons.Count == 0
-                ? "Host policy selected another compatible profile."
-                : string.Join("; ", reasons);
-        }
-
         var provenance = preference with
         {
             EffectiveProviderId = _roleModels.GetProviderId(profile, preference.UsesTrustedCatalog),
             EffectiveProfileId = profile.Id,
             EffectiveReasoningLevel = reasoning.ToString(),
-            FallbackReason = fallbackReason,
+            FallbackReason = null,
         };
         return new AgentModelSelection(
             profile.Id,
@@ -400,7 +390,7 @@ public sealed class AgentModelSelector
                 $"role={role}",
                 $"source={provenance.Source}",
                 $"reasoning={reasoning}",
-                fallbackReason ?? "Selected compatible frozen preference or host default.",
+                "Selected assigned model or initial host default; automatic failover is disabled.",
             ])
         {
             ContextWindowTokens = profile.ContextWindow,

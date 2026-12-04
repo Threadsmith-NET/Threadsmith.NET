@@ -38,6 +38,7 @@ internal sealed class McpCapabilityChangeSubscription : IAsyncDisposable
         _profile = profile;
         _logger = logger;
 
+        // Subscribe only to list-change notifications explicitly supported by the server.
         var registrations = new List<IAsyncDisposable>();
         if (client.ServerCapabilities.Tools?.ListChanged is true)
         {
@@ -72,6 +73,7 @@ internal sealed class McpCapabilityChangeSubscription : IAsyncDisposable
             refresh = _refreshWorker;
         }
 
+        // Cancel refresh work and remove subscriptions before joining the captured worker.
         await _lifetime.CancelAsync();
         foreach (var registration in _registrations)
         {

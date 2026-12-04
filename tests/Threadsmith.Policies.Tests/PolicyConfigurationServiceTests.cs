@@ -33,6 +33,8 @@ public static class PolicyConfigurationServiceTests
         var request = new PolicyUpdateRequest(PolicyDestination.User, "linux", "bash", "stale", PolicyUpdateOperation.Remove, "rule");
         await Assert.ThrowsAsync<InvalidDataException>(() => service.UpdateAsync(request, TestContext.Current.CancellationToken));
         Assert.Null(host.User);
+
+        // Reject an invalid inactive profile independently of the revision conflict.
         host.User = new PolicyDocument { Platforms = ImmutableDictionary<string, PolicyProfile>.Empty.Add("linux", new PolicyProfile { Shells = ImmutableDictionary<string, PolicyProfile>.Empty.Add("zsh", new PolicyProfile { Rules = [new PolicyRule { Id = "bad", Policy = PolicyOutcome.Allow, Overrides = ["missing"], Matchers = [new PolicyMatcher { Type = PolicyMatcherType.Executable, Value = "git" }] }] }) }) };
         await Assert.ThrowsAsync<InvalidDataException>(() => service.UpdateAsync(request with { Operation = PolicyUpdateOperation.Reload }, TestContext.Current.CancellationToken));
     }
@@ -98,6 +100,8 @@ public static class PolicyConfigurationServiceTests
             Task.Run(() => grants.Consume(request.RequestId, request.ContextFingerprint, capturedEpoch), TestContext.Current.CancellationToken));
 
         Assert.Single(results, result => result);
+
+        // Retire the captured epoch after competing consumers have settled.
         grants.Reset();
         Assert.NotEqual(capturedEpoch, grants.Epoch);
         Assert.Empty(grants.InspectSession());

@@ -133,6 +133,8 @@ public sealed class ToolStateManager : IToolStateManager
         _policyBinding = policyBinding;
         _fetchAuthorization?.SetCurrentMessageConsentEvaluator(
             repositoryRoot => _consentStore.HasCurrentMessageUrlConsent(repositoryRoot));
+
+        // Distinguish an absent preference from an explicitly empty repository allowlist.
         var enabledSection = configuration.GetSection("tools:enabled");
         var repositoryHasEnabledAllowList = false;
         if (File.Exists(_repositoryConfigurationPath))
@@ -190,6 +192,7 @@ public sealed class ToolStateManager : IToolStateManager
                 await _fetchAuthorization.BindRepositoryAsync(repositoryRoot, cancellationToken);
             }
 
+            // Publish repository preferences after dependent write and fetch configuration has rebound.
             _repositoryConfigurationPath = configurationPath;
             _repositoryRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot));
             _hasEnabledAllowList = enabledSection.Exists() || hasEnabledAllowList;
@@ -437,6 +440,7 @@ public sealed class ToolStateManager : IToolStateManager
                 defaultEnabledOverrides.Add(preferenceId);
             }
 
+            // Persist the preference and any version-specific MCP approval before publishing live enablement.
             await PersistAsync(enabled, disabled, defaultEnabledOverrides, cancellationToken);
             if (IsMcpTool(definition))
             {

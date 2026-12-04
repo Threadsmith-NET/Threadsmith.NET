@@ -47,6 +47,8 @@ public static class Plan32OpenAiCompatibleProviderTests
             var json = JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text }, finish_reason = finish } } });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"data: {json}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream") });
         })) { Timeout = Timeout.InfiniteTimeSpan };
+
+        // Compose configured dispatch and capture output using the same controllable clock.
         var clock = new FakeTimeProvider();
         var catalog = CreateEffectiveCatalog(CreateModel(FirstModelId, "fixture") with { SensitiveDataPolicy = ModelSensitiveDataPolicy.Allowed });
         var provider = new ConfiguredModelProvider(client, catalog, (_, _) => Task.FromResult<string?>(null), timeProvider: clock);
@@ -61,6 +63,8 @@ public static class Plan32OpenAiCompatibleProviderTests
 
             return Task.CompletedTask;
         });
+
+        // Route the foreground goal through normal context assembly and session commands.
         var prompts = TestPromptLoader.Instance;
         var sanitizer = new SecretOutputSanitizer();
         var evidence = new EvidenceStore(events, sanitizer);
@@ -115,6 +119,8 @@ public static class Plan32OpenAiCompatibleProviderTests
                 Mode = OpenAiReasoningControlMode.StandardEffort,
             },
         };
+
+        // Round-trip the model configuration before checking the provider's outgoing effort value.
         var registry = new ModelProviderRegistry([new OpenAiCompatibleProviderRegistration()]);
         var options = registry.CreateSerializerOptions();
         var json = JsonSerializer.Serialize<ModelConfiguration>(model, options);

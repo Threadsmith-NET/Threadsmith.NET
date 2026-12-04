@@ -33,6 +33,8 @@ public sealed class Plan50OpenAiCodexTests
             using var oauth = new OpenAiCodexOAuthManager(new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan }, path);
             using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
             var refresh = oauth.GetAccessTokenAsync(caller.Token);
+
+            // Cancel only after the refresh has reached the HTTP boundary.
             await handler.Started.Task.WaitAsync(token);
             await caller.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh.WaitAsync(token));
@@ -245,6 +247,7 @@ public sealed class Plan50OpenAiCodexTests
             Assert.Equal(3, payload.RootElement.GetProperty("SchemaVersion").GetInt32());
             Assert.Equal("dynamic", payload.RootElement.GetProperty("Models")[0].GetProperty("ModelId").GetString());
 
+            // Replace and restore the snapshot to exercise metadata updates in both directions.
             var replacement = configuration with { Models = [discovered with { Name = "Replacement", SupportsPriorityTier = false }] };
             await cache.SaveAsync(replacement, TestContext.Current.CancellationToken);
             var refreshed = Assert.IsType<OpenAiCodexModelConfiguration>(Assert.Single((await cache.LoadAsync(TestContext.Current.CancellationToken))!.Models));
@@ -253,6 +256,7 @@ public sealed class Plan50OpenAiCodexTests
             await cache.SaveAsync(configuration, TestContext.Current.CancellationToken);
             Assert.True(Assert.IsType<OpenAiCodexModelConfiguration>(Assert.Single((await cache.LoadAsync(TestContext.Current.CancellationToken))!.Models)).SupportsPriorityTier);
 
+            // Preserve the published snapshot when a subsequent save is already canceled.
             var previous = await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken);
             using var canceled = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
             await canceled.CancelAsync();
@@ -352,6 +356,8 @@ public sealed class Plan50OpenAiCodexTests
                 challenge,
                 new Uri($"http://localhost:1455/other?code=secret-code&state={challenge.State}"),
                 TestContext.Current.CancellationToken));
+
+            // Complete the valid callback after rejecting the state and redirect mismatches.
             await oauth.CompleteBrowserAsync(
                 challenge,
                 new Uri($"http://localhost:1455/auth/callback?code=secret-code&state={challenge.State}"),
@@ -503,6 +509,7 @@ public sealed class Plan50OpenAiCodexTests
                 document.RootElement.GetProperty("prompt_cache_key").GetString());
         }
 
+        // Reuse the request to exercise optional tool controls independently of response normalization.
         var ordinaryTool = Assert.Single(streamRequest.Tools) with { PreferStrictArguments = false };
         _ = await provider.StreamAsync(
             WithCapacity(streamRequest with { Tools = [ordinaryTool] }),
@@ -529,6 +536,7 @@ public sealed class Plan50OpenAiCodexTests
             handler.RequestBody ?? string.Empty,
             StringComparison.Ordinal);
 
+        // Remove explicit cache affinity to exercise the run-scoped fallback on the wire.
         var fallbackRunId = RunId.New();
         _ = await provider.StreamAsync(
             streamRequest with { RunId = fallbackRunId, CacheAffinityId = null },
@@ -997,6 +1005,8 @@ public sealed class Plan50OpenAiCodexTests
         });
         _ = await provider.StreamAsync(request, TestContext.Current.CancellationToken).ToListAsync(TestContext.Current.CancellationToken);
         using var first = JsonDocument.Parse(handler.RequestBody!);
+
+        // Refresh request-local context while retaining the reusable conversation prefix.
         var changed = WithCapacity(request with
         {
             Messages = [.. request.Messages.Take(4), Message(ModelMessageRole.HostContext, "governed-request-state", "fresh evidence"), request.Messages[^1]],
@@ -1012,6 +1022,8 @@ public sealed class Plan50OpenAiCodexTests
 
         Assert.Equal("developer", nextInput[4].GetProperty("role").GetString());
         Assert.DoesNotContain("old memory", next.RootElement.GetRawText(), StringComparison.Ordinal);
+
+        // Append a correlated tool exchange without replacing the refreshed request prefix.
         var continuation = WithCapacity(changed with
         {
             Messages =
@@ -1379,6 +1391,7 @@ public sealed class Plan50OpenAiCodexTests
                 throw new HttpRequestException(HttpRequestError.ConnectionError, "private detail");
             }
 
+            // Follow the pre-header failure with an interrupted body under the same retry budget.
             if (attempts == 2 || exhaustRetries)
             {
                 var prefix = reasoningOnly
@@ -1520,6 +1533,8 @@ public sealed class Plan50OpenAiCodexTests
             Messages = tool ? [new ModelMessage { Role = ModelMessageRole.Assistant, SectionId = "call", ToolCallId = "call-image", ToolName = "read_file", Content = [new ModelContentPart { Content = "{}" }] }, message] : [message],
             ResolveImageAsync = (_, _) => Task.FromResult<ReadOnlyMemory<byte>>(bytes),
         });
+
+        // Resolve the image through the provider's normal request serialization path.
         await foreach (var chunk in provider.StreamAsync(request, TestContext.Current.CancellationToken))
         {
             Assert.Null(chunk.Output);
@@ -1637,6 +1652,8 @@ public sealed class Plan50OpenAiCodexTests
             RetryPolicy = new ModelRetryPolicy { MaxAttempts = 2, Delay = TimeSpan.Zero },
         };
         profile = configureProfile?.Invoke(profile) ?? profile;
+
+        // Activate the discovered profile with the test transport and controllable retry clock.
         return registration.CreateProvider(new ModelProviderActivationContext
         {
             TimeProvider = new AdvancingTimeProvider(),
@@ -1679,6 +1696,8 @@ public sealed class Plan50OpenAiCodexTests
                 },
             ]
             : request.Messages;
+
+        // Estimate capacity with the same provider instructions attached to the outgoing request.
         var wireEstimate = ModelWireEstimator.Estimate(
             messages,
             request.Tools,

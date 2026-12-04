@@ -67,6 +67,7 @@ public sealed class RepositoryInstructionResolver : IRepositoryInstructionResolv
             relativeScope = string.Empty;
         }
 
+        // Read bounded hierarchical instructions in parent-to-child order without following links.
         var directories = BuildDirectoryChain(root, scope);
         var sources = new List<RepositoryInstructionSource>();
         long totalBytes = 0;
@@ -133,6 +134,7 @@ public sealed class RepositoryInstructionResolver : IRepositoryInstructionResolv
             }
         }
 
+        // Merge configured appends while requiring duplicate paths to agree with the hierarchical read.
         var sourcesByPath = sources.ToDictionary(source => source.RelativePath, PathComparer);
         foreach (var append in promptAppends.OrderBy(item => item.Position))
         {
@@ -162,6 +164,7 @@ public sealed class RepositoryInstructionResolver : IRepositoryInstructionResolv
             sourcesByPath.Add(relativePath, source);
         }
 
+        // Bind bundle identity to repository, scope, trust generation, and ordered source versions before cache reuse.
         var identityParts = new[]
         {
             "repository-instructions:v1",

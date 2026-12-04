@@ -99,6 +99,8 @@ internal sealed class SdkStdioTransport : IMcpTransport
                 client,
                 profile,
                 cancellationToken);
+
+            // Publish process and reader ownership only after initialization and capability discovery succeed.
             _client = client;
             _capabilityChanges = capabilityChanges;
             _process = process;
@@ -273,6 +275,7 @@ internal sealed class SdkStdioTransport : IMcpTransport
             }
         }
 
+        // Close protocol input and give the process only the shutdown time remaining after SDK cleanup.
         if (process is not null)
         {
             process.StandardInput.Close();
@@ -282,6 +285,7 @@ internal sealed class SdkStdioTransport : IMcpTransport
             completedWithinDeadline &= await StopProcessAsync(process, remaining, cancellationToken);
         }
 
+        // Retire the stderr reader after process shutdown, observing unfinished work beyond the caller's deadline.
         if (stderrLifetime is not null)
         {
             await stderrLifetime.CancelAsync();
@@ -339,6 +343,8 @@ internal sealed class SdkStdioTransport : IMcpTransport
                 })
             .Select(DiscoverFamilyAsync)
             .ToArray();
+
+        // Join family discovery before rejecting identity collisions across the combined inventory.
         var results = await Task.WhenAll(tasks);
         cancellationToken.ThrowIfCancellationRequested();
         var capabilities = results.SelectMany(result => result).ToArray();
@@ -417,6 +423,7 @@ internal sealed class SdkStdioTransport : IMcpTransport
             startInfo.ArgumentList.Add(argument);
         }
 
+        // Replace inherited process variables with the explicitly composed transport environment.
         startInfo.Environment.Clear();
         foreach (var pair in options.EnvironmentVariables
             ?? new Dictionary<string, string?>(StringComparer.Ordinal))
@@ -473,6 +480,7 @@ internal sealed class SdkStdioTransport : IMcpTransport
                     return;
                 }
 
+                // Keep draining oversized lines while retaining only their bounded prefix for sanitized logging.
                 foreach (var character in buffer.AsSpan(0, read))
                 {
                     if (character == '\n')

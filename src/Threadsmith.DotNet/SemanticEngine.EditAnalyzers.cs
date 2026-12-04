@@ -60,6 +60,8 @@ public sealed partial class SemanticEngine
             var queueMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var before = new List<EditAnalyzerProjectResult>();
             var after = new List<EditAnalyzerProjectResult>();
+
+            // Compare identical document groups, reusing only a matching baseline snapshot and execution policy.
             foreach (var group in ids.GroupBy(id => id.ProjectId))
             {
                 var scope = group.ToImmutableHashSet();
@@ -188,6 +190,8 @@ public sealed partial class SemanticEngine
             logAnalyzerExecutionTime: true,
             reportSuppressedDiagnostics: true));
         var analysisStarted = Stopwatch.GetTimestamp();
+
+        // Execute syntax and semantic actions for each complete selected document.
         foreach (var id in documents)
         {
             var document = project.GetDocument(id) ?? throw new InvalidOperationException("Analyzer document is unavailable.");
@@ -246,6 +250,7 @@ public sealed partial class SemanticEngine
             throw new AggregateException("Selected analyzer execution failed; no clean result is available.", failures);
         }
 
+        // Apply automatic reporting policy and bounded retention only after execution succeeds.
         SemanticLoadMetrics.EditAnalyzerPasses.Add(1);
         var unique = findings.Distinct().ToArray();
         var reportable = execution is null ? unique : [.. unique.Where(execution.ShouldReport)];

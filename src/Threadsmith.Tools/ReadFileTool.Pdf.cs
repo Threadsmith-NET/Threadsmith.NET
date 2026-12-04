@@ -34,6 +34,7 @@ public sealed partial class ReadFileTool
             throw new InvalidDataException("The PDF exceeds the configured read limit.");
         }
 
+        // Capture the admitted PDF bytes and reject growth beyond the captured length.
         stream.Position = 0;
         var bytes = new byte[(int)stream.Length];
         await stream.ReadExactlyAsync(bytes, cancellationToken);
@@ -45,6 +46,8 @@ public sealed partial class ReadFileTool
         var rendered = await PdfPageRenderer.RenderAsync(bytes, startPage, maximumPages, _limits, cancellationToken);
         var relative = GetDisplayPath(path, context.Invocation);
         var pages = new List<ImageArtifact>();
+
+        // Admit rendered pages as artifacts, retaining cleanup ownership until every page succeeds.
         try
         {
             foreach (var page in rendered.Pages)

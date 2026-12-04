@@ -91,6 +91,7 @@ public sealed class ExtensionGenerationReadOnlyViewTests
         Assert.Equal(firstId, view[0].Definition.Id);
         Assert.Same(second, view[1]);
         Assert.Same(third, view[2]);
+
         // The public property still returns the same cached wrapper instance.
         Assert.Same(view, generation.Tools);
     }
@@ -131,6 +132,7 @@ public sealed class ExtensionGenerationReadOnlyViewTests
         Assert.Empty(contributorsView);
         Assert.Empty(generation.Tools);
         Assert.Empty(generation.ModelPreferenceContributors);
+
         // The wrapper instances are stable after clearing; no snapshot was substituted.
         Assert.Same(toolsView, generation.Tools);
         Assert.Same(contributorsView, generation.ModelPreferenceContributors);

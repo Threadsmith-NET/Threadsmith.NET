@@ -41,6 +41,7 @@ public sealed partial class SourceEditApplicationTests
                 Assert.Equal(SourceEditStatus.Applied, applied.Status);
             }
 
+            // Hold another run's exact review while this run waits for edit admission.
             approvalEdit = fixture.Application.HandleAsync(fixture.Replace(earlierAppliedEdit ? "Changed" : "Example", "OtherRun", true), ct);
             await review.Task.WaitAsync(cancellationToken);
             var blockedEdit = fixture.Application.HandleAsync(fixture.Replace("Example", "NeverApplied", false) with { RunId = runId }, cancellationToken);

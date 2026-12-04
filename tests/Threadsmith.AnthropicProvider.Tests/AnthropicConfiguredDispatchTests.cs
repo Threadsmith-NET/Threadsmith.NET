@@ -61,10 +61,14 @@ public sealed class AnthropicConfiguredDispatchTests
             return Task.FromResult<string?>("resolved-fixture-key");
         },
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        // Freeze the admitted wire request before testing dispatch or post-preparation changes.
         var admitted = provider.Prepare(TestAnthropic.Request() with { StopOnUnconfirmedToolStream = cutoff is not null, SubmissionObserver = () => submissions++, Tools = [TestAnthropic.Tool()] });
         Assert.NotNull(admitted.Preparation);
         Assert.True(admitted.Preparation.RequiresInitialInstructionPrefix);
         var digest = admitted.Preparation.WireDigest;
+
+        // Distinguish pre-dispatch rejection from submitted cutoff and successful responses.
         if (changeRequest)
         {
             var changed = admitted with { Messages = [TestAnthropic.Message(ModelMessageRole.User, "current-user", "changed after admission")] };

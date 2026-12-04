@@ -151,6 +151,7 @@ public static class UserQuestionSurfaceTests
                 pending = surface.AskAsync(request with { RequestId = Guid.NewGuid() }, lifetime);
             }
 
+            // Release the retained map through either cancellation or explicit dismissal.
             var questionShown = backend.ExpectOutputAsync("The Assistant Has a Question");
             if (cancelMap)
             {

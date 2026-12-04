@@ -141,6 +141,7 @@ public sealed class Plan42NativeValidationToolTests
         Assert.Equal(ValidationAuthority.Exploratory, format.Authority);
         Assert.Single(query.Items);
 
+        // Check the model-facing projection separately from service arguments and diagnostic indexing.
         var toolExecution = await new DotNetBuildTool(service, TestPromptLoader.Instance).ExecuteAsync(
             new BuildToolRequest { TargetPath = "App.csproj" },
             CreateToolExecutionContext(repository.Path, runId),
@@ -226,6 +227,7 @@ public sealed class Plan42NativeValidationToolTests
             new DiagnosticQuery(),
             TestContext.Current.CancellationToken);
 
+        // Discover identical test names in both repositories to check repository-bound identities too.
         process.ResultFactory = null;
         process.Results.Enqueue(SuccessfulRequestResult("The following Tests are available:\n  Example.Tests.SharedTest"));
         process.Results.Enqueue(SuccessfulRequestResult("The following Tests are available:\n  Example.Tests.SharedTest"));

@@ -90,6 +90,7 @@ internal sealed class ThemeCommandContribution : IFrontendCommandContribution
             return FrontendCommandOutcome.Handled;
         }
 
+        // Save first so a persistence failure leaves the active selection unchanged.
         if (_preferenceStore is not null)
         {
             try
@@ -108,6 +109,7 @@ internal sealed class ThemeCommandContribution : IFrontendCommandContribution
             }
         }
 
+        // Activate the admitted selection and refresh the frontend after any required save succeeds.
         _ = _preferences.TrySelect(selectedTheme.Theme.Id, out _);
         await _applyTheme(selectedTheme, cancellationToken);
         var persistence = _preferenceStore is null ? string.Empty : " and saved as the default";

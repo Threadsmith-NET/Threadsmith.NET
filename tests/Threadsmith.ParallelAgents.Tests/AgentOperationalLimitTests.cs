@@ -182,6 +182,8 @@ public sealed partial class AgentOperationalLimitTests
         var ct = TestContext.Current.CancellationToken;
         var running = scheduler.RunAsync(plan, runner, ct);
         await runner.Started.Task.WaitAsync(ct);
+
+        // Expire the assignment only after the runner has entered its cancellable wait.
         clock.Advance(TimeSpan.FromSeconds(1));
         var outcome = Assert.Single(await running.WaitAsync(ct));
 

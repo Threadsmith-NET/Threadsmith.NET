@@ -23,6 +23,7 @@ internal static class AnthropicRequestMapper
     /// <summary>Provides the bounded native protocol operation or metadata for this adapter.</summary>
     internal static JsonObject CreateBody(ModelStreamRequest request, ModelProfile profile, AnthropicModelCompatibility compatibility)
     {
+        // Admit profile authority and image policy before constructing native request fields.
         ValidateRequest(request, profile, compatibility);
         ModelImages.Validate(request, profile);
         var body = new JsonObject
@@ -31,10 +32,14 @@ internal static class AnthropicRequestMapper
             ["max_tokens"] = request.MaximumOutputTokens ?? profile.EffectiveRequestOutputTokenReserve,
             ["stream"] = true,
         };
+
+        // Collect visible system/developer sections only from the initial instruction prefix.
         var names = ModelToolWireNameMap.Create(request.Tools);
         var system = new JsonArray();
         var sections = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         var initial = true;
+
+        // Preserve canonical section order while rejecting instructions after ordinary history.
         foreach (var message in request.Messages)
         {
             if (!message.Content.Any(part => part.IsModelVisible))
@@ -58,6 +63,7 @@ internal static class AnthropicRequestMapper
             sections[message.SectionId] = block;
         }
 
+        // Add provider instructions only when no conflicting canonical section already exists.
         if (request.ProviderInstructions is { Content.Length: > 0 } instructions)
         {
             var existing = request.Messages.Where(message => message.SectionId == instructions.SectionId).ToArray();
@@ -81,6 +87,7 @@ internal static class AnthropicRequestMapper
             body["system"] = system;
         }
 
+        // Project conversation chronology and the admitted thinking/structured-output contract.
         var messageBlocks = new Dictionary<int, JsonObject>();
         body["messages"] = CreateMessages(request, names, messageBlocks);
         var output = new JsonObject();
@@ -96,6 +103,7 @@ internal static class AnthropicRequestMapper
             output["format"] = new JsonObject { ["type"] = "json_schema", ["schema"] = projected };
         }
 
+        // Apply tool grammar limits before attaching cache controls to native block locations.
         AddTools(body, request, compatibility, names, output);
         if (output.Count > 0)
         {
@@ -120,10 +128,13 @@ internal static class AnthropicRequestMapper
 
     private static JsonArray CreateMessages(ModelStreamRequest request, ModelToolWireNameMap names, Dictionary<int, JsonObject> messageBlocks)
     {
+        // Validate retained history and index private assistant responses by model round.
         var messages = new JsonArray();
         var replay = request.TransientState?.Responses.ToDictionary(item => item.Binding.ModelRound) ?? [];
         request.TransientState?.ValidateHistory(request);
         var usedReplay = new HashSet<int>();
+
+        // Preserve chronological replay and ordinary messages without duplicating assistant rounds.
         for (var messageIndex = 0; messageIndex < request.Messages.Count; messageIndex++)
         {
             var message = request.Messages[messageIndex];
@@ -138,6 +149,7 @@ internal static class AnthropicRequestMapper
                 throw new ModelProviderException("Anthropic active continuation lost its private response; start a fresh turn.");
             }
 
+            // Revalidate private payload integrity and preceding history before copying its assistant tree.
             if (message.Role == ModelMessageRole.Assistant && message.ModelRound is { } round && replay.TryGetValue(round, out var envelope))
             {
                 if (usedReplay.Add(round))
@@ -187,6 +199,7 @@ internal static class AnthropicRequestMapper
                 continue;
             }
 
+            // Translate visible history and correlate tool results to their original wire identities.
             var content = message.GetModelVisibleContent();
             var role = message.Role == ModelMessageRole.Assistant ? "assistant" : "user";
             JsonObject block;
@@ -215,6 +228,7 @@ internal static class AnthropicRequestMapper
                     : content);
             }
 
+            // Retain the final native block for cache placement and merge consecutive equal roles.
             var addedBlocks = message.Role == ModelMessageRole.User && message.Content.Any(part => part.IsModelVisible && part.Image is not null)
                 ? ImageContent(request, message).Select(node => (JsonObject)(node?.DeepClone() ?? throw new ModelProviderException("Missing image block."))).ToArray()
                 : [block];
@@ -239,6 +253,7 @@ internal static class AnthropicRequestMapper
             }
         }
 
+        // Require every retained round to appear in history and a visible initial user message.
         if (usedReplay.Count != replay.Count)
         {
             throw new ModelProviderException("Anthropic private response has no chronological history position.");
@@ -268,6 +283,7 @@ internal static class AnthropicRequestMapper
 
     private static void ValidateToolChronology(JsonArray messages)
     {
+        // Track outstanding calls and require their complete result set in the next user message.
         var usedIds = new HashSet<string>(StringComparer.Ordinal);
         var pending = new List<string>();
         foreach (var message in messages.OfType<JsonObject>())
@@ -298,6 +314,7 @@ internal static class AnthropicRequestMapper
                 throw new ModelProviderException("Anthropic tool result has no preceding assistant call.");
             }
 
+            // Register each new tool identity once for the next result boundary.
             foreach (var tool in blocks.OfType<JsonObject>().Where(block => block["type"]?.GetValue<string>() == "tool_use"))
             {
                 var id = tool["id"]?.GetValue<string>();
@@ -310,6 +327,7 @@ internal static class AnthropicRequestMapper
             }
         }
 
+        // Do not submit a request that ends inside an incomplete tool boundary.
         if (pending.Count != 0)
         {
             throw new ModelProviderException("Anthropic request ends before required tool results; complete the host tool boundary first.");
@@ -375,6 +393,7 @@ internal static class AnthropicRequestMapper
             body["thinking"] = thinking;
         }
 
+        // Apply sampling only when compatible with the selected thinking mode.
         if (profile.Temperature is { } temperature)
         {
             if (temperature is < 0 or > 1 || (request.ReasoningLevel != ReasoningLevel.None && temperature != 1))
@@ -393,10 +412,13 @@ internal static class AnthropicRequestMapper
             return;
         }
 
+        // Share native strict-tool and union allowances with the required output contract.
         var canonical = ModelToolCanonicalizer.Canonicalize(request.Tools);
         var tools = new JsonArray();
         var strictCount = 0;
         var unionCount = AnthropicStrictSchema.CountUnions(output);
+
+        // Prefer strict schemas only within the reviewed per-request grammar limits.
         foreach (var tool in canonical)
         {
             var schema = JsonNode.Parse(tool.ArgumentsJsonSchema) as JsonObject
@@ -420,6 +442,7 @@ internal static class AnthropicRequestMapper
             tools.Add(item);
         }
 
+        // Publish the canonical inventory and optional host parallel-call restriction.
         body["tools"] = tools;
         if (request.AllowMultipleToolCalls is { } multiple)
         {
@@ -434,6 +457,7 @@ internal static class AnthropicRequestMapper
             return;
         }
 
+        // Resolve admitted host boundaries to distinct native targets within the four-marker ceiling.
         var locations = new HashSet<JsonObject>(ReferenceEqualityComparer.Instance);
         foreach (var breakpoint in request.CachePlan.Breakpoints)
         {

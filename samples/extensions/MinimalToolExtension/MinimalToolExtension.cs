@@ -66,12 +66,16 @@ public sealed class EchoToolCapability : IToolCapability
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolId);
         ArgumentException.ThrowIfNullOrWhiteSpace(capabilityId);
+
+        // Describe the registered capability independently of its tool-definition identity.
         Descriptor = new CapabilityDescriptor
         {
             Id = capabilityId,
             Kind = CapabilityKind.Tool,
             DisplayName = "Sample Echo",
         };
+
+        // Advertise read-only schemas and bounded execution through the extension contract.
         Definition = new ExtensionToolDefinition
         {
             Id = toolId,
@@ -127,6 +131,8 @@ public sealed class EchoToolCapability : IToolCapability
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(argumentsJson);
+
+        // Translate malformed JSON into a host-owned failure result without invoking the tool body.
         EchoInput input;
         try
         {
@@ -142,6 +148,7 @@ public sealed class EchoToolCapability : IToolCapability
             });
         }
 
+        // Return the echoed value with extension provenance using only contract-owned result types.
         var output = new EchoOutput { Message = input.Message };
         var resultJson = JsonSerializer.Serialize(output);
         return Task.FromResult(new ExtensionToolResult
@@ -169,6 +176,7 @@ public sealed class SampleModelPreferenceContributor : IModelPreferenceContribut
         string workloadName,
         CancellationToken cancellationToken = default)
     {
+        // Describe an advisory preference without selecting or creating a model provider.
         var hint = new ExtensionModelPreferenceHint
         {
             WorkloadName = workloadName,
@@ -176,6 +184,8 @@ public sealed class SampleModelPreferenceContributor : IModelPreferenceContribut
             Priority = 10,
             Rationale = "Sample extension prefers the fast profile for general and planning work.",
         };
+
+        // Offer the hint only for the workloads supported by this sample contributor.
         IReadOnlyList<ExtensionModelPreferenceHint> hints = workloadName is "General" or "Planning"
             ? [hint]
             : [];

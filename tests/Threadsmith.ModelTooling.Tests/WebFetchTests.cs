@@ -1124,6 +1124,8 @@ public sealed class WebFetchTests
         var second = router.RequestApprovalAsync(secondRequest);
         Assert.False(second.IsCompleted);
         var callsBeforeRelease = order.Count;
+
+        // Release the first handler only after the second approval request is waiting.
         releaseFirst.TrySetResult();
         var outcomes = await Task.WhenAll(first, second).WaitAsync(TestContext.Current.CancellationToken);
 
@@ -1291,6 +1293,8 @@ public sealed class WebFetchTests
         Assert.True(authority.IsActive("web_fetch", context.SessionId, context.RunId));
         Assert.Throws<WebFetchException>(() => authority.Resolve(context, new WebFetchRequest { Reference = consumed }));
         Assert.Throws<WebFetchException>(() => authority.Resolve(context, new WebFetchRequest { Reference = expired }));
+
+        // End the run to revoke hostname authority independently of opaque-reference expiry.
         authority.RevokeRun(context.SessionId, context.RunId);
         Assert.False(authority.HasSearchHostGrant(context, "https://example.com/another"));
         Assert.False(authority.IsActive("web_fetch", context.SessionId, context.RunId));
@@ -1439,6 +1443,7 @@ public sealed class WebFetchTests
         Assert.False(authority.HasHostGrant(next, "https://proposed.example.other.test/page"));
         Assert.Equal(outcome == DirectFetchApprovalOutcome.ApprovedForUser, File.Exists(configurationPath));
 
+        // Reset transient authority before comparing session approval with the durable user grant.
         authority.RevokeAll();
         var otherSession = next with { SessionId = SessionId.New() };
         Assert.Equal(outcome == DirectFetchApprovalOutcome.ApprovedForUser, authority.HasHostGrant(otherSession, request.Reference));
@@ -1526,6 +1531,7 @@ public sealed class WebFetchTests
         Assert.Equal(WebFetchSourceKind.UserAllowedHost, resolved.SourceKind);
         Assert.True(restored.IsActive("web_fetch", context.SessionId, context.RunId));
 
+        // Remove the persisted allowlist to verify the restored authority observes live revocation.
         await File.WriteAllTextAsync(path, "{}");
         Assert.False(restored.HasHostGrant(context, "https://approved.example/page"));
         Assert.False(restored.IsActive("web_fetch", context.SessionId, context.RunId));

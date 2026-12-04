@@ -45,6 +45,8 @@ public sealed class SkillApplication :
         ArgumentNullException.ThrowIfNull(workflows);
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(installer);
+
+        // Capture the shared catalog, verification, external policy, workflow, and persistence boundaries.
         _catalog = catalog;
         _verifier = verifier;
         _policy = policy;
@@ -70,6 +72,8 @@ public sealed class SkillApplication :
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Restore persisted availability through the ordinary metadata-listing boundary.
         var candidates = _catalog.Search(command.Query);
         var restored = new SkillCatalogCandidate[candidates.Count];
         for (var index = 0; index < candidates.Count; index++)
@@ -141,6 +145,8 @@ public sealed class SkillApplication :
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Refuse policy changes for package bytes that are invalid or revoked.
         var candidate = await ResolveAsync(command.Selector, cancellationToken);
         var exact = await _verifier.VerifyAsync(candidate, cancellationToken);
         if (exact.Verification is SkillVerificationState.Invalid or SkillVerificationState.Revoked)
@@ -149,6 +155,7 @@ public sealed class SkillApplication :
             return Update(exact);
         }
 
+        // Apply exact-package policy, then reverify and publish current availability.
         await _policy.SetEnabledAsync(exact, command.Enabled, cancellationToken);
         var verified = await _verifier.VerifyAsync(exact, cancellationToken);
         await RecordVerificationAsync(verified, cancellationToken);
@@ -161,6 +168,8 @@ public sealed class SkillApplication :
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Install through package verification before refreshing catalog metadata.
         var installedPath = await _installer.InstallArchiveAsync(
             command.ArchivePath,
             _verifier,
@@ -168,11 +177,15 @@ public sealed class SkillApplication :
             command.Source,
             cancellationToken);
         _ = await _catalog.RefreshAsync(cancellationToken);
+
+        // Locate the installed package by its platform-appropriate root identity.
         var pathComparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
         var installed = _catalog.Snapshot.Candidates.Single(candidate =>
             string.Equals(candidate.Provenance.PackageRoot, installedPath, pathComparison));
+
+        // Explicitly enable and reverify the installed identity before publishing its availability.
         await _policy.SetEnabledAsync(installed, enabled: true, cancellationToken);
         var verified = await _verifier.VerifyAsync(installed, cancellationToken);
         await RecordVerificationAsync(verified, cancellationToken);
@@ -185,6 +198,8 @@ public sealed class SkillApplication :
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Preserve packages retained by exact pins or active workflow references.
         var candidate = _catalog.Resolve(command.Selector);
         var pin = await _state.GetPinAsync(
             candidate.Metadata.SkillId,
@@ -196,6 +211,7 @@ public sealed class SkillApplication :
                 "Pinned packages and packages retained by active workflows cannot be uninstalled.");
         }
 
+        // Refresh discovery only after the installer confirms removal.
         var removed = await _installer.UninstallAsync(candidate, cancellationToken);
         if (removed)
         {
@@ -211,6 +227,8 @@ public sealed class SkillApplication :
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Resolve and verify enabled package bytes before fixing their identity as a durable pin.
         var candidate = await ResolveAsync(command.Selector, cancellationToken);
         var verified = await _verifier.VerifyAsync(candidate, cancellationToken);
         if (!verified.Enabled)
@@ -218,6 +236,7 @@ public sealed class SkillApplication :
             throw new UnauthorizedAccessException("Only an enabled verified package may be pinned.");
         }
 
+        // Persist verification and the exact pin before projecting the updated candidate.
         await RecordVerificationAsync(verified, cancellationToken);
         await _state.SavePinAsync(
             verified.Metadata.SkillId,
@@ -340,11 +359,13 @@ public sealed class SkillApplication :
             return false;
         }
 
+        // Always consider unverified maintained packages for ordinary availability restoration.
         if (candidate.Provenance.Scope == SkillScope.Maintained)
         {
             return true;
         }
 
+        // Zero-digest compatibility metadata needs a persisted selector hint for its identity prefix.
         var selectorPrefix = SkillPolicyIdentity.FormatSelectorPrefix(candidate);
         if (CompatibleSkillCatalog.IsClaude(candidate))
         {
@@ -353,6 +374,7 @@ public sealed class SkillApplication :
                     || policy.DisabledSelectors.Any(selector => selector.StartsWith(selectorPrefix, StringComparison.Ordinal)));
         }
 
+        // Native metadata uses exact selector or digest/publisher/source policy tuples.
         var selector = SkillPolicyIdentity.FormatSelector(candidate);
         var allowlistEntry = SkillPolicyIdentity.FormatAllowlistEntry(candidate);
         return policy.EnabledSelectors.Contains(selector)

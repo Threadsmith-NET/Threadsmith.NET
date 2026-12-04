@@ -37,11 +37,15 @@ public static class OpenAiCompatibleCacheTests
             Tools = [new ModelToolDefinition { Name = "read", Description = "Synthetic read", ArgumentsJsonSchema = "{\"type\":\"object\",\"properties\":{}}" }],
         };
         _ = await provider.StreamAsync(request, TestContext.Current.CancellationToken).ToListAsync(TestContext.Current.CancellationToken);
+
+        // Refresh request-local evidence while retaining the reusable conversation prefix.
         var changed = request with
         {
             Messages = [.. request.Messages.Take(4), Message(ModelMessageRole.HostContext, "governed-request-state", "fresh evidence"), request.Messages[^1]],
         };
         _ = await provider.StreamAsync(changed, TestContext.Current.CancellationToken).ToListAsync(TestContext.Current.CancellationToken);
+
+        // Append a correlated tool exchange to the refreshed request without rewriting its prefix.
         var continued = changed with
         {
             Messages =

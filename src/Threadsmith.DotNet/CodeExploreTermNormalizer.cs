@@ -123,6 +123,7 @@ internal static class CodeExploreTermNormalizer
             }
         }
 
+        // Filter short variants and retain deterministic evidence-strength ordering after all suffix rules.
         return variants
             .Where(item => item.Key.Length >= MinimumTermLength)
             .Select(item => new CodeExploreTermVariant(item.Key, item.Value))

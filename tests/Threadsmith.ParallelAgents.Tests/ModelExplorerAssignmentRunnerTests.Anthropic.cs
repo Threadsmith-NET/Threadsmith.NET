@@ -29,46 +29,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var evidence = new EvidenceStore(events, sanitizer);
         var tool = new InspectMetadataTool();
         var registry = new ToolRegistry([tool]);
-        var configuration = new AnthropicProviderConfiguration
-        {
-            Id = "native-child",
-            Name = "Native child fixture",
-            SecretKeyReference = "secrets:fixture",
-            Models =
-            [
-                new AnthropicModelConfiguration
-                {
-                    Id = ModelProfileId.New(),
-                    Name = "Native child model",
-                    ModelId = "claude-fixture",
-                    ContextWindow = 200_000,
-                    MaximumOutputTokens = 8192,
-                    RequestOutputTokenReserve = 4096,
-                    Capabilities = new ModelCapabilitySet { Streaming = true, ToolCalls = true, StructuredOutput = true },
-                    SensitiveDataPolicy = ModelSensitiveDataPolicy.Allowed,
-                    DefaultReasoningLevel = ReasoningLevel.Low,
-                    SupportedReasoningLevels = [ReasoningLevel.None, ReasoningLevel.Low],
-                    Compatibility = new AnthropicModelCompatibility
-                    {
-                        ModelId = "claude-fixture",
-                        ThinkingMode = AnthropicThinkingMode.Adaptive,
-                        SupportsReasoningOff = true,
-                        AdaptiveEffortLevels = [ReasoningLevel.Low],
-                        SupportsStrictSchemas = true,
-                        Prices = new AnthropicModelPrices
-                        {
-                            InputPerMillionTokens = 2,
-                            CacheWritePerMillionTokens = 2.5m,
-                            CacheReadPerMillionTokens = 0.2m,
-                            OutputPerMillionTokens = 10,
-                        },
-                    },
-                },
-            ],
-        };
-        var catalog = new EffectiveModelProviderCatalog(
-            new ModelProviderCatalogConfiguration { Providers = [configuration] },
-            new ModelProviderRegistry([new AnthropicProviderRegistration()]));
+        var catalog = CreateNativeChildCatalog();
         var profile = Assert.Single(catalog.ModelCatalog.Profiles);
         using var handler = new NativeChildHandler(tool.Definition.Id);
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
@@ -99,6 +60,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             .Where(block => block.GetProperty("type").GetString() == "tool_result");
         Assert.Equal(["native_one", "native_two"], results.Select(block => block.GetProperty("tool_use_id").GetString()));
 
+        // Check that the next continuation preserves the earlier replay before appending its new round.
         var finalReplay = handler.Requests[2].GetProperty("messages").EnumerateArray()
             .Where(message => message.GetProperty("role").GetString() == "assistant").ToArray();
         Assert.Equal(2, finalReplay.Length);
@@ -109,10 +71,58 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             .GetProperty("content").EnumerateArray()
             .Where(block => block.GetProperty("type").GetString() == "tool_result");
         Assert.Equal("native_third", Assert.Single(finalResults).GetProperty("tool_use_id").GetString());
+
+        // Inspect public outcomes and events separately from the private wire replay.
         Assert.DoesNotContain("private-child", JsonSerializer.Serialize(outcome), StringComparison.Ordinal);
         Assert.NotEmpty(observed);
         Assert.All(observed, item => Assert.DoesNotContain(
             "private-child", JsonSerializer.Serialize(item, item.GetType()), StringComparison.Ordinal));
+    }
+
+    private static EffectiveModelProviderCatalog CreateNativeChildCatalog(int contextWindow = 200_000)
+    {
+        var configuration = new AnthropicProviderConfiguration
+        {
+            Id = "native-child",
+            Name = "Native child fixture",
+            SecretKeyReference = "secrets:fixture",
+            Models =
+            [
+                new AnthropicModelConfiguration
+                {
+                    Id = ModelProfileId.New(),
+                    Name = "Native child model",
+                    ModelId = "claude-fixture",
+                    ContextWindow = contextWindow,
+                    MaximumOutputTokens = 8192,
+                    RequestOutputTokenReserve = 4096,
+                    Capabilities = new ModelCapabilitySet { Streaming = true, ToolCalls = true, StructuredOutput = true },
+                    SensitiveDataPolicy = ModelSensitiveDataPolicy.Allowed,
+                    DefaultReasoningLevel = ReasoningLevel.Low,
+                    SupportedReasoningLevels = [ReasoningLevel.None, ReasoningLevel.Low],
+                    Compatibility = new AnthropicModelCompatibility
+                    {
+                        ModelId = "claude-fixture",
+                        ThinkingMode = AnthropicThinkingMode.Adaptive,
+                        SupportsReasoningOff = true,
+                        AdaptiveEffortLevels = [ReasoningLevel.Low],
+                        SupportsStrictSchemas = true,
+                        Prices = new AnthropicModelPrices
+                        {
+                            InputPerMillionTokens = 2,
+                            CacheWritePerMillionTokens = 2.5m,
+                            CacheReadPerMillionTokens = 0.2m,
+                            OutputPerMillionTokens = 10,
+                        },
+                    },
+                },
+            ],
+        };
+
+        // Activate the configured native provider against the scripted transport.
+        return new EffectiveModelProviderCatalog(
+            new ModelProviderCatalogConfiguration { Providers = [configuration] },
+            new ModelProviderRegistry([new AnthropicProviderRegistration()]));
     }
 
     private sealed class NativeChildHandler : HttpMessageHandler

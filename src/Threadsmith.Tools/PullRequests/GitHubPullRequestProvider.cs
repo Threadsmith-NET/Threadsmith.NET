@@ -78,6 +78,7 @@ public sealed class GitHubPullRequestProvider : PullRequestProvider
             yield break;
         }
 
+        // Retrieve the provider's raw PR comparison only after the file inventory is complete.
         await foreach (var page in ReadDiffAsync(target, target.ApiPath, "application/vnd.github.diff", options, cancellationToken))
         {
             yield return page;

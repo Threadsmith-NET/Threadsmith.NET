@@ -79,6 +79,7 @@ public static class McpProfileConfigurationLoader
             return "trusted-host";
         }
 
+        // Classify the highest-precedence provider supplying this key without retaining its source path.
         foreach (var provider in root.Providers.Reverse())
         {
             if (!provider.TryGet(key, out _))
@@ -233,6 +234,7 @@ public static class McpProfileConfigurationLoader
                 + McpOAuthClientMetadataDocumentUri.Requirements + ".");
         }
 
+        // Admit client identity and logical secret references before constructing the OAuth options.
         var clientId = NormalizeOptional(section["clientId"]);
         var clientSecret = NormalizeOptional(section["clientSecret"]);
         if (clientSecret?.StartsWith("secrets:", StringComparison.OrdinalIgnoreCase) == false)

@@ -418,6 +418,7 @@ public sealed class SecretResolver : ISecretResolver
                     continue;
                 }
 
+                // Bound each eligible provider attempt independently while preserving caller cancellation.
                 eligible = true;
                 SecretProviderResult result;
                 using var attemptCancellationDeadline = new CancellationTokenSource(request.ProviderTimeout, _timeProvider);
@@ -449,6 +450,7 @@ public sealed class SecretResolver : ISecretResolver
                     };
                 }
 
+                // Admit only safe diagnostics and bounded values from the provider result.
                 var diagnosticCode = IsSafeDiagnosticToken(result.DiagnosticCode)
                     ? result.DiagnosticCode
                     : "invalid-provider-diagnostic";
@@ -687,6 +689,7 @@ public sealed class RepositoryFileSecretProvider : JsonFileSecretProvider
             return Failure(SecretResolutionFailure.UnsafeStore, "repository-path-rejected");
         }
 
+        // Prove the store and its ancestors are untracked before requiring effective ignore coverage.
         using var validationCancellationDeadline = new CancellationTokenSource(request.ProviderTimeout, _timeProvider);
         using var validationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, validationCancellationDeadline.Token);
         var relative = Path.GetRelativePath(RepositoryRoot, StorePath).Replace('\\', '/');
@@ -927,6 +930,7 @@ public abstract class JsonFileSecretProvider : ISecretProvider
                 return Failure(SecretResolutionFailure.MalformedStore, "invalid-duplicate-or-excessive-content");
             }
 
+            // Resolve the exact logical path only after validating the complete store for duplicate names and bounds.
             var path = request.Reference.CanonicalName.Split(':');
             var current = document.RootElement;
             foreach (var segment in path)

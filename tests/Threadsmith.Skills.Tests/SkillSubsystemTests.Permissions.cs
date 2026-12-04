@@ -189,6 +189,8 @@ public sealed partial class SkillSubsystemTests
             ],
         };
         await state.SaveCheckpointAsync(checkpoint, expectedVersion: null);
+
+        // Restore the saved workflow under tighter live tool authority than its checkpoint captured.
         var context = PermissionContext() with { AllowedToolIds = ["invoke_skill"] };
         var tool = new PermissionProbeTool();
         var model = new PermissionModelProvider();

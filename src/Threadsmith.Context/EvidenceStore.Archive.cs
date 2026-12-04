@@ -188,6 +188,7 @@ public sealed partial class EvidenceStore
                 return null;
             }
 
+            // Hydrate the admitted descriptor through bounded pages, checking size and cursor progress.
             var content = new StringBuilder();
             var line = 1;
             var column = 1;
@@ -321,6 +322,7 @@ public sealed partial class EvidenceStore
                     prepared[index] = ApplyConflict(prepared[index], observations[index].Conflicting);
                 }
 
+                // Reconcile displaced archive records before comparing the batch with resident versions.
                 await ReconcileArchivedBatchAsync(_archive, prepared, observations, working, cancellationToken);
                 for (var index = 0; index < prepared.Length; index++)
                 {
@@ -336,6 +338,7 @@ public sealed partial class EvidenceStore
                     working[(incoming.SessionId, incoming.EvidenceId)] = incoming;
                 }
 
+                // Activate staged bodies, then apply invalidations queued during I/O before resident publication.
                 await _archive.ActivateEvidenceAsync(stageId, cancellationToken);
                 List<Evidence> updates = [];
                 lock (_gate)

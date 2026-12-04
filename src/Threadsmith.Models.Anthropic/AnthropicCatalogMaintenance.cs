@@ -29,6 +29,8 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
         _httpClient = httpClient;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _cacheDirectory = Path.GetFullPath(cacheDirectory);
+
+        // Seed process-local status from immutable startup acquisition evidence.
         foreach (var provider in _providers.Values)
         {
             if (provider.CatalogSnapshot is { } snapshot)
@@ -47,6 +49,7 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
         TimeProvider? timeProvider = null,
         CancellationToken cancellationToken = default)
     {
+        // Admit the inert trusted descriptor before resolving any credential or metadata.
         timeProvider ??= TimeProvider.System;
         AnthropicCatalogHydrator.ValidateDescriptor(provider);
         if (provider.Models.Count != 0)
@@ -61,6 +64,7 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
             return Unavailable(provider, "disabled by trusted provider policy");
         }
 
+        // Resolve credentials only through the supplied privileged boundary.
         var reference = provider.SecretKeyReference ?? throw new InvalidOperationException("Validated secret reference is missing.");
         var key = await resolveSecret(reference, cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(key))
@@ -68,6 +72,7 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
             return Unavailable(provider, "credential unavailable");
         }
 
+        // Load a validated cache opportunistically without preventing authenticated acquisition.
         AnthropicModelCatalogCache? cache = null;
         AnthropicModelCatalogCacheEntry? cached = null;
         try
@@ -80,12 +85,14 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
             // Cache failures are a defined cache miss; authenticated acquisition may still succeed.
         }
 
+        // Reuse fresh metadata without claiming this process has authenticated account access.
         var fresh = cached is not null && timeProvider.GetUtcNow() - cached.FetchedAt < TimeSpan.FromSeconds(provider.ResourceLimits.MetadataCacheLifetimeSeconds);
         if (fresh && cached is not null)
         {
             return Hydrate(provider, cached.Models, new AnthropicCatalogSnapshot { FetchedAt = cached.FetchedAt, Status = "fresh cached metadata; account access not yet verified in this process" });
         }
 
+        // Acquire a complete snapshot; permit stale fallback only for transient discovery failure.
         try
         {
             var models = await DiscoverAsync(httpClient, key, provider.ResourceLimits, timeProvider, cancellationToken).ConfigureAwait(false);
@@ -124,6 +131,8 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
         var provider = GetProvider(providerId);
         var reference = provider.SecretKeyReference ?? throw new InvalidOperationException("Configured secret reference is missing.");
         var secret = await _resolveSecret(reference, cancellationToken).ConfigureAwait(false);
+
+        // Combine current credential availability with retained evidence and published selection.
         var snapshot = _latest.TryGetValue(provider.Id, out var latest) ? latest
             : new AnthropicCatalogSnapshot { Status = "metadata unavailable" };
         var hasCredential = !string.IsNullOrWhiteSpace(secret);
@@ -153,6 +162,7 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
             return new ModelCatalogRefreshResult { ProviderId = provider.Id, Status = "credential unavailable" };
         }
 
+        // Persist refreshed metadata and status without replacing the published startup catalog.
         try
         {
             var cache = AnthropicModelCatalogCache.ForProvider(_cacheDirectory, provider.Id, provider.ResourceLimits, _timeProvider);
@@ -164,6 +174,8 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
                 FetchedAt = fetchedAt,
                 Status = "metadata refreshed; restart required to rebuild model selection",
             });
+
+            // Publish refreshed process evidence only after the cache write outcome is known.
             var snapshot = hydrated.CatalogSnapshot ?? throw new InvalidOperationException("Hydrated catalog evidence is missing.");
             if (!await TryStoreAsync(cache, provider.Id, reference, models, fetchedAt, cancellationToken).ConfigureAwait(false))
             {

@@ -61,6 +61,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 nameof(profile));
         }
 
+        // Retain the validated profile, transport, and protocol-specific settings.
         _httpClient = httpClient;
         _maximumStreamedCharacters = maximumStreamedCharacters;
         _profile = profile;
@@ -76,6 +77,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
         ModelStreamRequest request,
         CancellationToken cancellationToken = default)
     {
+        // Admit the request against this adapter's selected identity and capabilities.
         ArgumentNullException.ThrowIfNull(request);
         if (request.ResolvedProfileId is { } resolvedProfileId
             && resolvedProfileId != _profile.Id)
@@ -104,6 +106,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 $"Model profile '{_profile.Name}' prohibits sensitive request content.");
         }
 
+        // Resolve the output ceiling before entering the asynchronous transport lifecycle.
         var maximumOutputTokens = request.MaximumOutputTokens ?? DefaultOutputCeiling;
         if (maximumOutputTokens <= 0 || maximumOutputTokens > _profile.MaximumOutputTokens)
         {
@@ -187,6 +190,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
         int maximumOutputTokens,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        // Bind the selected profile and validate retained private replay capacity.
         request = request with { ResolvedProfileId = request.ResolvedProfileId ?? _profile.Id };
         if (!SupportsReasoningReplay && request.TransientState is { HasResponses: true })
         {
@@ -200,6 +204,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             throw new ModelProviderException("Private reasoning replay exceeds the selected context window.");
         }
 
+        // Resolve images and create shared naming and cancellation state for all attempts.
         request = await ModelImages.ResolveAsync(request, _profile, cancellationToken);
         var canonicalTools = ModelToolCanonicalizer.Canonicalize(request.Tools);
         var toolNameMap = ModelToolWireNameMap.Create(canonicalTools);
@@ -210,6 +215,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
             : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineCancellation.Token);
 
+        // Reuse one wire projection while shared resilience controls attempt delivery.
         var requestContent = CreateRequestContent(request, maximumOutputTokens, canonicalTools, toolNameMap);
         ModelUsage? interruptedUsage = null;
         await foreach (var chunk in ModelStreamResilience.ExecuteAsync(
@@ -220,6 +226,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
 
         async IAsyncEnumerable<ModelChunk> SendAttemptAsync(int attempt, [EnumeratorCancellation] CancellationToken token)
         {
+            // Own one HTTP request per attempt and retain earlier interrupted accounting.
             var previousUsage = interruptedUsage;
             using var message = new HttpRequestMessage(HttpMethod.Post, _profile.Endpoint);
             if (!string.IsNullOrWhiteSpace(_apiKey))
@@ -235,6 +242,8 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             message.Content = new ReadOnlyMemoryContent(requestContent);
             message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
             HttpResponseMessage response;
+
+            // Observe submission and distinguish deadline expiry from transient transport failure.
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -260,6 +269,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 throw new TransientModelException($"Model endpoint transport remained unavailable after {attempt} attempts.", exception);
             }
 
+            // Admit the HTTP status and consume the stream within response ownership.
             using (response)
             {
                 if (!response.IsSuccessStatusCode)
@@ -279,6 +289,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                     throw new ModelProviderException(ProviderErrorDetails.PreferMessage(details, $"Model endpoint rejected the request with HTTP {(int)statusCode}."));
                 }
 
+                // Translate connection failures while forwarding validated response chunks.
                 await using var chunks = ReadResponseAsync(
                     response, request, canonicalTools, toolNameMap, maximumOutputTokens, requestCancellation, token).GetAsyncEnumerator(token);
                 while (true)
@@ -301,6 +312,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                         yield break;
                     }
 
+                    // Publish cumulative usage rather than dropping costs from prior attempts.
                     var chunk = chunks.Current;
                     if (chunk.Usage is { } usage)
                     {
@@ -324,6 +336,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
         CancellationTokenSource requestCancellation,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        // Classify stream-opening cancellation before taking ownership of the reader.
         Stream stream;
         try
         {
@@ -336,6 +349,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 : new TransientModelException("Model endpoint transport was cancelled while opening the response stream.", exception);
         }
 
+        // Keep all per-response accumulation inside the stream and reader lifetime.
         await using (stream)
         using (var reader = new StreamReader(stream, Encoding.UTF8))
         {
@@ -349,6 +363,8 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             var orphanedToolArguments = false;
             var completed = false;
             var receivedDone = false;
+
+            // Guard interrupted responses from releasing an unconfirmed tool batch.
             void RejectUnconfirmedTools()
             {
                 if (request.StopOnUnconfirmedToolStream && toolCalls.Count != 0)
@@ -357,12 +373,15 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 }
             }
 
+            // Retain private reasoning and correlated calls until terminal accounting is final.
             string? terminalReason = null;
             var reasoningState = CreateReasoningAccumulator();
             var replayReasoning = SupportsReasoningReplay ? new StringBuilder() : null;
             var replayText = SupportsReasoningReplay ? new StringBuilder() : null;
             OpenAiMessage? pendingReplayResponse = null;
             IReadOnlyList<ModelChunk> pendingReplayToolChunks = [];
+
+            // Read SSE data while distinguishing transport interruption from valid completion.
             while (true)
             {
                 string? line;
@@ -404,6 +423,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                     break;
                 }
 
+                // Parse each payload before interpreting usage, errors, or choice deltas.
                 OpenAiStreamEnvelope envelope;
                 try
                 {
@@ -421,6 +441,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 var overloaded = envelope.Error is { } overloadError && ModelStreamRetry.IsOverloadError(overloadError);
                 var retryable = rateLimited || overloaded;
 
+                // Report available usage conservatively, including interrupted attempts.
                 if (envelope.Usage is { } reportedUsage
                     && (!retryable || reportedUsage.PromptTokens != 0 || reportedUsage.CompletionTokens != 0
                         || reportedUsage.Cost is not null || reportedUsage.PromptTokenDetails is not null
@@ -464,6 +485,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                     };
                 }
 
+                // Validate identity and reject provider failures before publishing choice output.
                 ValidateResponseIdentity(envelope.Model, envelope.Provider);
 
                 if (retryable)
@@ -487,6 +509,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                         ProviderErrorDetails.PreferMessage(ProviderErrorDetails.Format(error, _apiKey, envelope.Provider, envelope.RequestId, envelope.Id), $"The model endpoint reported an error inside the response stream{code}. "));
                 }
 
+                // Process deltas once and reject any changes after a terminal choice.
                 foreach (var choice in envelope.Choices)
                 {
                     if (completed)
@@ -501,6 +524,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                         continue;
                     }
 
+                    // Account for reasoning before retaining or displaying its text.
                     if (choice.Delta.ReasoningDetails is { } detailBytes)
                     {
                         outputTracker.Add(detailBytes.GetRawText());
@@ -518,6 +542,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                         }
                     }
 
+                    // Buffer possible tool-parameter tails before forwarding visible assistant text.
                     if (choice.Delta.Content is { Length: > 0 } content)
                     {
                         outputTracker.Add(content);
@@ -530,6 +555,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                         }
                     }
 
+                    // Bound and assemble indexed tool identifiers, names, and arguments.
                     foreach (var toolCall in choice.Delta.ToolCalls)
                     {
                         if (!toolCalls.TryGetValue(toolCall.Index, out var accumulator))
@@ -555,6 +581,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                         }
                     }
 
+                    // Close visible text and retain any private tool exchange for the usage trailer.
                     if (choice.FinishReason is { } finishReason)
                     {
                         completed = true;
@@ -604,6 +631,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 }
             }
 
+            // Flush buffered text and require the protocol's terminal markers.
             if (textGuard is not null)
             {
                 orphanedToolArguments |= textGuard.Complete(toolCallCount > 0, out var remainingText);
@@ -623,6 +651,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 throw new TransientModelException("Model endpoint connection ended without a completed response.");
             }
 
+            // Supply estimated usage before rejecting malformed or unsafe tool output.
             if (!usageReported)
             {
                 var inputTokens = request.WireEstimate?.WireInputTokens
@@ -640,6 +669,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 };
             }
 
+            // Admit completion, replay support, and batch size before validating invocations.
             if (orphanedToolArguments)
             {
                 throw new MalformedInvocationException(new MalformedInvocationDiagnostic
@@ -678,6 +708,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 throw new MalformedModelOutputException("The provider returned multiple tools when parallel calls are unavailable.");
             }
 
+            // Validate the full batch and publish any owned replay envelope before its tools.
             pendingReplayToolChunks = DrainToolCalls(toolCalls, toolNameMap, terminalReason == "length" || reportedOutputTokens >= maximumOutputTokens);
 
             if (pendingReplayResponse is { ToolCalls: { } replayCalls })
@@ -707,6 +738,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 }
             }
 
+            // Release correlated tools in order, then expose the host-owned finish reason.
             foreach (var toolChunk in pendingReplayToolChunks)
             {
                 yield return toolChunk;
@@ -734,6 +766,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
         IReadOnlyList<ModelToolDefinition> canonicalTools,
         ModelToolWireNameMap toolNameMap)
     {
+        // Validate tool schemas and project canonical names with optional strict rewriting.
         var tools = new List<OpenAiTool>(canonicalTools.Count);
         foreach (var definition in canonicalTools)
         {
@@ -782,6 +815,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             }
         }
 
+        // Combine history, reasoning controls, and tool-aware response formatting.
         var compatibilityFields = new JsonObject();
         ApplyReasoningCompatibility(compatibilityFields, request);
         var body = new OpenAiChatRequest
@@ -809,6 +843,8 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             ToolChoice = tools.Count == 0 ? null : "auto",
             ParallelToolCalls = tools.Count == 0 ? null : request.AllowMultipleToolCalls,
         };
+
+        // Reserve image transport capacity and apply any compiled protocol projection.
         var imageBytes = request.Messages.SelectMany(message => message.Content)
             .Where(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image)
             .Sum(part => part.Image is { } image && request.ImageData.TryGetValue(image.Id, out var imageData) ? ((imageData.Length + 2L) / 3) * 4 : 0);
@@ -839,10 +875,13 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             return [new OpenAiMessage { Role = "user", Content = request.Input }];
         }
 
+        // Track chronological private replay and defer images until each tool-result group ends.
         var messages = new List<OpenAiMessage>(request.Messages.Count);
         var pendingImages = new List<OpenAiMessage>();
         var replay = request.TransientState?.Responses.ToDictionary(item => item.Binding.ModelRound) ?? [];
         var usedReplay = new HashSet<int>();
+
+        // Preserve history order while replacing each retained assistant round exactly once.
         for (var messageIndex = 0; messageIndex < request.Messages.Count; messageIndex++)
         {
             var message = request.Messages[messageIndex];
@@ -863,6 +902,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 continue;
             }
 
+            // Project ordinary roles and tool correlation using model-visible content only.
             var content = message.GetModelVisibleContent();
             switch (message.Role)
             {
@@ -923,6 +963,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             }
         }
 
+        // Flush trailing image evidence and reject replay without a history position.
         messages.AddRange(pendingImages);
         if (usedReplay.Count != replay.Count)
         {
@@ -945,6 +986,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
 
         public override void Write(Utf8JsonWriter writer, OpenAiImageContent value, JsonSerializerOptions options)
         {
+            // Label tool-sourced images without repeating the tool result's text.
             writer.WriteStartArray();
             if (value.Message.Role == ModelMessageRole.Tool)
             {
@@ -954,6 +996,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 writer.WriteEndObject();
             }
 
+            // Serialize visible parts in order while owning temporary base64 buffers locally.
             foreach (var part in value.Message.Content.Where(part => part.IsModelVisible))
             {
                 if (part.Image is { } image && part.Kind == ModelContentPartKind.Image)
@@ -1051,6 +1094,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
 
     private ModelCacheUsage CreateCacheUsage(OpenAiUsage usage)
     {
+        // Resolve supported cache counters without inventing absent provider measurements.
         var cacheReadTokens = usage.PromptTokenDetails?.CachedTokens
             ?? usage.CacheReadInputTokens;
         var cacheWriteTokens = usage.PromptTokenDetails?.CreatedCacheTokens
@@ -1061,6 +1105,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
             throw new MalformedModelOutputException("The provider returned negative cache token usage.");
         }
 
+        // Preserve counter availability, input semantics, and provider provenance.
         var reported = cacheReadTokens is not null || cacheWriteTokens is not null;
         return new ModelCacheUsage
         {
@@ -1123,6 +1168,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 + $"'{_profile.Name}'. Supported levels: {supported}.");
         }
 
+        // Emit only the request shape declared by the validated compatibility mode.
         switch (compatibility.Mode)
         {
             case OpenAiReasoningControlMode.StandardEffort:
@@ -1223,6 +1269,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
         ModelToolWireNameMap toolNameMap,
         bool outputLimitReached)
     {
+        // Validate every invocation in wire order before constructing any releasable chunks.
         var calls = toolCalls
             .OrderBy(item => item.Key)
             .Select(item => item.Value)
@@ -1240,6 +1287,7 @@ internal class OpenAiCompatibleModelProvider : IModelProvider
                 outputLimitReached: outputLimitReached);
         }
 
+        // Materialize the accepted batch and clear its mutable accumulation state.
         var chunks = calls
             .Select(call => new ModelChunk
             {

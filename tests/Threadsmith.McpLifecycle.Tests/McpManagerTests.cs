@@ -247,6 +247,8 @@ public sealed class McpManagerTests
         await adapter.ConnectStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
         var second = manager.ExecuteAsync(request, TestContext.Current.CancellationToken);
         Assert.Equal(1, adapter.ConnectCount);
+
+        // Release the first connection only after the duplicate request is waiting.
         adapter.ConnectRelease.SetResult();
         var results = await Task.WhenAll(first, second);
 
@@ -342,6 +344,7 @@ public sealed class McpManagerTests
                 RequestedBy = "m23-capability-generation-test",
             });
 
+        // Replace the live capability snapshot before replaying the original digest.
         await transport.PublishChangeAsync("changed-digest");
         var staleEnable = await manager.ExecuteAsync(new McpManagementRequest
         {
@@ -366,6 +369,8 @@ public sealed class McpManagerTests
         });
         Assert.Equal(2, Assert.Single(profiles.Profiles).Generation);
         Assert.Contains(registry.AllDefinitions, definition => definition.Version == "mcp-1-changed-digest");
+
+        // Reject the retained tool instance, then invoke the replacement generation.
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => staleTool.ExecuteAsync(
             staleInput,
             executionContext,
@@ -437,6 +442,7 @@ public sealed class McpManagerTests
         Assert.False(transport.StopObserved);
         Assert.False(disconnect.IsCompleted);
 
+        // Finish the admitted invocation so disconnect can drain and stop the transport.
         transport.CompleteInvocation();
         _ = await invocation;
         await disconnect;
@@ -783,6 +789,8 @@ public sealed class McpManagerTests
         });
 
         await revoking.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+        // Expire the in-flight revocation before checking the authorized local cleanup.
         clock.Advance(profile.RequestTimeout);
         var result = await invocation;
 
@@ -1036,6 +1044,7 @@ public sealed class McpManagerTests
                 mcpApprovalPath: approvalPath);
             Assert.True(reloadedManager.IsEnabled(first.Id));
 
+            // Change only the schema identity while retaining the previously approved configuration.
             var changed = McpToolDefinition("mcp-1-changed");
             var changedManager = new ToolStateManager(
                 [changed],
@@ -1080,6 +1089,8 @@ public sealed class McpManagerTests
                 mcpApprovalPath: approvalPath);
 
             Assert.False(manager.IsEnabled(definition.Id));
+
+            // Repair the malformed approval store through an explicit enable before reloading it.
             await manager.EnableAsync(definition.Id);
             Assert.True(manager.IsEnabled(definition.Id));
 
@@ -1115,6 +1126,8 @@ public sealed class McpManagerTests
             await manager.EnableAsync(first.Id);
             configuration = new ConfigurationBuilder().AddJsonFile(configPath).Build();
             var original = await File.ReadAllBytesAsync(approvalPath);
+
+            // Bound the store to its current size before attempting to add another approval.
             var limits = new PolicyStoreResourceLimits { MaximumPolicyFileBytes = original.Length };
             manager = new ToolStateManager([first, second], configuration, configPath, mcpApprovalPath: approvalPath, policyStoreLimits: limits);
             await Assert.ThrowsAsync<InvalidOperationException>(() => manager.EnableAsync(second.Id));
@@ -1153,6 +1166,7 @@ public sealed class McpManagerTests
             await manager.EnableAsync(definition.Id);
             Assert.True(manager.IsEnabled(definition.Id));
 
+            // Replay the enabled-tool preference in another repository without transferring approval.
             Directory.CreateDirectory(Path.Combine(secondRoot, ".threadsmith"));
             await File.WriteAllTextAsync(
                 secondConfiguration,
@@ -1536,6 +1550,7 @@ public sealed class McpManagerTests
                     await release.Task.WaitAsync(cancellationToken);
                 }
 
+                // Publish the connected snapshot only after all configured connection gates release.
                 var status = new McpConnectionStatus
                 {
                     ProfileId = profile.Id,

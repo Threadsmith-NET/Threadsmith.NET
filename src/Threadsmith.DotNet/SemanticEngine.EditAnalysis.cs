@@ -173,6 +173,7 @@ public sealed partial class SemanticEngine
                 }
             }
 
+            // Expand changed owners to dependent projects and carry bounded coverage from earlier edits.
             var (scope, projectsOmitted) = GetEditProjectScope(source, owners, omissions);
             if (_editOptions.Analyzers.Enabled)
             {
@@ -213,6 +214,7 @@ public sealed partial class SemanticEngine
             _editCandidate = candidate;
         }
 
+        // Start compiler and optional analyzer work after publishing candidate ownership and leaving the lock.
         previous?.Cancel();
         candidate.Work = AnalyzeEditCandidateAsync(candidate);
         if (_editOptions.Analyzers.Enabled)
@@ -347,6 +349,7 @@ public sealed partial class SemanticEngine
                 return;
             }
 
+            // Rebuild committed-only coverage from verified endpoints in the replacement graph.
             var documents = previous.AppliedEndpoints.Keys.SelectMany(path => _solution.GetDocumentIdsWithFilePath(path)).ToHashSet();
             var scoped = previous.ScopedProjectRefresh;
             var projectScoped = scoped?.Generation == _solutionGeneration;
@@ -450,6 +453,7 @@ public sealed partial class SemanticEngine
                     }
                 }
 
+                // Parse newly added source separately because no evaluated project owns its parse options yet.
                 foreach (var (path, text) in candidate.SyntaxOnly)
                 {
                     documentsAnalyzed++;
@@ -477,6 +481,7 @@ public sealed partial class SemanticEngine
                 await observer(candidate.Result, candidate.Token);
             }
 
+            // Retain unassigned syntax errors while replacing owned-document syntax evidence with project diagnostics.
             var syntaxOnlyFindings = syntax.Findings.Where(item => item.Unassigned).ToArray();
             var compilerBases = new Queue<(ProjectId ProjectId, EditDiagnosticBasis Basis)>();
             var compilerOrigins = new Queue<(ProjectId ProjectId, Dictionary<string, int> Initial)>();
@@ -759,6 +764,7 @@ public sealed partial class SemanticEngine
             initial = projectBasis?.CompilerInitial;
         }
 
+        // Reuse either cached slot only when its dependent version matches the requested snapshot.
         var before = basis?.Baseline.Version == baselineVersion ? basis.Baseline.Evidence
             : basis?.Candidate.Version == baselineVersion ? basis.Candidate.Evidence
             : await GetEditProjectFindingsAsync(baselineProject, candidate.RepositoryPath, null, token);

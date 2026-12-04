@@ -5,10 +5,10 @@ using System.Security.Cryptography;
 using System.Text;
 using Threadsmith.Core;
 
-/// <summary>Creates assignment-scoped tool contexts that can only narrow parent authority.</summary>
+/// <summary>Creates child tool contexts that inherit parent inspection access and scope mutation authority.</summary>
 public static class AgentToolPolicy
 {
-    /// <summary>Applies child tool, trust, network, root, and requester ceilings.</summary>
+    /// <summary>Inherits inspection locations and applies child tool, trust, network, mutation, and requester ceilings.</summary>
     /// <remarks>Host-provided request-local tools are admitted independently of the inherited catalog,
     /// but remain subject to explicit denials and the parent's immutable security ceiling.</remarks>
     public static ToolInvocationContext Scope(
@@ -32,6 +32,7 @@ public static class AgentToolPolicy
             throw new UnauthorizedAccessException("The assignment does not belong to this delegation.");
         }
 
+        // Derive tool, trust, and network ceilings from the frozen assignment and parent authority.
         var trust = parent.TrustLevel < frozenAssignment.Policy.TrustCeiling
             ? parent.TrustLevel
             : frozenAssignment.Policy.TrustCeiling;
@@ -68,13 +69,14 @@ public static class AgentToolPolicy
             ];
         }
 
+        // Intersect assignment scope for mutation authority while retaining parent inspection locations.
         var caseContext = new RepositoryPathCaseContext(repositoryPath);
-        var approvedRoots = IntersectApprovedRoots(
+        var mutationRoots = IntersectApprovedRoots(
             parent.ApprovedRoots,
             frozenAssignment.Scope.Files.Concat(frozenAssignment.Scope.Directories),
             repositoryPath,
             caseContext);
-        if (approvedRoots.Length == 0)
+        if (mutationRoots.Length == 0)
         {
             throw new UnauthorizedAccessException(
                 "The assignment scope does not intersect the parent approved roots.");
@@ -87,7 +89,8 @@ public static class AgentToolPolicy
             AllowDirectWrites = parent.AllowDirectWrites && frozenAssignment.Mode == AgentRunMode.SharedWorkspace,
             RepositoryPath = Path.GetFullPath(repositoryPath),
             TrustLevel = trust,
-            ApprovedRoots = approvedRoots,
+            ApprovedRoots = parent.ApprovedRoots.Select(root =>
+                Path.GetRelativePath(parent.RepositoryPath, Path.GetFullPath(root, parent.RepositoryPath))).ToArray(),
             AllowedToolIds = allowed,
             DenyAllTools = denyAllTools,
             DeniedToolIds = denied,
@@ -114,9 +117,10 @@ public static class AgentToolPolicy
                 return null;
             }
 
+            // Rebase inherited policy locations into the child repository, narrowing only mutation roots.
             parent.PolicyBinding?.Validate(policy);
             var childRoot = Path.GetFullPath(repositoryPath);
-            var scope = approvedRoots.Select(root => Path.GetFullPath(root, childRoot)).ToArray();
+            var scope = mutationRoots.Select(root => Path.GetFullPath(root, childRoot)).ToArray();
             ImmutableArray<string> NarrowRoots(ImmutableArray<string> roots) =>
             [
                 .. RepositoryPathPolicy.IntersectRoots(
@@ -137,7 +141,9 @@ public static class AgentToolPolicy
                 DeniedTools = [.. policy.DeniedTools.Concat(denied).Distinct(StringComparer.OrdinalIgnoreCase)],
                 ProhibitedPaths = [.. policy.ProhibitedPaths.Concat(frozenAssignment.Policy.ProhibitedPaths).Distinct(StringComparer.Ordinal)],
                 WriteFolders = parent.AllowDirectWrites && frozenAssignment.Mode == AgentRunMode.SharedWorkspace ? NarrowRoots(policy.WriteFolders) : [],
-                ReadFolders = NarrowRoots(policy.ReadFolders),
+                ReadFolders = [.. policy.ReadFolders.Select(root =>
+                    RepositoryPathPolicy.TryNormalizeContainedPath(policy.RepositoryPath, root, out var contained, caseContext: caseContext)
+                        ? Path.GetFullPath(Path.GetRelativePath(policy.RepositoryPath, contained), childRoot) : root)],
                 EditableRoots = frozenAssignment.Mode is AgentRunMode.ReadOnlyBaseline or AgentRunMode.ReadOnlyReview ? [] : NarrowRoots(policy.EditableRoots),
                 MutationRoots = frozenAssignment.Mode is AgentRunMode.ReadOnlyBaseline or AgentRunMode.ReadOnlyReview ? [] : NarrowRoots(policy.MutationRoots),
                 NetworkHostRestriction = frozenAssignment.Policy.AllowNetwork ? policy.NetworkHostRestriction : [],

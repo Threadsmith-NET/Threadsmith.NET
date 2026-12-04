@@ -68,6 +68,7 @@ public sealed partial class SemanticEngine
             }
         }
 
+        // Reevaluate nonconventional projects after verifying the reusable local and restore inputs.
         var dynamicPaths = opened.Where(path => !baseline.Conventional.ContainsKey(path));
         return TryCaptureResolvedImports(dynamicPaths, properties, request, cancellationToken) is { } after && baseline.Covers(after)
             ? baseline : null;
@@ -184,6 +185,7 @@ public sealed partial class SemanticEngine
                     CaptureFramework();
                 }
 
+                // Capture literal filesystem state and qualify conventional reuse after inspecting every framework.
                 var exists = CaptureExistsStates(existsPaths, _evaluation.Request, _cancellationToken);
                 if (conventional)
                 {

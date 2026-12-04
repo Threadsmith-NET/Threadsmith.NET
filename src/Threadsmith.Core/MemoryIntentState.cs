@@ -38,6 +38,7 @@ public sealed class MemoryIntentState
             return wasEligible && _overflowed;
         }
 
+        // Retain bounded provenance, but disable exclusion when concepts overflow or origins disagree.
         var admitted = normalized.Where(concept => _concepts.Contains(concept)
             || (_concepts.Count < MemoryConcepts.MaximumPerTurn && _concepts.Add(concept))).ToArray();
         _overflowed |= admitted.Length != normalized.Count;

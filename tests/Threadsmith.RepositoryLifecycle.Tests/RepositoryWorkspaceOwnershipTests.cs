@@ -5,8 +5,10 @@ using Threadsmith.Execution;
 using Threadsmith.Workspaces;
 using Xunit;
 
+/// <summary>Verifies workspace ownership across session aliases and repository reopening.</summary>
 public static class RepositoryWorkspaceOwnershipTests
 {
+    /// <summary>Retains a shared baseline until its final session alias is released.</summary>
     [Fact]
     public static async Task Shared_workspace_is_released_only_after_last_alias()
     {
@@ -36,6 +38,7 @@ public static class RepositoryWorkspaceOwnershipTests
         }
     }
 
+    /// <summary>Reopening replaces the session's previous workspace without retaining its baseline.</summary>
     [Fact]
     public static async Task Reopening_releases_previous_baseline()
     {

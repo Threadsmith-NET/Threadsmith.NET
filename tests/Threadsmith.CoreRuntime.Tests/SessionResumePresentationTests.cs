@@ -170,14 +170,64 @@ public static class SessionResumePresentationTests
         Assert.Null(dispatcher.HistoryQuery);
     }
 
+    /// <summary>Both resume entry points continue through ordinary execution exactly once.</summary>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    public static async Task Pending_goal_continues_once_after_restore_before_composer(bool startup, bool readOnly, bool blocked)
+    {
+        var clock = new FakeTimeProvider();
+        await using var events = new DomainEventStream(timeProvider: clock);
+        var dispatcher = new HistoryDispatcher(false) { PendingGoal = true, ReadOnly = readOnly, BlockAdmission = blocked, RunEvents = events };
+        var surface = new HistorySurface(startup ? "/quit" : $"/resume {dispatcher.Target.Value:D}", startup);
+        dispatcher.OnSubmit = submission =>
+        {
+            Assert.Equal(dispatcher.Target, submission.SessionId);
+            Assert.Equal("continue", submission.Request);
+            Assert.Equal(1, surface.Replacements);
+            Assert.Equal(startup ? 0 : 1, surface.ComposerReads);
+        };
+        var coordinator = new InteractionCoordinator(
+            new InteractionPresenter(dispatcher, new EmptyProjectionStore()),
+            events,
+            surface,
+            sessionLifecycleAvailable: true,
+            timeProvider: clock,
+            startupSessionId: startup ? dispatcher.Target : null);
+
+        await coordinator.RunAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(readOnly ? 0 : 1, dispatcher.Submissions);
+        Assert.Equal(startup ? 1 : 2, surface.ComposerReads);
+        if (!readOnly)
+        {
+            Assert.Contains("Continuing restored goal.", surface.Output, StringComparison.Ordinal);
+            Assert.Contains(blocked ? "Admission blocked" : "resumed work finished", surface.Output, StringComparison.Ordinal);
+        }
+    }
+
     private sealed class HistoryDispatcher : ICommandDispatcher
     {
         private readonly SessionId _source = SessionId.New();
+        private readonly RunId _run = RunId.New();
 
         internal HistoryDispatcher(bool current)
         {
             Target = current ? _source : SessionId.New();
         }
+
+        internal bool PendingGoal { get; init; }
+
+        internal bool BlockAdmission { get; init; }
+
+        internal IDomainEventStream? RunEvents { get; init; }
+
+        internal Action<SubmitRequestCommand>? OnSubmit { get; set; }
+
+        internal int Submissions { get; private set; }
 
         internal SessionId Target { get; }
 
@@ -221,6 +271,32 @@ public static class SessionResumePresentationTests
                         ActiveSession = Entry(Target) with { IsWritable = !ReadOnly, State = ReadOnly ? SessionLifecycleState.Legacy : SessionLifecycleState.Active },
                     };
                     break;
+                case SessionGoalCommand goal:
+                    {
+                        Assert.Equal(Target, goal.SessionId);
+                        result = new SessionGoalResult(PendingGoal ? "unfinished goal" : null);
+                        break;
+                    }
+
+                case SubmitRequestCommand submission:
+                    {
+                        Submissions++;
+                        OnSubmit?.Invoke(submission);
+                        if (BlockAdmission)
+                        {
+                            throw new InvalidOperationException("Admission blocked");
+                        }
+
+                        result = _run;
+                        break;
+                    }
+
+                case WaitForRunCommand wait:
+                    {
+                        Assert.Equal(_run, wait.RunId);
+                        return CompleteRunAsync<TResponse>(cancellationToken);
+                    }
+
                 case GetConversationStateCommand history:
                     HistoryQuery = history;
                     result = new ConversationStateSnapshot
@@ -242,6 +318,14 @@ public static class SessionResumePresentationTests
             return Task.FromResult((TResponse)result);
         }
 
+        private async Task<TResponse> CompleteRunAsync<TResponse>(CancellationToken cancellationToken)
+        {
+            var events = RunEvents ?? throw new InvalidOperationException("Run events unavailable");
+            await events.PublishAsync(new ModelOutputObserved(Target, DateTimeOffset.UnixEpoch, "resumed work finished"), cancellationToken);
+            await events.PublishAsync(new RunCompleted(Target, DateTimeOffset.UnixEpoch, _run, true), cancellationToken);
+            return (TResponse)(object)true;
+        }
+
         private static SessionCatalogEntry Entry(SessionId sessionId)
         {
             return new SessionCatalogEntry
@@ -249,8 +333,8 @@ public static class SessionResumePresentationTests
                 SessionId = sessionId,
                 RepositoryIdentity = "repo",
                 RepositoryDisplayName = "repo",
-                CreatedAt = DateTimeOffset.UtcNow,
-                UpdatedAt = DateTimeOffset.UtcNow,
+                CreatedAt = DateTimeOffset.UnixEpoch,
+                UpdatedAt = DateTimeOffset.UnixEpoch,
                 State = SessionLifecycleState.Idle,
             };
         }
@@ -267,7 +351,7 @@ public static class SessionResumePresentationTests
                 Content = content,
                 ContentHash = "hash",
                 EstimatedTokens = 1,
-                OccurredAt = DateTimeOffset.UtcNow,
+                OccurredAt = DateTimeOffset.UnixEpoch,
             };
         }
     }
@@ -297,6 +381,8 @@ public static class SessionResumePresentationTests
 
         internal TranscriptView View { get; } = new();
 
+        internal int ComposerReads { get; private set; }
+
         internal int Replacements { get; private set; }
 
         internal InteractionSelectionRequest? Selection { get; private set; }
@@ -305,6 +391,7 @@ public static class SessionResumePresentationTests
 
         public Task<InteractionInput> ReadComposerAsync(ComposerRequest request, CancellationToken cancellationToken = default)
         {
+            ComposerReads++;
             FirstComposerOutput ??= Output;
             if (!_startup && _inputs.Count == 2)
             {

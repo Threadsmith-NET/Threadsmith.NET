@@ -147,6 +147,7 @@ public static class SessionRepositoryBindingTests
         Assert.Equal(1, output.Writes);
     }
 
+    /// <summary>A successful transition releases source workspaces without releasing the active destination.</summary>
     [Fact]
     public static async Task Successful_transition_releases_only_source_workspaces()
     {
@@ -161,6 +162,7 @@ public static class SessionRepositoryBindingTests
         Assert.NotEqual(source, fixture.Lifecycle.ActiveSession?.SessionId);
     }
 
+    /// <summary>A failed activation releases the prepared destination and preserves the active source.</summary>
     [Fact]
     public static async Task Failed_transition_releases_only_prepared_destination()
     {
@@ -178,6 +180,7 @@ public static class SessionRepositoryBindingTests
         Assert.Equal(source, fixture.Lifecycle.ActiveSession?.SessionId);
     }
 
+    /// <summary>A failed same-session resume preserves the source workspaces and read-only state.</summary>
     [Fact]
     public static async Task Failed_same_session_resume_preserves_source_workspaces()
     {
@@ -383,6 +386,8 @@ public static class SessionRepositoryBindingTests
         public Task<SessionCatalogEntry?> GetAsync(SessionId sessionId, CancellationToken cancellationToken = default) => Task.FromResult(_entries.GetValueOrDefault(sessionId));
 
         public Task<IReadOnlyList<SessionCatalogEntry>> ListAsync(string repositoryIdentity, int maximumCount, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<bool> TryUpdateGoalAsync(SessionId sessionId, long expectedRevision, string? goal, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<SessionDurableUsage> GetUsageAsync(SessionId sessionId, CancellationToken cancellationToken = default) => Task.FromResult(new SessionDurableUsage(0, 0, false, false, false));
 

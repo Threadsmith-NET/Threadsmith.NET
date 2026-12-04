@@ -101,6 +101,9 @@ public sealed partial class EvidenceStore : IEvidenceStore
             Exception? stagingFailure = null;
             try
             {
+                // A queued acquisition can win the race with cancellation; do not prepare abandoned inputs.
+                commitToken.ThrowIfCancellationRequested();
+
                 // Waiting producers still own their inputs; the store prepares only one bounded batch.
                 Evidence[] prepared = [.. evidence.Select(Prepare)];
                 EnsureAdmissionFits(prepared);

@@ -9,19 +9,12 @@ using Threadsmith.Core;
 public sealed partial class ExecutionCheckpointStore
 {
     /// <inheritdoc />
-    public async IAsyncEnumerable<MutationEffectRecord> ReadRunEffectsAsync(SessionId sessionId, RunId runId, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<MutationEffectRecord> ReadRunEffectsAsync(SessionId sessionId, RunId runId, CancellationToken cancellationToken = default)
     {
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT intent_json, receipt_json FROM mutation_effects WHERE session_id = $session AND run_id = $run ORDER BY rowid;";
-        command.Parameters.AddWithValue("$session", sessionId.Value.ToString("D"));
-        command.Parameters.AddWithValue("$run", runId.Value.ToString("D"));
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            yield return ReadEffect(reader);
-        }
+        return ReadEffectsAsync(
+            "session_id = $session AND run_id = $run",
+            [("$session", sessionId.Value.ToString("D")), ("$run", runId.Value.ToString("D"))],
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -107,45 +100,11 @@ public sealed partial class ExecutionCheckpointStore
     }
 
     /// <inheritdoc />
-    public async IAsyncEnumerable<MutationEffectRecord> ReadUnresolvedEffectsAsync(
-        string repositoryIdentity, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<MutationEffectRecord> ReadUnresolvedEffectsAsync(
+        string repositoryIdentity, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
-        long after = 0;
-        while (true)
-        {
-            // Buffer one bounded page so database resources are released before recovery work is yielded.
-            var page = new List<MutationEffectRecord>();
-            await using (var connection = new SqliteConnection(_connectionString))
-            {
-                await connection.OpenAsync(cancellationToken);
-                await using var command = connection.CreateCommand();
-                command.CommandText = """
-                    SELECT intent_json, receipt_json, rowid FROM mutation_effects
-                    WHERE repository_identity = $repository AND resolved = 0 AND rowid > $after
-                    ORDER BY rowid LIMIT 32;
-                    """;
-                command.Parameters.AddWithValue("$repository", repositoryIdentity);
-                command.Parameters.AddWithValue("$after", after);
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    page.Add(ReadEffect(reader));
-                    after = reader.GetInt64(2);
-                }
-            }
-
-            if (page.Count == 0)
-            {
-                yield break;
-            }
-
-            foreach (var record in page)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                yield return record;
-            }
-        }
+        return ReadEffectsAsync("repository_identity = $repository AND resolved = 0", [("$repository", repositoryIdentity)], cancellationToken);
     }
 
     /// <inheritdoc />
@@ -215,6 +174,52 @@ public sealed partial class ExecutionCheckpointStore
         }
 
         return hashes;
+    }
+
+    private async IAsyncEnumerable<MutationEffectRecord> ReadEffectsAsync(
+        string filter,
+        IReadOnlyList<(string Name, string Value)> parameters,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        long after = 0;
+        while (true)
+        {
+            // Release the reader before caller work can open another connection or wait for a writer.
+            var page = new List<MutationEffectRecord>();
+            await using (var connection = new SqliteConnection(_connectionString))
+            {
+                await connection.OpenAsync(cancellationToken);
+                await using var command = connection.CreateCommand();
+                command.CommandText = $"""
+                    SELECT intent_json, receipt_json, rowid FROM mutation_effects
+                    WHERE {filter} AND rowid > $after
+                    ORDER BY rowid LIMIT 32;
+                    """;
+                foreach (var (name, value) in parameters)
+                {
+                    command.Parameters.AddWithValue(name, value);
+                }
+
+                command.Parameters.AddWithValue("$after", after);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    page.Add(ReadEffect(reader));
+                    after = reader.GetInt64(2);
+                }
+            }
+
+            if (page.Count == 0)
+            {
+                yield break;
+            }
+
+            foreach (var record in page)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return record;
+            }
+        }
     }
 
     private static MutationEffectRecord ReadEffect(SqliteDataReader reader)

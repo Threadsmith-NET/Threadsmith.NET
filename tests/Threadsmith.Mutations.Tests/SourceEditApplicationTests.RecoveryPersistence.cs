@@ -39,6 +39,11 @@ public sealed partial class SourceEditApplicationTests
 
         Assert.Equal(65, count);
 
+        // A separate writer must commit while history enumeration is suspended, even in rollback-journal mode.
+        await using var writer = new SqliteConnection(fixture.ConnectionString);
+        await writer.OpenAsync(ct);
+        Assert.Equal(0, SQLitePCL.raw.sqlite3_exec(writer.Handle, "CREATE TABLE history_writer_probe(sequence INTEGER PRIMARY KEY);"));
+
         // Measure completed-effect history separately from unresolved-effect enumeration.
         count = 0;
         var allocatedBeforeHistory = GC.GetTotalAllocatedBytes(precise: true);
@@ -46,6 +51,9 @@ public sealed partial class SourceEditApplicationTests
         {
             Assert.Null(metadata.CreationContent);
             Assert.NotNull(metadata.Receipt);
+
+            // Use SQLite directly so a retained reader fails immediately instead of waiting for managed busy retries.
+            Assert.Equal(0, SQLitePCL.raw.sqlite3_exec(writer.Handle, "INSERT INTO history_writer_probe DEFAULT VALUES;"));
             count++;
         }
 

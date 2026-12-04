@@ -81,7 +81,7 @@ public static class SessionGoalAcceptanceTests
             {
                 await dispatcher.DispatchAsync(new SubmitRunSteeringCommand(session, run, pause.PauseId, null), cancellationToken);
                 Assert.True(await done.WaitAsync(cancellationToken));
-                Assert.Single(observed.OfType<ModelOutputObserved>(), item => item.Text.Contains("previous continuation check is still closing", StringComparison.Ordinal));
+                Assert.Single(observed.OfType<ModelOutputObserved>(), item => item.Text.Contains("completion could not be confirmed", StringComparison.Ordinal));
             }
             else
             {
@@ -652,6 +652,35 @@ public static class SessionGoalAcceptanceTests
         Assert.Equal(limitReached ? Goal : null, (await dispatcher.DispatchAsync(new SessionGoalCommand(session, SessionGoalAction.Show), token)).DisplayText);
     }
 
+    /// <summary>User questions and empty output cannot silently complete a goal.</summary>
+    [Theory]
+    [InlineData("Which branch should I use?", "WAIT")]
+    [InlineData("", null)]
+    public static async Task UnconfirmedCompletionLeavesGoalOpen(string answer, string? status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new FakeTimeProvider();
+        await using var events = new DomainEventStream(timeProvider: clock);
+        var model = new AnswerModel(Goal, answer) { Status = status };
+        var prompts = TestPromptLoader.Instance;
+        var app = new SessionApplication(events, model, UnboundedBudget.Instance, new SecretOutputSanitizer(), NullLogger<SessionApplication>.Instance, limits: new ExecutionLimits { MaxCorrectiveTurns = 0 }, correctiveMessages: new CorrectiveMessageFactory(prompts), prompts: prompts, outputClock: clock);
+        var session = await app.HandleAsync(new CreateSessionCommand("unconfirmed"), ct);
+        await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Set, Goal), ct);
+
+        var run = await app.HandleAsync(new SubmitRequestCommand(session, "continue"), ct);
+        if (answer.Length == 0)
+        {
+            await Assert.ThrowsAsync<MalformedModelOutputException>(() => app.HandleAsync(new WaitForRunCommand(run), ct));
+        }
+        else
+        {
+            Assert.True(await app.HandleAsync(new WaitForRunCommand(run), ct));
+        }
+
+        Assert.Equal(Goal, (await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Show), ct)).DisplayText);
+        Assert.Equal(1, model.WorkRounds);
+    }
+
     /// <summary>An exact requested answer does not count as a separate work status.</summary>
     [Fact]
     public static async Task RequestedLiteralContinuationSentenceEndsGoalAsync()
@@ -737,7 +766,7 @@ public static class SessionGoalAcceptanceTests
     [InlineData(640, false, true)]
     [InlineData(128, false, false)]
     [InlineData(640, true, false)]
-    public static async Task LongReplyFitsStatusProfileOrFinishesWithoutDispatch(int window, bool unbrokenSentence, bool fits)
+    public static async Task LongReplyFitsStatusProfileOrPausesWithoutDispatch(int window, bool unbrokenSentence, bool fits)
     {
         const int reserve = 64;
         const string closing = "I still need to run the final check.";
@@ -775,7 +804,7 @@ public static class SessionGoalAcceptanceTests
         var run = await dispatcher.DispatchAsync(new SubmitRequestCommand(session, Goal), token);
 
         Assert.True(await dispatcher.DispatchAsync(new WaitForRunCommand(run), token));
-        Assert.Null((await dispatcher.DispatchAsync(new SessionGoalCommand(session, SessionGoalAction.Show), token)).DisplayText);
+        Assert.Equal(fits ? null : Goal, (await dispatcher.DispatchAsync(new SessionGoalCommand(session, SessionGoalAction.Show), token)).DisplayText);
         Assert.Equal(fits ? 2 : 1, work.WorkRounds);
         if (fits)
         {

@@ -593,7 +593,7 @@ public sealed class SessionLifecycleApplication :
         }
 
         await SeedRepositoryProjectionAsync(currentRepository, sessionId, restoredProjection is null, cancellationToken);
-        _sessions.RegisterRestoredSession(sessionId, entry.IsWritable);
+        _sessions.RegisterRestoredSession(entry);
         Publish(entry);
         return CreateResult(SessionTransitionKind.Resume, entry, source?.SessionId, warnings, usage);
     }
@@ -612,6 +612,8 @@ public sealed class SessionLifecycleApplication :
             UpdatedAt = now,
             State = SessionLifecycleState.Active,
             CloneSourceSessionId = source.SessionId,
+            Goal = null,
+            GoalRevision = 0,
             Preview = null,
             MessageCount = 0,
             IsWritable = true,

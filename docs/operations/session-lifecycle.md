@@ -31,6 +31,12 @@ Interactive resume replaces the entire retained output with a bounded recent win
 
 Context inspections and process-local provider continuation/cache handles are invalidated. The next request is assembled through the canonical stateless path. Hidden reasoning, raw provider transcripts, credentials, OAuth state, transient activity, and original terminal scrollback are neither restored nor cloned; the resumed output is rebuilt from the sanitized visible-message archive.
 
+## Durable goals
+
+Goal set, replacement, cancellation, and completion are saved immediately with revision-checked writes independent of ordinary lifecycle checkpoints. Goal text is sanitized before persistence, just like conversation history. Migration 24 adds goal text and a monotonic revision; older sessions start without a goal. Interrupting a run, a provider failure, or reaching a limit does not complete the goal. Ambiguous replies and questions requiring user input pause the turn while keeping the goal open.
+
+Interactive `/resume` and startup `--resume` restore the goal before presenting the session. After startup and history restoration, a writable session with a pending goal automatically submits one `continue` request through ordinary admission, execution, approval, cancellation, and presentation paths. A failed or cancelled continuation returns to the composer rather than automatically retrying. Read-only history never auto-submits. No old tool operation or approval is replayed; the model resumes the objective from restored history and current state. Completed/cancelled goals do not restart, and `/clone` does not inherit the source goal.
+
 ## Repository scoping and privacy
 
 The selector lists only sessions whose host-derived canonical repository identity matches the currently opened repository. An exact ID from another repository reports the repository display name but never changes working directory, trust, or solution. Picker previews are sanitized and bounded.

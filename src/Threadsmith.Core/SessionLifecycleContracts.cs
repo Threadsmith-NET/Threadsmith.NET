@@ -93,6 +93,12 @@ public sealed record SessionCatalogEntry
     /// <summary>Whether restoration can accept new turns.</summary>
     public bool IsWritable { get; init; } = true;
 
+    /// <summary>Sanitized unfinished goal text; null means there is no pending goal.</summary>
+    public string? Goal { get; init; }
+
+    /// <summary>Monotonic goal generation, retained after completion or cancellation.</summary>
+    public long GoalRevision { get; init; }
+
     /// <summary>Metadata schema version.</summary>
     public int SchemaVersion { get; init; } = 1;
 }
@@ -178,6 +184,14 @@ public interface ISessionLifecycleStore
     Task<SessionCatalogEntry> CheckpointAsync(
         SessionCatalogEntry entry,
         SessionDurableUsage usage,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Atomically replaces or clears a goal only at the expected revision. Checkpoints never overwrite goals.</summary>
+    /// <exception cref="InvalidOperationException">The durable write failed; the goal operation was not accepted.</exception>
+    Task<bool> TryUpdateGoalAsync(
+        SessionId sessionId,
+        long expectedRevision,
+        string? goal,
         CancellationToken cancellationToken = default);
 
     /// <summary>Reads durable usage for one session.</summary>

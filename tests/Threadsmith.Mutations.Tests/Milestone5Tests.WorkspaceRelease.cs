@@ -7,6 +7,7 @@ using Xunit;
 
 public static partial class Milestone5Tests
 {
+    /// <summary>Release waits for the current edit lease and prevents subsequent edit admission.</summary>
     [Fact]
     public static async Task Workspace_release_waits_for_edit_and_rejects_late_admission()
     {

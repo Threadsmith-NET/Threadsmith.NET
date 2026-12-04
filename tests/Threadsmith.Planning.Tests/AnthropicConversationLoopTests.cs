@@ -96,29 +96,45 @@ public static class AnthropicConversationLoopTests
         Assert.EndsWith("\n</threadsmith_host_context>", notice, StringComparison.Ordinal);
     }
 
-    /// <summary>Goal wording on the native wire comes from the resolved fallback's prompt view.</summary>
+    /// <summary>Goal wording on the native wire comes from the selected model's prompt view.</summary>
     [Fact]
-    public static async Task GoalInstructionsUseResolvedFallbackBeforeDispatch()
+    public static async Task GoalInstructionsUseSelectedModelBeforeDispatch()
+    {
+        await using var harness = new NativeLoopHarness(TextStream("All requested work is complete."))
+        {
+            Goal = "Write a greeting.",
+            Prompts = new ProfileTaggedGoalPrompts(),
+        };
+
+        await harness.RunToCompletionAsync();
+
+        var request = Assert.Single(harness.Model.Requests);
+        Assert.NotNull(request.ResolvedProfileId);
+        var host = Assert.Single(request.Messages, message => message.SectionId == "session-goal-context");
+        Assert.Contains($"Goal wording for {request.ResolvedProfileId?.Value:D}", host.GetModelVisibleContent(), StringComparison.Ordinal);
+        var body = Assert.Single(harness.Handler.Requests).GetRawText();
+        Assert.Contains($"Goal wording for {request.ResolvedProfileId?.Value:D}", body, StringComparison.Ordinal);
+        Assert.Empty(harness.Observed.OfType<ModelFallbackSelected>());
+    }
+
+    /// <summary>An unavailable selected model stops the goal run before dispatch without automatic fallback.</summary>
+    [Fact]
+    public static async Task GoalInstructionsRejectUnavailableSelectedModelBeforeDispatch()
     {
         var preferred = ModelProfileId.New();
         await using var harness = new NativeLoopHarness(TextStream("All requested work is complete."))
         {
             Goal = "Write a greeting.",
             InitialPreference = new SessionModelPreferences(preferred, ReasoningLevel.None),
-            Prompts = new ProfileTaggedGoalPrompts(),
         };
 
-        await harness.RunToCompletionAsync();
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => harness.RunToCompletionAsync());
 
-        var fallback = Assert.Single(harness.Observed.OfType<ModelFallbackSelected>());
-        var request = Assert.Single(harness.Model.Requests);
-        Assert.NotEqual(preferred, request.ResolvedProfileId);
-        var host = Assert.Single(request.Messages, message => message.SectionId == "session-goal-context");
-        Assert.Contains($"Goal wording for {request.ResolvedProfileId?.Value:D}", host.GetModelVisibleContent(), StringComparison.Ordinal);
-        var body = Assert.Single(harness.Handler.Requests).GetRawText();
-        Assert.Contains($"Goal wording for {request.ResolvedProfileId?.Value:D}", body, StringComparison.Ordinal);
-        Assert.DoesNotContain($"Goal wording for {preferred.Value:D}", body, StringComparison.Ordinal);
-        Assert.Equal(request.ResolvedProfileId, fallback.SelectedProfileId);
+        Assert.Contains($"Selected model {preferred.Value:D} is unavailable or incompatible.", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("Automatic model failover is disabled.", exception.Message, StringComparison.Ordinal);
+        Assert.Empty(harness.Model.Requests);
+        Assert.Empty(harness.Handler.Requests);
+        Assert.Empty(harness.Observed.OfType<ModelFallbackSelected>());
     }
 
     /// <summary>Steering that cancels a native pending batch retains its prose through replay without adding a second copy.</summary>

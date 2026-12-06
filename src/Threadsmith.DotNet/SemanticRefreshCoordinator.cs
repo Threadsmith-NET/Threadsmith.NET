@@ -1,5 +1,7 @@
 namespace Threadsmith.DotNet;
 
+using System.Collections.Frozen;
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -348,8 +350,11 @@ public sealed class SemanticRefreshCoordinator :
                 request.WorkspaceId,
                 cancellationToken)).Where(document => !SemanticRefreshPathPolicy.IsIgnoredGeneratedDocument(request.RepositoryPath, document.Path)).ToArray();
             documentsProgress?.Complete();
+            var loadedInventory = _backend.GetRefreshInventory(request.WorkspaceId);
             lock (binding.Gate)
             {
+                // Publish exact restore membership before enabling its watchers.
+                binding.WatchedInventory = loadedInventory;
                 foreach (var document in loadedDocuments)
                 {
                     binding.AppliedIdentities[document.Path] = document.ContentIdentity;
@@ -949,6 +954,91 @@ public sealed class SemanticRefreshCoordinator :
         await _backend.PublishCurrentConfidenceAsync(request.WorkspaceId, publication, lifetime.Token);
     }
 
+    /// <summary>Confirms stable inputs and routes unverified changes to the existing refresh queue.</summary>
+    internal static IReadOnlyDictionary<string, StableFileContent> CompareAuthoritativeInputs(
+        SemanticRefreshInventory inventory,
+        AuthoritativeInputSnapshot? beforeSnapshot,
+        AuthoritativeInputSnapshot currentSnapshot,
+        Action<string, SemanticFileChangeKind> changed,
+        Action recover)
+    {
+        // Validate snapshot stability before admitting any content identities.
+        if (beforeSnapshot is not null)
+        {
+            EnsureCompleteAuthoritativeSnapshot(beforeSnapshot, "Semantic refresh inputs changed outside safe snapshot constraints.");
+        }
+
+        EnsureCompleteAuthoritativeSnapshot(
+            currentSnapshot,
+            "Semantic refresh inputs changed outside safe snapshot constraints.");
+
+        var needsRecovery = beforeSnapshot?.SourcePaths.SetEquals(currentSnapshot.SourcePaths) == false;
+
+        // Confirm unchanged current inputs and queue differences across the union of both snapshots.
+        var confirmed = new Dictionary<string, StableFileContent>(PathComparer);
+        var paths = new HashSet<string>(inventory.RestoreInputs.Keys, PathComparer);
+        if (beforeSnapshot is not null)
+        {
+            paths.UnionWith(beforeSnapshot.Contents.Keys);
+            paths.UnionWith(currentSnapshot.Contents.Keys);
+        }
+
+        foreach (var path in paths)
+        {
+            var previous = beforeSnapshot?.Contents.GetValueOrDefault(path);
+            var current = currentSnapshot.Contents.GetValueOrDefault(path)
+                ?? new StableFileContent(false, true, null, "missing");
+
+            // Newly discovered restore paths have an evaluated identity even on first bind.
+            if (inventory.RestoreInputs.TryGetValue(path, out var owners))
+            {
+                if (owners.Any(owner => owner.ByteIdentity != (current.Exists ? current.ByteIdentity : null)))
+                {
+                    needsRecovery = true;
+                    continue;
+                }
+
+                previous ??= current;
+            }
+
+            var before = previous ?? new StableFileContent(false, true, null, "missing");
+            if (!before.IsStable || !current.IsStable)
+            {
+                throw new InvalidDataException(
+                    "Semantic refresh input stability could not be established.");
+            }
+
+            // A path first discovered during evaluation may have an earlier text-based snapshot.
+            var sameIdentity = inventory.UsesByteIdentity(path)
+                ? string.Equals(current.ByteIdentity, before.ByteIdentity, StringComparison.Ordinal)
+                : string.Equals(current.Identity, before.Identity, StringComparison.Ordinal);
+            if (sameIdentity)
+            {
+                if (currentSnapshot.CurrentPaths.Contains(path))
+                {
+                    confirmed[path] = current;
+                }
+
+                continue;
+            }
+
+            var changeKind = current.Exists
+                ? before.Exists
+                    ? SemanticFileChangeKind.Changed
+                    : SemanticFileChangeKind.Created
+                : SemanticFileChangeKind.Deleted;
+            changed(path, changeKind);
+        }
+
+        // Coalesce unstable restore inputs and membership changes into one recovery request.
+        if (needsRecovery)
+        {
+            recover();
+        }
+
+        return confirmed;
+    }
+
     /// <summary>Queues a deterministic watcher recovery signal for focused verification.</summary>
     internal void ObserveFileSystemWatcherError(SessionId sessionId)
     {
@@ -1394,9 +1484,10 @@ public sealed class SemanticRefreshCoordinator :
 
             if (binding.IsLoading)
             {
-                // Evaluated membership is unavailable until load completes. Retain notifications
-                // without reading them; batch preparation applies the shared policy afterward.
-                return !SemanticRefreshPathPolicy.IsIgnoredPath(binding.Request.RepositoryPath, path);
+                // During handoff, preserve exact restore notifications and topology changes above them.
+                var discovered = binding.WatchedInventory;
+                return SemanticRefreshPathPolicy.ShouldBufferDuringLoad(binding.Request.RepositoryPath, path, discovered)
+                    || (discovered is not null && kind != SemanticFileChangeKind.Changed && binding.HasCompilerDescendants(path, discovered));
             }
         }
 
@@ -1854,7 +1945,9 @@ public sealed class SemanticRefreshCoordinator :
                 ThrowIfObsolete(binding);
 
                 // Capture generation-bound authority atomically with respect to binding retirement.
-                continueEdit = _backend.CaptureEditAfterGraphRefreshContinuation(binding.Request.WorkspaceId, verifiedInputs);
+                // Recovery owns the next full graph when restore or source inputs changed during this load.
+                continueEdit = binding.RecoveryRequired ? null
+                    : _backend.CaptureEditAfterGraphRefreshContinuation(binding.Request.WorkspaceId, verifiedInputs);
             }
 
             // The owned worker leaves refresh versions unsettled until replacement installation completes.
@@ -1872,6 +1965,7 @@ public sealed class SemanticRefreshCoordinator :
                 _ = refreshedInventory
                     ?? throw new InvalidOperationException(
                         "A full refresh completed without a refreshed inventory.");
+                binding.WatchedInventory = refreshedInventory;
                 ReplaceAppliedIdentitiesAfterFullRefresh(
                     binding,
                     refreshedDocuments,
@@ -1949,12 +2043,13 @@ public sealed class SemanticRefreshCoordinator :
                 continue;
             }
 
-            var readAsBinary = inventory.FullReloadInputs.Contains(change.Path);
+            var readAsBinary = inventory.UsesByteIdentity(change.Path);
             var content = await ReadStableFileAsync(
                 binding,
                 change.Path,
                 cancellationToken,
-                readAsBinary);
+                readAsBinary,
+                retainText: !inventory.RestoreInputs.ContainsKey(change.Path));
             if (!content.IsStable)
             {
                 hasUnstableSnapshot = true;
@@ -2115,7 +2210,7 @@ public sealed class SemanticRefreshCoordinator :
                 continue;
             }
 
-            var readAsBinary = refreshedInventory.FullReloadInputs.Contains(change.Path);
+            var readAsBinary = refreshedInventory.UsesByteIdentity(change.Path);
             var current = await ReadStableFileAsync(
                 binding,
                 change.Path,
@@ -2156,6 +2251,7 @@ public sealed class SemanticRefreshCoordinator :
         AuthoritativeInputSnapshot preRefreshInputs,
         CancellationToken cancellationToken)
     {
+        // Capture current document and control inputs after publication.
         var verifiedDocuments = await ReconcileBoundDocumentsAsync(binding, refreshedDocuments, cancellationToken);
         var postRefreshInputs = await CaptureAuthoritativeInputSnapshotAsync(
             binding,
@@ -2164,8 +2260,11 @@ public sealed class SemanticRefreshCoordinator :
             preRefreshInputs.BinaryPaths,
             includePotentialBinaryInputs: false,
             cancellationToken);
+
+        // Recheck newly discovered inputs against the exact bytes observed during evaluation.
         var verifiedInputs = ReconcileAuthoritativeInputSnapshots(
             binding,
+            refreshedInventory,
             preRefreshInputs,
             postRefreshInputs);
         return verifiedInputs.Concat(verifiedDocuments)
@@ -2175,92 +2274,38 @@ public sealed class SemanticRefreshCoordinator :
 
     private IReadOnlyDictionary<string, StableFileContent> ReconcileAuthoritativeInputSnapshots(
         WorkspaceBinding binding,
-        AuthoritativeInputSnapshot beforeSnapshot,
+        SemanticRefreshInventory inventory,
+        AuthoritativeInputSnapshot? beforeSnapshot,
         AuthoritativeInputSnapshot currentSnapshot)
-    {
-        EnsureCompleteAuthoritativeSnapshot(
+        => CompareAuthoritativeInputs(
+            inventory,
             beforeSnapshot,
-            "Semantic refresh inputs changed outside safe snapshot constraints.");
-        EnsureCompleteAuthoritativeSnapshot(
             currentSnapshot,
-            "Semantic refresh inputs changed outside safe snapshot constraints.");
-
-        if (!beforeSnapshot.SourcePaths.SetEquals(currentSnapshot.SourcePaths))
-        {
-            QueueRecovery(binding);
-        }
-
-        // Confirm unchanged current inputs and queue differences across the union of both snapshots.
-        var confirmed = new Dictionary<string, StableFileContent>(PathComparer);
-        var paths = new HashSet<string>(beforeSnapshot.Contents.Keys, PathComparer);
-        paths.UnionWith(currentSnapshot.Contents.Keys);
-        foreach (var path in paths)
-        {
-            var before = beforeSnapshot.Contents.GetValueOrDefault(path)
-                ?? new StableFileContent(false, true, null, "missing");
-            var current = currentSnapshot.Contents.GetValueOrDefault(path)
-                ?? new StableFileContent(false, true, null, "missing");
-            if (!before.IsStable || !current.IsStable)
-            {
-                throw new InvalidDataException(
-                    "Semantic refresh input stability could not be established.");
-            }
-
-            if (string.Equals(current.Identity, before.Identity, StringComparison.Ordinal))
-            {
-                if (currentSnapshot.CurrentPaths.Contains(path))
-                {
-                    confirmed[path] = current;
-                }
-
-                continue;
-            }
-
-            var changeKind = current.Exists
-                ? before.Exists
-                    ? SemanticFileChangeKind.Changed
-                    : SemanticFileChangeKind.Created
-                : SemanticFileChangeKind.Deleted;
-            QueueChange(
-                binding,
-                new SemanticFileChange(
-                    binding.Request.SessionId,
-                    path,
-                    changeKind));
-        }
-
-        return confirmed;
-    }
+            (path, kind) => QueueChange(binding, new SemanticFileChange(binding.Request.SessionId, path, kind)),
+            () => QueueRecovery(binding));
 
     private async Task SeedAuthoritativeInputIdentitiesAsync(
         WorkspaceBinding binding,
         CancellationToken cancellationToken)
     {
+        // Compare the loaded graph with the initial observer snapshot when available.
         AuthoritativeInputSnapshot? initialSnapshot;
         lock (binding.Gate)
         {
             initialSnapshot = binding.InitialInputSnapshot;
         }
 
+        var inventory = _backend.GetRefreshInventory(binding.Request.WorkspaceId);
         var currentSnapshot = await CaptureAuthoritativeInputSnapshotAsync(
             binding,
-            _backend.GetRefreshInventory(binding.Request.WorkspaceId),
+            inventory,
             initialSnapshot is null ? [] : initialSnapshot.Contents.Keys,
             initialSnapshot is null ? [] : initialSnapshot.BinaryPaths,
             includePotentialBinaryInputs: false,
             cancellationToken);
-        EnsureCompleteAuthoritativeSnapshot(
-            currentSnapshot,
-            "Semantic binding inputs could not be captured as stable, accessible files.");
-        if (initialSnapshot is null)
-        {
-            return;
-        }
+        var confirmed = ReconcileAuthoritativeInputSnapshots(binding, inventory, initialSnapshot, currentSnapshot);
 
-        var confirmed = ReconcileAuthoritativeInputSnapshots(
-            binding,
-            initialSnapshot,
-            currentSnapshot);
+        // Publish confirmed identities before opening user admission.
         lock (binding.Gate)
         {
             ThrowIfObsolete(binding);
@@ -2301,9 +2346,10 @@ public sealed class SemanticRefreshCoordinator :
         bool includePotentialBinaryInputs,
         CancellationToken cancellationToken)
     {
-        var paths = new HashSet<string>(PathComparer);
-        var currentPaths = new HashSet<string>(PathComparer);
-        var binaryPaths = new HashSet<string>(PathComparer);
+        // Seed both inventory membership and byte comparisons for evaluated restore inputs.
+        var paths = new HashSet<string>(inventory.RestoreInputs.Keys, PathComparer);
+        var currentPaths = new HashSet<string>(paths, PathComparer);
+        var binaryPaths = new HashSet<string>(inventory.RestoreInputs.Keys, PathComparer);
         var sourcePaths = new HashSet<string>(PathComparer);
         var isComplete = AddCurrentFullReloadInputs(
             binding,
@@ -2320,6 +2366,7 @@ public sealed class SemanticRefreshCoordinator :
             includePotentialBinaryInputs,
             cancellationToken);
 
+        // Carry earlier paths through the reconciliation read to detect deletions.
         foreach (var path in additionalPaths)
         {
             var normalized = NormalizePath(binding, path);
@@ -3017,6 +3064,25 @@ public sealed class SemanticRefreshCoordinator :
         binding.LifetimeCancellation.Dispose();
     }
 
+    /// <summary>Optional text and paired content identities captured by a stable read.</summary>
+    internal sealed record StableFileContent(
+        bool Exists,
+        bool IsStable,
+        string? Text,
+        string Identity)
+    {
+        /// <summary>Exact bytes from the same stable read as the text identity.</summary>
+        public string ByteIdentity { get; init; } = Identity;
+    }
+
+    /// <summary>Generation-scoped input membership and file identities.</summary>
+    internal sealed record AuthoritativeInputSnapshot(
+        IReadOnlyDictionary<string, StableFileContent> Contents,
+        IReadOnlySet<string> CurrentPaths,
+        IReadOnlySet<string> BinaryPaths,
+        IReadOnlySet<string> SourcePaths,
+        bool IsComplete);
+
     private enum SemanticChangeClassification
     {
         Irrelevant,
@@ -3052,6 +3118,8 @@ public sealed class SemanticRefreshCoordinator :
             RecentHostEchoIdentities = new Dictionary<string, RecentHostEchoIdentity>(PathComparer);
             SessionIds = [];
         }
+
+        public SemanticRefreshInventory? WatchedInventory { get; set; }
 
         public Dictionary<string, string> AppliedIdentities { get; }
 
@@ -3185,9 +3253,10 @@ public sealed class SemanticRefreshCoordinator :
             {
                 if (!ReferenceEquals(_ancestorInventory, inventory))
                 {
+                    // Cache exact input ancestors for directory creation, removal and rename events.
                     var ancestors = new HashSet<string>(PathComparer);
                     foreach (var input in inventory.SourceDocuments.Concat(inventory.AdditionalDocuments)
-                        .Concat(inventory.AnalyzerConfigDocuments).Concat(inventory.FullReloadInputs))
+                        .Concat(inventory.AnalyzerConfigDocuments).Concat(inventory.FullReloadInputs).Concat(inventory.RestoreInputs.Keys))
                     {
                         if (SemanticRefreshPathPolicy.Classify(Request.RepositoryPath, input, inventory) == SemanticInputKind.None)
                         {
@@ -3201,6 +3270,7 @@ public sealed class SemanticRefreshCoordinator :
                         }
                     }
 
+                    // Publish the index with the inventory whose membership it describes.
                     _compilerAncestorDirectories = ancestors;
                     _ancestorInventory = inventory;
                 }
@@ -3315,7 +3385,7 @@ public sealed class SemanticRefreshCoordinator :
             }
 
             // Add nonrecursive coverage for loaded inputs beneath directories excluded from ordinary traversal.
-            foreach (var path in AppliedIdentities.Keys)
+            foreach (var path in AppliedIdentities.Keys.Concat(WatchedInventory?.RestoreInputs.Keys ?? []))
             {
                 if (SemanticRefreshPathPolicy.IsIgnoredGeneratedDocument(Request.RepositoryPath, path))
                 {
@@ -3323,6 +3393,13 @@ public sealed class SemanticRefreshCoordinator :
                 }
 
                 var directory = Path.GetDirectoryName(path);
+
+                // Watch the nearest existing ancestor until restore creates the expected directory.
+                while (directory is not null && !Directory.Exists(directory))
+                {
+                    directory = Path.GetDirectoryName(directory);
+                }
+
                 if (directory is not null && !scheduled.Contains(directory) && IsSafeExplicitWatcherDirectory(directory))
                 {
                     scheduled.Add(directory);
@@ -3409,6 +3486,7 @@ public sealed class SemanticRefreshCoordinator :
 
         private bool IsSafeExplicitWatcherDirectory(string directory)
         {
+            // Resolve the proposed nonrecursive watch root against this repository.
             string relative;
             try
             {
@@ -3422,6 +3500,7 @@ public sealed class SemanticRefreshCoordinator :
                 return false;
             }
 
+            // Recheck confinement and links immediately before installing the watch.
             return !relative.Equals("..", StringComparison.Ordinal)
                 && !relative.StartsWith("../", StringComparison.Ordinal)
                 && !Path.IsPathRooted(relative)
@@ -3430,7 +3509,7 @@ public sealed class SemanticRefreshCoordinator :
                     Request.ProhibitedPaths ?? [],
                     Request.RepositoryPath)
                 && Directory.Exists(directory)
-                && !IsReparsePoint(directory);
+                && !SemanticPathSafety.HasReparseComponent(Request.RepositoryPath, directory);
         }
 
         private static bool IsReparsePoint(string path)
@@ -3470,25 +3549,9 @@ public sealed class SemanticRefreshCoordinator :
             new(Path, Content.Text ?? throw new InvalidOperationException("A source document requires text."), Content.Identity);
     }
 
-    private sealed record StableFileContent(
-        bool Exists,
-        bool IsStable,
-        string? Text,
-        string Identity)
-    {
-        public string ByteIdentity { get; init; } = Identity;
-    }
-
     private sealed record RecentHostEchoIdentity(
         string Identity,
         DateTimeOffset ExpiresAt);
-
-    private sealed record AuthoritativeInputSnapshot(
-        IReadOnlyDictionary<string, StableFileContent> Contents,
-        IReadOnlySet<string> CurrentPaths,
-        IReadOnlySet<string> BinaryPaths,
-        IReadOnlySet<string> SourcePaths,
-        bool IsComplete);
 
     private sealed class RefreshSequence
     {
@@ -3577,7 +3640,17 @@ public sealed record SemanticRefreshInventory(
     IReadOnlySet<string> SourceDocuments,
     IReadOnlySet<string> AdditionalDocuments,
     IReadOnlySet<string> AnalyzerConfigDocuments,
-    IReadOnlySet<string> FullReloadInputs);
+    IReadOnlySet<string> FullReloadInputs)
+{
+    /// <summary>Evaluated restore files, including missing files, and the projects that consume them.</summary>
+    public IReadOnlyDictionary<string, ImmutableArray<SemanticRestoreInput>> RestoreInputs { get; init; } = FrozenDictionary<string, ImmutableArray<SemanticRestoreInput>>.Empty;
+
+    /// <summary>Identifies files whose evaluated identity covers their exact bytes.</summary>
+    internal bool UsesByteIdentity(string path) => FullReloadInputs.Contains(path) || RestoreInputs.ContainsKey(path);
+}
+
+/// <summary>Project and evaluated framework consuming a generated NuGet file at graph-load time.</summary>
+public sealed record SemanticRestoreInput(string ProjectPath, string TargetFramework, bool Required, string? ByteIdentity);
 
 /// <summary>Describes whether lifecycle binding installed or reused a workspace authority.</summary>
 internal sealed record SemanticBindingBeginResult(

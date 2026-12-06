@@ -10,7 +10,7 @@
   "assets": [{ "path": "persona.md", "bytes": 6685, "sha256": "7a4ec5390d7c69b38d1eaa7a1eba906e5381c2a89cc02e79b4544161567537af", "required": true, "kind": "instructions" }],
   "requirements": {
     "requiredTools": [],
-    "optionalTools": ["write_file", "edit_source", "run_process"],
+    "optionalTools": ["write_file", "run_process"],
     "inheritAvailableTools": true,
     "minimumHostVersion": "1.0.0",
     "maximumHostVersion": "1.999.999",

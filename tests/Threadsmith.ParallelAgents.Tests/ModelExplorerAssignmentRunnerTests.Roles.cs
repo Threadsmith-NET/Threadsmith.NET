@@ -133,10 +133,9 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var checkpoints = new RoleCheckpointStore();
         var coordinator = new DelegationCoordinator(scheduler, checkpoints, events, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
 
-        var running = coordinator.StartAsync(plan, roles);
-        await provider.AllStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
+        // This case verifies joined outcomes and can release responses before any child starts.
         provider.Release.TrySetResult();
-        var checkpoint = await running.WaitAsync(TestContext.Current.CancellationToken);
+        var checkpoint = await coordinator.StartAsync(plan, roles, TestContext.Current.CancellationToken);
 
         Assert.Equal(providerFails ? 2 : 3, checkpoint.ChildOutcomes.Count(item => item.Status == AgentRunStatus.Completed));
         Assert.Equal(providerFails ? 1 : 0, checkpoint.ChildOutcomes.Count(item => item.Status == AgentRunStatus.Failed));
@@ -218,6 +217,22 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(plan, assignment));
         Assert.Empty(provider.Requests);
+    }
+
+    internal static AgentModelSelector CreateSelector(ModelProfile profile)
+    {
+        var catalog = new ConfiguredModelCatalog([profile]);
+        return new AgentModelSelector(catalog, new DefaultModelSelectionPolicy(catalog));
+    }
+
+    internal static ModelProfile CreatePackageProfile()
+    {
+        var profile = CreateRoleProfile();
+        return profile with
+        {
+            Capabilities = profile.Capabilities with { StructuredOutput = true },
+            SupportedReasoningLevels = [ReasoningLevel.None, ReasoningLevel.Medium],
+        };
     }
 
     private static ModelProfile CreateRoleProfile()

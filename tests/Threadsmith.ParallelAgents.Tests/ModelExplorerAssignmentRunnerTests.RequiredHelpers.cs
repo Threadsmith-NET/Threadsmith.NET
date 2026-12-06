@@ -29,9 +29,10 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var sanitizer = new SecretOutputSanitizer();
         var evidence = new EvidenceStore(events, sanitizer);
         var provider = new ToolAttemptThenResponseProvider(new ToolRequestModelOutput(helper.Definition.Id, "{}"));
-        var runners = CreateRequiredHelperRunnerFactory(provider, registry, events, sanitizer, evidence, catalog);
+        var selector = CreateSelector(CreatePackageProfile());
+        var runners = CreateRequiredHelperRunnerFactory(provider, registry, events, sanitizer, evidence, catalog, selector);
         var coordinator = new DelegationCoordinator(scheduler, DelegateAgentsToolExecutionTests.CreateRecordingCheckpoints(), events, timeProvider: new FakeTimeProvider(DateTimeOffset.UnixEpoch));
-        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, runners, agents: catalog, registry: registry);
+        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, runners, agents: catalog, registry: registry, models: selector);
         var input = RequiredHelperInput(package.Identity.AgentId.Value);
 
         var result = await fixture.Tool.ExecuteAsync(input, fixture.Context, ct);
@@ -54,7 +55,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var sibling = prepared.Plan.Assignments[1];
         Assert.Empty(sibling.Policy.AllowedToolIds);
         var siblingProvider = new ToolAttemptThenResponseProvider(new ToolRequestModelOutput(helper.Definition.Id, "{}"));
-        var siblingRunners = CreateRequiredHelperRunnerFactory(siblingProvider, registry, events, sanitizer, evidence, catalog);
+        var siblingRunners = CreateRequiredHelperRunnerFactory(siblingProvider, registry, events, sanitizer, evidence, catalog, selector);
         var siblingOutcome = await siblingRunners.Create(fixture.Context, prepared).RunAsync(prepared.Plan, sibling, ct);
         Assert.Equal(1, siblingOutcome.Usage.Corrections);
         Assert.All(siblingProvider.Requests, request => Assert.DoesNotContain(request.Tools, tool => tool.Name == helper.Definition.Id));
@@ -93,10 +94,11 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var sanitizer = new SecretOutputSanitizer();
         var evidence = new EvidenceStore(events, sanitizer);
         var provider = new FindingSequenceProvider("Must not run.");
-        var runners = CreateRequiredHelperRunnerFactory(provider, registry, events, sanitizer, evidence, catalog);
+        var selector = CreateSelector(CreatePackageProfile());
+        var runners = CreateRequiredHelperRunnerFactory(provider, registry, events, sanitizer, evidence, catalog, selector);
         var checkpoints = DelegateAgentsToolExecutionTests.CreateRecordingCheckpoints();
         var coordinator = new DelegationCoordinator(scheduler, checkpoints, events, timeProvider: new FakeTimeProvider(DateTimeOffset.UnixEpoch));
-        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, runners, agents: catalog, registry: registry);
+        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, runners, agents: catalog, registry: registry, models: selector);
         var context = fixture.Context with
         {
             Invocation = fixture.Context.Invocation with { DeniedToolIds = reason == "denied" ? [requiredId] : [] },
@@ -129,9 +131,10 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var sanitizer = new SecretOutputSanitizer();
         var evidence = new EvidenceStore(events, sanitizer);
         var provider = new FindingSequenceProvider("Must not run.");
-        var runners = CreateRequiredHelperRunnerFactory(provider, registry, events, sanitizer, evidence, catalog);
+        var selector = CreateSelector(CreatePackageProfile());
+        var runners = CreateRequiredHelperRunnerFactory(provider, registry, events, sanitizer, evidence, catalog, selector);
         var coordinator = new DelegationCoordinator(scheduler, DelegateAgentsToolExecutionTests.CreateRecordingCheckpoints(), events, timeProvider: new FakeTimeProvider(DateTimeOffset.UnixEpoch));
-        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, runners, agents: catalog, registry: registry);
+        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, runners, agents: catalog, registry: registry, models: selector);
         var prepared = await fixture.Plans.PrepareResolvedAsync(RequiredHelperInput(package.Identity.AgentId.Value), fixture.Context, ct);
         var replacement = new RequiredHelperTool();
         registry.RegisterOrReplace(replacement, source, original);
@@ -168,10 +171,11 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         IDomainEventStream events,
         IOutputSanitizer sanitizer,
         IEvidenceStore evidence,
-        IAgentCatalog agents) => new(
+        IAgentCatalog agents,
+        AgentModelSelector selector) => new(
             new AgentContextAssembler(evidence),
             new AgentFindingAdmission(evidence),
-            CreateSelector(CreateProfile()),
+            selector,
             provider,
             CreatePipeline(registry, events, sanitizer),
             evidence,

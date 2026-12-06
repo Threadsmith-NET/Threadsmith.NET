@@ -28,6 +28,7 @@ This file defines repository-wide rules for AI coding agents.
 
 ## Binding working rules
 
+- **Keep project folders aligned with the filesystem.** Display source files under their physical folder names. Use MSBuild `TargetPath` for a different build or publish destination.
 - **Use the active Git checkout.** Confirm that `git rev-parse --show-toplevel` matches the user's active checkout before edits, builds, tests, or publishing. Work directly there; do not substitute copied source trees, snapshots, or another checkout found by name.
 - **Distinguish script execution from direct shell commands.** An approved repository script may use file-writing cmdlets such as `Set-Content`, `Add-Content`, or `Out-File` internally. Do not confuse that with submitting those cmdlets directly through `run_process`, or infer that a script was blocked merely because its source contains a denied cmdlet. Report the actual launch and exit result.
 - **Don't Repeat Yourself (DRY).** Reuse the established execution path and extend it when needed. An alternate path requires a concrete technical reason; special authorization or context alone does not justify separate lifecycle, tool, delegation, or presentation machinery. Prefer extend existing classes, implement existing interfaces (extend if needed). 

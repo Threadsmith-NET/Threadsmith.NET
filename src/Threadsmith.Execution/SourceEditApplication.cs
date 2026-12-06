@@ -147,6 +147,7 @@ public sealed class SourceEditApplication :
         var applied = false;
         try
         {
+            // Stage once and reject conflicting source preconditions.
             var staged = await _workspaces.StageAsync(mutations, cancellationToken);
             if (staged.Conflicts.HasConflicts)
             {
@@ -174,13 +175,13 @@ public sealed class SourceEditApplication :
                 return await _effects.RecordRejectionAsync(command, new(command.EffectId, mutations.MutationSetId, SourceEditStatus.Denied, [], "The exact change was declined."), CancellationToken.None);
             }
 
+            // Bind the admission decision to the exact authorized endpoints.
             var snapshot = await workspace.CaptureEffectAsync(mutations.MutationSetId, approval, cancellationToken);
             MutationPathScopePolicy.ValidatePaths(command.MutationScope, workspace.Isolation.RepositoryPath, snapshot.Endpoints.Select(endpoint => endpoint.RelativePath));
             var analysis = await AnalyzeCandidateAsync(command, workspace.Isolation.RepositoryPath, snapshot, cancellationToken);
-            if (_preEditCheckWait > TimeSpan.Zero && analysis is { Pending: false, CandidateInputsComplete: true, CompilerCompletedSuccessfully: true }
-                && SourceEditAnalysisPolicy.GetCompilerFindingSeverity(analysis) is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
+            if (analysis is not null && SourceEditAnalysisPolicy.GetAdmissionIssue(analysis) is { } detail)
             {
-                const string detail = "The edit was not applied because completed pre-edit compiler checks found errors or warnings. Revise the candidate using the attached diagnostics and submit a new edit.";
+                // Persist rejection before write intent and retire the candidate in finally.
                 var rejected = await _effects.RecordRejectionAsync(
                     command,
                     new(command.EffectId, mutations.MutationSetId, SourceEditStatus.NotApplied, [], detail) { Analysis = analysis },
@@ -1016,6 +1017,7 @@ public sealed class SourceEditApplication :
 
     private async Task<SourceEditAnalysis?> AnalyzeCandidateAsync(ApplySourceEditCommand command, string repositoryPath, MutationEffectSnapshot snapshot, CancellationToken cancellationToken)
     {
+        // Skip analysis when no semantic owner is configured.
         if (_analyzer is null)
         {
             return null;
@@ -1023,6 +1025,7 @@ public sealed class SourceEditApplication :
 
         try
         {
+            // Establish current inputs before admitting the exact candidate.
             if (!_analyzer.HasSemanticInputs(command.WorkspaceId, repositoryPath, snapshot))
             {
                 return null;
@@ -1030,11 +1033,15 @@ public sealed class SourceEditApplication :
 
             if (!await RefreshSemanticsAsync(command.SessionId, cancellationToken))
             {
-                return new SourceEditAnalysis { EffectId = command.EffectId, Omissions = ["Semantic publication is pending or unavailable; the authorized write remains independent."] };
+                return new SourceEditAnalysis { EffectId = command.EffectId, Pending = true, Omissions = ["Pre-edit checks could not establish the current semantic generation."] };
             }
 
-            var observation = _preEditCheckWait > TimeSpan.Zero ? _preEditCheckWait : _immediateAllowance;
-            return await _analyzer.AnalyzeCandidateAsync(command, repositoryPath, snapshot, observation, cancellationToken);
+            // Zero observes only work that has already completed.
+            var observation = _preEditCheckWait;
+            var analysis = await _analyzer.AnalyzeCandidateAsync(command, repositoryPath, snapshot, observation, cancellationToken);
+            return analysis is not null && analysis.EffectId != command.EffectId
+                ? new SourceEditAnalysis { EffectId = command.EffectId, Obsolete = true, Omissions = ["The pre-edit result belongs to a different candidate."] }
+                : analysis;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1042,7 +1049,7 @@ public sealed class SourceEditApplication :
         }
         catch (Exception)
         {
-            return new SourceEditAnalysis { EffectId = command.EffectId, Omissions = ["Candidate analysis is unavailable; compiler findings do not gate this edit."] };
+            return new SourceEditAnalysis { EffectId = command.EffectId, Obsolete = true, Omissions = ["The pre-edit observation failed before its completion could be verified."] };
         }
     }
 

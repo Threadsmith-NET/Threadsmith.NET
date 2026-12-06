@@ -2,6 +2,7 @@ namespace Threadsmith.DotNet;
 
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using Threadsmith.Core;
 
@@ -34,8 +35,32 @@ public sealed partial class SemanticEngine
         return detail.Length > maximumCharacters ? detail[..(maximumCharacters - 1)] + "…" : detail;
     }
 
+    /// <summary>Selects healthy document groups and retains the causes of omitted coverage.</summary>
+    internal static (DocumentId[] Documents, SemanticReferenceFailure[] Failures) SelectAnalyzerDocuments(
+        IEnumerable<DocumentId> documents, Func<ProjectId, SemanticReferenceFailure?> getFailure)
+    {
+        // Evaluate each owning project once, preserving the order of documents within each comparison group.
+        var healthy = new List<DocumentId>();
+        var failures = new List<SemanticReferenceFailure>();
+        foreach (var group in documents.GroupBy(id => id.ProjectId))
+        {
+            if (getFailure(group.Key) is { } failure)
+            {
+                failures.Add(failure);
+            }
+            else
+            {
+                healthy.AddRange(group);
+            }
+        }
+
+        // Return only causes for actual omissions in this document scope.
+        return ([.. healthy], [.. failures]);
+    }
+
     private async Task AnalyzeAutomaticEditAnalyzersAsync(EditCandidate candidate)
     {
+        // Publish the phase and coverage before checking eligibility.
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var checkId = SemanticCheckId.New();
         var phase = candidate.CommittedOnly ? SemanticCheckPhase.PostMutation : SemanticCheckPhase.PreMutation;
@@ -60,10 +85,20 @@ public sealed partial class SemanticEngine
                 return;
             }
 
+            // Restrict execution to edited document owners with a usable reference closure.
+            var (documents, failures) = SelectAnalyzerDocuments(candidate.Documents, id => GetReferenceFailure(candidate.Solution, id));
+            if (documents.Length == 0)
+            {
+                var failure = failures[0];
+                SetAnalyzerOmission(candidate, "unavailable", failure.Detail, failure.Detail);
+                outcome = SemanticCheckOutcome.Degraded;
+                return;
+            }
+
             // Await admission outside the worker pool. Cancelled candidates leave no queued advisory waiter.
             await _advisorySlots.WaitAsync(candidate.Token);
             admitted = true;
-            var comparison = await AnalyzeAnalyzerCandidateCoreAsync(candidate.Base, candidate.Solution, [.. candidate.Documents], options, false, true, candidate, execution, candidate.Token);
+            var comparison = await AnalyzeAnalyzerCandidateCoreAsync(candidate.Base, candidate.Solution, documents, options, false, true, candidate, execution, candidate.Token);
             lock (_gate)
             {
                 if (!IsEditCandidateCurrent(candidate))
@@ -71,7 +106,12 @@ public sealed partial class SemanticEngine
                     throw new OperationCanceledException(candidate.Token);
                 }
 
-                PublishAnalyzerComparison(candidate, comparison);
+                // Retain healthy results and disclose omitted document coverage.
+                PublishAnalyzerComparison(candidate, comparison, documents, failures);
+                if (failures.Length != 0)
+                {
+                    outcome = SemanticCheckOutcome.Degraded;
+                }
             }
         }
         catch (OperationCanceledException) when (candidate.Token.IsCancellationRequested)
@@ -151,10 +191,12 @@ public sealed partial class SemanticEngine
     }
 
     // Caller holds _gate; publish only complete, current comparison evidence into the existing revision stream.
-    private void PublishAnalyzerComparison(EditCandidate candidate, EditAnalyzerComparison comparison)
+    private void PublishAnalyzerComparison(EditCandidate candidate, EditAnalyzerComparison comparison, IReadOnlyList<DocumentId> documents, IReadOnlyCollection<SemanticReferenceFailure> failures)
     {
         var findings = new List<EditFinding>();
-        var omissions = new List<string>();
+
+        // Preserve scoped failure details alongside findings from healthy document groups.
+        var omissions = failures.Select(failure => failure.Detail).ToList();
         if (candidate.CommittedOnly)
         {
             omissions.Add(_prompts.Get(PromptFileNames.ContextSourceEditAnalyzerGraphReplacement));
@@ -163,11 +205,11 @@ public sealed partial class SemanticEngine
         var count = 0;
         var introduced = 0;
         var resolved = 0;
-        var complete = true;
-        var comparisonAvailable = !candidate.CommittedOnly;
+        var complete = failures.Count == 0;
+        var comparisonAvailable = complete && !candidate.CommittedOnly;
         var truncated = false;
         var filtered = false;
-        var groups = candidate.Documents.GroupBy(id => id.ProjectId).ToArray();
+        var groups = documents.GroupBy(id => id.ProjectId).ToArray();
         for (var index = 0; index < comparison.After.Count; index++)
         {
             var before = comparison.Before[index];
@@ -235,7 +277,7 @@ public sealed partial class SemanticEngine
 
         // Bound delivered findings separately from complete reportable counts and comparison availability.
         var retained = OrderEditFindings(findings).Take(EditDiagnosticRetentionLimit).Select(item => item.Diagnostic).ToArray();
-        var status = comparison.After.All(project => project.Analyzers.Count == 0) ? "skipped" : complete ? "completed" : "partial";
+        var status = failures.Count != 0 ? "partial" : comparison.After.All(project => project.Analyzers.Count == 0) ? "skipped" : complete ? "completed" : "partial";
         UpdateEditResult(candidate, result => result with
         {
             Analyzers = new()

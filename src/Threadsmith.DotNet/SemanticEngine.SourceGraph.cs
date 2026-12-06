@@ -145,14 +145,21 @@ public sealed partial class SemanticEngine
         IReadOnlyList<SemanticDocumentRefresh> documents,
         long ownership,
         bool hasWorkspaceFailures,
+        IReadOnlyDictionary<string, ImmutableArray<SemanticRestoreInput>> restoreInputs,
         CancellationToken cancellationToken)
     {
+        // Reuse is valid only across two healthy graphs with identical restore ownership and inputs.
         Solution existing;
         IReadOnlySet<string> verifiedBinaryPaths;
         lock (_gate)
         {
             if (_solution is null || _projects.Count != _solution.ProjectIds.Count || _lastRequest != request
                 || (hasWorkspaceFailures && !_preparationHasWorkspaceFailures)
+                || (_referenceFailures.TryGetValue(_solution.Workspace, out var previousFailures) && previousFailures.Count != 0)
+                || (_referenceFailures.TryGetValue(loadedWorkspace, out var currentFailures) && currentFailures.Count != 0)
+                || restoreInputs.Count != _refreshInventory.RestoreInputs.Count
+                || restoreInputs.Any(pair => !_refreshInventory.RestoreInputs.TryGetValue(pair.Key, out var owners)
+                    || !owners.ToHashSet().SetEquals(pair.Value))
                 || _workspace is null || _workspace.Properties.Count != loadedWorkspace.Properties.Count
                 || _workspace.Properties.Any(pair => !loadedWorkspace.Properties.TryGetValue(pair.Key, out var value) || value != pair.Value)
                 || !_graphBinaryInputs.TryGetValue(_workspace, out var previousBinaries)
@@ -167,6 +174,7 @@ public sealed partial class SemanticEngine
             verifiedBinaryPaths = loadedBinaries.Keys.ToHashSet(StringComparerForCurrentPlatform());
         }
 
+        // Reconcile only verified configuration-equivalent source additions.
         Solution? replacement;
         try
         {
@@ -206,41 +214,49 @@ public sealed partial class SemanticEngine
         return result;
     }
 
-    private void CaptureGraphBinaryInputs(MSBuildWorkspace workspace, Solution solution, CancellationToken cancellationToken)
+    private HashSet<string> CaptureGraphBinaryInputs(MSBuildWorkspace workspace, IEnumerable<Project> projects, CancellationToken cancellationToken)
     {
-        try
+        // Cache one metadata observation per path across all project and framework instances.
+        var comparer = StringComparerForCurrentPlatform();
+        var inputs = new Dictionary<string, (long Length, DateTime LastWrite)>(comparer);
+        var unavailable = new HashSet<string>(comparer);
+        var complete = true;
+        foreach (var project in projects)
         {
-            var inputs = new Dictionary<string, (long Length, DateTime LastWrite)>(StringComparerForCurrentPlatform());
-            var analyzers = solution.Projects.SelectMany(project => project.AnalyzerReferences).Select(reference => reference.FullPath).ToArray();
-            if (analyzers.Any(path => path is null))
-            {
-                return;
-            }
-
-            // Capture file metadata once per published graph. Reopening every unchanged
-            // DLL can dominate refresh time on machines with real-time content scanning.
-            var paths = analyzers.OfType<string>().Concat(solution.Projects.SelectMany(project => project.MetadataReferences)
-                .OfType<PortableExecutableReference>().Select(reference => reference.FilePath).OfType<string>());
+            var paths = project.AnalyzerReferences.Select(reference => reference.FullPath)
+                .Concat(project.MetadataReferences.OfType<PortableExecutableReference>().Select(reference => reference.FilePath).OfType<string>());
             foreach (var path in paths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (path is null || !Path.IsPathFullyQualified(path))
                 {
-                    return;
+                    complete = false;
+                    continue;
                 }
 
-                if (!inputs.ContainsKey(path))
+                // Retain inaccessible paths so their compiler owners can report incomplete coverage.
+                if (!inputs.ContainsKey(path) && !unavailable.Contains(path))
                 {
-                    var file = new FileInfo(path);
-                    inputs.Add(path, (file.Length, file.LastWriteTimeUtc));
+                    try
+                    {
+                        var file = new FileInfo(path);
+                        inputs.Add(path, (file.Length, file.LastWriteTimeUtc));
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        unavailable.Add(path);
+                        _logger.LogDebug(exception, "Could not verify a loaded semantic binary input");
+                    }
                 }
             }
+        }
 
+        // Scoped reuse requires verified compiler and analyzer binaries. Reference health uses only metadata owners.
+        if (complete && unavailable.Count == 0)
+        {
             _graphBinaryInputs.AddOrUpdate(workspace, inputs);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogDebug(exception, "Binary input identities could not be captured for source-addition graph reuse");
-        }
+
+        return unavailable;
     }
 }

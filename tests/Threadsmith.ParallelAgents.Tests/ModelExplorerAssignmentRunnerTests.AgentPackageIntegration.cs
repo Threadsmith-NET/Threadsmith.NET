@@ -40,8 +40,9 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var sanitizer = new SecretOutputSanitizer();
         var evidence = new EvidenceStore(events, sanitizer);
         var pipeline = CreatePipeline(new ToolRegistry([]), events, sanitizer);
-        var factory = new PackageRunnerFactory(context => CreateRunner(provider, pipeline, evidence, sanitizer, CreateProfile(), context, [], agents: catalog));
-        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, factory, agents: catalog);
+        var profile = CreatePackageProfile();
+        var factory = new PackageRunnerFactory(context => CreateRunner(provider, pipeline, evidence, sanitizer, profile, context, [], agents: catalog));
+        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, factory, agents: catalog, models: CreateSelector(profile));
         var input = JsonSerializer.Deserialize<DelegateAgentsInput>("""
             {"sharedContext":"Inspect this fixture only.","agents":[
               {"role":"Custom.User","task":"Report the user package.","toolAccess":"readOnly"},
@@ -101,8 +102,9 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var sanitizer = new SecretOutputSanitizer();
         var evidence = new EvidenceStore(events, sanitizer);
         var pipeline = CreatePipeline(new ToolRegistry([]), events, sanitizer);
-        var factory = new PackageRunnerFactory(context => CreateRunner(provider, pipeline, evidence, sanitizer, CreateProfile(), context, [], agents: catalog));
-        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, factory, agents: catalog);
+        var profile = CreatePackageProfile();
+        var factory = new PackageRunnerFactory(context => CreateRunner(provider, pipeline, evidence, sanitizer, profile, context, [], agents: catalog));
+        var fixture = DelegateAgentsToolExecutionTests.CreateTool(coordinator, factory, agents: catalog, models: CreateSelector(profile));
         var input = JsonSerializer.Deserialize<DelegateAgentsInput>("""
             {"sharedContext":"Inspect only this fixture.","agents":[
               {"task":"Hold the first slot.","toolAccess":"readOnly"},
@@ -113,8 +115,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var running = fixture.Tool.ExecuteAsync(input, fixture.Context, token);
         try
         {
-            await entered.Task.WaitAsync(token);
-            await runningCheckpoint.Task.WaitAsync(token);
+            await DelegationTestProgress.WaitAsync(entered.Task, running, token);
+            await DelegationTestProgress.WaitAsync(runningCheckpoint.Task, running, token);
             Assert.False(running.IsCompleted);
             Assert.Single(provider.Personas);
             await File.WriteAllTextAsync(Path.Combine(packages.Package(SkillScope.User, "Custom.User"), "persona.md"), "Replacement must never execute.", token);

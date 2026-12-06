@@ -1,5 +1,6 @@
 namespace Threadsmith.ModelTooling.Tests;
 
+using System.Collections.Immutable;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -147,6 +148,103 @@ public static class SemanticSourceRefreshTests
         Assert.True(MSBuildSourceExpression.HasOpaqueDependency("@(Compile->Count())"));
         Assert.True(MSBuildSourceExpression.HasOpaqueDependency("$(Name.UnknownMethod())"));
         Assert.True(MSBuildSourceExpression.HasOpaqueDependency("$(Name.StartsWith('unfinished')"));
+    }
+
+    /// <summary>Verifies that reference failures propagate to dependent projects.</summary>
+    [Fact]
+    public static void Restore_and_loader_failures_follow_the_project_dependency_closure()
+    {
+        // The owner and consumer share a graph. A third project remains independent.
+        using var workspace = new AdhocWorkspace();
+        var independent = ProjectId.CreateNewId();
+        var solution = CreateSolution(workspace, includeAddition: false)
+            .AddProject(independent, "Independent", "Independent", LanguageNames.CSharp);
+        var owner = solution.Projects.Single(project => project.Name == "Owner");
+        var consumer = solution.Projects.Single(project => project.Name == "Consumer");
+        var path = Path.Combine(Root, "intermediate", "assets.json");
+        var inputs = new Dictionary<string, ImmutableArray<SemanticRestoreInput>> { [path] = [new(owner.FilePath!, "net11.0", true, "before")] };
+        var ct = TestContext.Current.CancellationToken;
+
+        var identities = new Dictionary<string, string?> { [path] = "after" };
+        var unavailable = new HashSet<string>();
+
+        // Restore changed during the original load. Only a later stable load establishes health.
+        var mixed = SemanticEngine.CaptureReferenceFailures(solution, inputs, [], identities, unavailable, ct);
+        Assert.Equal(mixed[owner.Id], mixed[consumer.Id]);
+        Assert.False(mixed.ContainsKey(independent));
+        inputs[path] = [new(owner.FilePath!, "net11.0", true, null)];
+        identities[path] = null;
+        Assert.Contains(owner.Id, SemanticEngine.CaptureReferenceFailures(solution, inputs, [], identities, unavailable, ct).Keys);
+        inputs[path] = [new(owner.FilePath!, "net11.0", true, "after")];
+        identities[path] = "after";
+        Assert.Empty(SemanticEngine.CaptureReferenceFailures(solution, inputs, [], identities, unavailable, ct));
+
+        // Unreadable optional inputs and prohibited inputs invalidate only their owners and consumers.
+        inputs[path] = [new(owner.FilePath!, "net11.0", false, null)];
+        identities.Clear();
+        var unreadable = SemanticEngine.CaptureReferenceFailures(solution, inputs, [], identities, unavailable, ct);
+        Assert.Equal("RestoreInputUnverified", unreadable[consumer.Id].Code);
+        Assert.False(unreadable.ContainsKey(independent));
+        inputs.Clear();
+        var prohibited = SemanticEngine.CaptureReferenceFailures(solution, inputs, [], identities, unavailable, ct, unverifiedOwners: [(owner.FilePath!, "net11.0")]);
+        Assert.Equal(prohibited[owner.Id], prohibited[consumer.Id]);
+        Assert.False(prohibited.ContainsKey(independent));
+
+        // A dependency that Roslyn opened but confinement removes cannot establish consumer health.
+        var confined = SemanticEngine.CaptureReferenceFailures(solution, inputs, [], identities, unavailable, ct, new HashSet<ProjectId> { independent, consumer.Id });
+        Assert.Equal("UnresolvedProjectReference", confined[consumer.Id].Code);
+        Assert.False(confined.ContainsKey(independent));
+
+        // A design-time failure remains authoritative even with a stable restore file.
+        var failed = SemanticEngine.CaptureReferenceFailures(solution, inputs, [(owner.Id, "MSBL001")], identities, unavailable, ct);
+        Assert.Equal("ProjectLoadFailed", failed[consumer.Id].Code);
+        Assert.Contains("MSBL001", failed[consumer.Id].Detail, StringComparison.Ordinal);
+        Assert.False(failed.ContainsKey(independent));
+    }
+
+    /// <summary>Checks analyzer scope against the owners of the selected documents.</summary>
+    [Fact]
+    public static void Analyzer_scope_keeps_healthy_documents_and_reports_only_skipped_owners()
+    {
+        // A degraded dependent has no effect until one of its documents enters the scope.
+        var healthy = DocumentId.CreateNewId(ProjectId.CreateNewId());
+        var degraded = DocumentId.CreateNewId(ProjectId.CreateNewId());
+        var unavailable = new SemanticReferenceFailure("RestoreInputMissing", "restore", "Consumer", "net11.0", "Missing assets.");
+        SemanticReferenceFailure? Failure(ProjectId id) => id == degraded.ProjectId ? unavailable : null;
+        var upstream = SemanticEngine.SelectAnalyzerDocuments([healthy], Failure);
+        Assert.Equal(healthy, Assert.Single(upstream.Documents));
+        Assert.Empty(upstream.Failures);
+
+        // Mixed scope still runs the healthy document and preserves the skipped owner's cause.
+        var mixed = SemanticEngine.SelectAnalyzerDocuments([degraded, healthy], Failure);
+        Assert.Equal(healthy, Assert.Single(mixed.Documents));
+        Assert.Equal(unavailable, Assert.Single(mixed.Failures));
+    }
+
+    /// <summary>Verifies that the pre-check deadline covers both workers.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public static async Task Unfinished_pre_checks_cannot_release_the_next_phase(bool compilerFinishesFirst)
+    {
+        // Hold one worker pending after the other publishes its result.
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new FakeTimeProvider();
+        var delayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var compiler = compilerFinishesFirst ? Task.CompletedTask : delayed.Task;
+        var analyzer = compilerFinishesFirst ? delayed.Task : Task.CompletedTask;
+        var observed = SemanticEngine.ObserveEditChecksAsync(compiler, analyzer, TimeSpan.FromSeconds(60), clock, ct);
+
+        // Advance the production wait independently of the late worker.
+        Assert.False(observed.IsCompleted);
+        Assert.False(await SemanticEngine.ObserveEditChecksAsync(compiler, analyzer, TimeSpan.Zero, clock, ct));
+        clock.Advance(TimeSpan.FromSeconds(60));
+        Assert.False(await observed);
+        delayed.SetResult();
+
+        // The expired attempt stays closed. A fresh observation sees both completions.
+        Assert.False(await observed);
+        Assert.True(await SemanticEngine.ObserveEditChecksAsync(compiler, analyzer, TimeSpan.Zero, clock, ct));
     }
 
     private static string Root => Path.Combine(Path.GetTempPath(), "threadsmith-in-memory-source-refresh");

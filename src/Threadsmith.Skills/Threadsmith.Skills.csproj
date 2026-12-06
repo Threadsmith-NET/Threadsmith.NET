@@ -11,7 +11,8 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="MaintainedSkills\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="MaintainedAgents\**\agent.json" Link="agents/%(RecursiveDir)agent.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Remove="MaintainedAgents\**\agent.json" />
+    <None Include="MaintainedAgents\**\agent.json" TargetPath="agents/%(RecursiveDir)agent.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- One editable role source, also deployed through the legacy flat prompt catalog until Task 04. -->
     <ThreadsmithAgentPersona Include="..\Threadsmith.Execution\Prompts\System-ChildAgent-Explorer.md" AgentId="explorer" />
     <ThreadsmithAgentPersona Include="..\Threadsmith.Execution\Prompts\System-ChildAgent-Implementer.md" AgentId="implementer" />
@@ -20,7 +21,7 @@
     <ThreadsmithAgentPersona Include="..\Threadsmith.Execution\Prompts\System-ChildAgent-PerformanceReviewer.md" AgentId="performanceReviewer" />
     <ThreadsmithAgentPersona Include="..\Threadsmith.Execution\Prompts\System-ChildAgent-ArchitectureReviewer.md" AgentId="architectureReviewer" />
     <ThreadsmithAgentPersona Include="..\Threadsmith.Execution\Prompts\System-ChildAgent-BugReviewer.md" AgentId="bugReviewer" />
-    <None Include="@(ThreadsmithAgentPersona)" Link="agents/%(AgentId)/persona.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="@(ThreadsmithAgentPersona)" TargetPath="agents/%(AgentId)/persona.md" Visible="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Threadsmith.Skills.Tests" />
   </ItemGroup>
 </Project>

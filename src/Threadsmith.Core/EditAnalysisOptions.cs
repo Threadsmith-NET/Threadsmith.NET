@@ -39,11 +39,11 @@ public sealed record EditAnalysisOptions
     /// <summary>Immediate observation allowance; zero returns without waiting.</summary>
     public int ImmediateObservationMilliseconds { get; init; } = 500;
 
-    /// <summary>Pre-edit compiler observation window; completed errors or selected warnings reject the candidate. Zero preserves advisory-only admission; expiry allows the edit and retains background feedback.</summary>
-    public int PreEditCheckWaitMilliseconds { get; init; } = 5000;
+    /// <summary>Pre-edit compiler and analyzer wait. Expiry with outstanding work leaves the candidate unapplied.</summary>
+    public int PreEditCheckWaitMilliseconds { get; init; } = 60_000;
 
     /// <summary>Wait for pending edit feedback before model continuation or completion; -1 waits until completion or cancellation, zero disables waiting.</summary>
-    public int FinalFeedbackWaitMilliseconds { get; init; } = Timeout.Infinite;
+    public int FinalFeedbackWaitMilliseconds { get; init; } = 60_000;
 
     /// <summary>Candidate lifetime in milliseconds; -1 retains work until completion, supersession or cancellation.</summary>
     public int CandidateLifetimeMilliseconds { get; init; } = Timeout.Infinite;

@@ -185,13 +185,11 @@ public sealed partial class DelegateAgentsToolExecutionTests
     public async Task AgentPackages_MixedQueueCancelsOnlySelectedRun(bool singleSlot)
     {
         var ct = TestContext.Current.CancellationToken;
-        var options = new AgentSchedulerOptions();
-        if (singleSlot)
-        {
-            options = options with { MaximumActiveChildren = 1, MaximumActiveChildrenPerParent = 1 };
-        }
+        // Set the capacity observed by the barriers explicitly for each scheduling case.
+        var slots = singleSlot ? 1 : 3;
+        var options = new AgentSchedulerOptions { MaximumActiveChildren = slots, MaximumActiveChildrenPerParent = slots };
 
-        // Hold admitted children so the parent must wait under both single-slot and default limits.
+        // Hold admitted children while the parent targets one queued or running assignment.
         await using var events = new DomainEventStream();
         await using var scheduler = new AgentRunScheduler(options, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var checkpoints = new RecordingCheckpointStore();
@@ -205,12 +203,12 @@ public sealed partial class DelegateAgentsToolExecutionTests
         var execution = fixture.Tool.ExecuteAsync(input, fixture.Context, ct);
         try
         {
-            await runner.Entered.Reader.ReadAsync(ct);
+            await DelegationTestProgress.WaitAsync(runner.Entered.Reader.ReadAsync(ct).AsTask(), execution, ct);
             var running = await checkpoints.ChildrenRunning.WaitAsync(ct);
             if (!singleSlot)
             {
-                await runner.Entered.Reader.ReadAsync(ct);
-                await runner.Entered.Reader.ReadAsync(ct);
+                await DelegationTestProgress.WaitAsync(runner.Entered.Reader.ReadAsync(ct).AsTask(), execution, ct);
+                await DelegationTestProgress.WaitAsync(runner.Entered.Reader.ReadAsync(ct).AsTask(), execution, ct);
             }
 
             Assert.False(execution.IsCompleted);

@@ -137,9 +137,12 @@ public sealed class AgentCatalog : IAgentCatalog,
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            _entries = await DiscoverAsync(_sources, cancellationToken);
+            // Refresh package identity and collisions before verifying the requested persona.
+            await RediscoverForSelectionAsync(cancellationToken);
             var verified = await VerifyAsync(Select(agentId), cancellationToken);
             Update(verified.Entry);
+
+            // Admission requires a verified and enabled package at the point of use.
             if (!verified.Entry.Candidate.Enabled || verified.Snapshot is null)
             {
                 throw new InvalidOperationException($"Agent '{agentId.Value}' refused: {verified.Entry.Candidate.Reason}");
@@ -178,7 +181,7 @@ public sealed class AgentCatalog : IAgentCatalog,
         foreach (var entry in entries)
         {
             var candidate = entry.Candidate;
-            var old = previous.FirstOrDefault(item => item.Verified && SamePackage(item.Candidate, candidate));
+            var old = FindVerifiedEntry(previous, entry);
             var policy = _policy.Snapshot;
             var selected = (agentId is null || candidate.AgentId == agentId)
                 && candidate.Identity is not null && (candidate.Provenance.Scope == SkillScope.Maintained
@@ -205,7 +208,7 @@ public sealed class AgentCatalog : IAgentCatalog,
         try
         {
             // Rediscover before acting and refuse stale dialog rows instead of approving replacements.
-            _entries = await DiscoverAsync(_sources, cancellationToken);
+            await RediscoverForSelectionAsync(cancellationToken);
             var entry = Select(agentId);
             if (expected is not null && !SamePackage(expected, entry.Candidate))
             {
@@ -372,14 +375,22 @@ public sealed class AgentCatalog : IAgentCatalog,
         throw new InvalidOperationException($"Agent '{agentId.Value}' is unavailable or ambiguous. {string.Join(" ", reasons)} Use /agents manage.");
     }
 
+    private async Task RediscoverForSelectionAsync(CancellationToken cancellationToken)
+    {
+        // Keep verified display state for unchanged peers. ResolveAsync still verifies the selected package.
+        var discovered = await DiscoverAsync(_sources, cancellationToken);
+        _entries = [.. discovered.Select(entry => FindVerifiedEntry(_entries, entry) ?? entry)];
+    }
+
+    private static Entry? FindVerifiedEntry(ImmutableArray<Entry> previous, Entry entry) => entry.Candidate.Selectable
+        ? previous.FirstOrDefault(item => item.Verified && SamePackage(item.Candidate, entry.Candidate)
+            && item.Metadata?.Signature == entry.Metadata?.Signature)
+        : null;
+
     private void Update(Entry entry)
     {
         _entries = [.. _entries.Select(current => SamePackage(current.Candidate, entry.Candidate) ? entry : current)];
-        var previous = Snapshot;
-        Volatile.Write(ref _snapshot, _entries.Select(current =>
-            current.Candidate.AgentId == entry.Candidate.AgentId || !current.Candidate.Selectable
-                ? current.Candidate
-                : previous.FirstOrDefault(candidate => SamePackage(candidate, current.Candidate)) ?? current.Candidate).ToImmutableArray());
+        Volatile.Write(ref _snapshot, _entries.Select(current => current.Candidate).ToImmutableArray());
     }
 
     private static bool SamePackage(AgentCatalogCandidate left, AgentCatalogCandidate right) => left.Identity == right.Identity

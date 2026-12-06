@@ -1,6 +1,7 @@
 namespace Threadsmith.DotNet;
 
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
@@ -9,6 +10,7 @@ using Threadsmith.Core;
 /// <summary>Coordinates generation-owned readiness, demand, and lower-priority compilation warming.</summary>
 public sealed partial class SemanticEngine
 {
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Workspace, IReadOnlyDictionary<ProjectId, SemanticReferenceFailure>> _referenceFailures = [];
     private readonly SemaphoreSlim _preparationPublication = new(1, 1);
     private readonly SemaphoreSlim _transition = new(1, 1);
     private readonly CancellationTokenSource _engineLifetime = new();
@@ -304,6 +306,115 @@ public sealed partial class SemanticEngine
         return RunPreparedOperationAsync(receipt, operation, cancellationToken);
     }
 
+    /// <summary>Establishes project reference health for the opened graph and its dependency closure.</summary>
+    internal static Dictionary<ProjectId, SemanticReferenceFailure> CaptureReferenceFailures(
+        Solution solution,
+        IReadOnlyDictionary<string, ImmutableArray<SemanticRestoreInput>> inputs,
+        IEnumerable<(ProjectId? Project, string Cause)> loaderFailures,
+        IReadOnlyDictionary<string, string?> restoreIdentities,
+        IReadOnlySet<string> unavailableBinaries,
+        CancellationToken cancellationToken,
+        IReadOnlySet<ProjectId>? retainedProjects = null,
+        IEnumerable<(string ProjectPath, string Framework)>? unverifiedOwners = null)
+    {
+        // Attribute Roslyn loader failures to their project instance when the loader supplies an ID.
+        var failures = new Dictionary<ProjectId, SemanticReferenceFailure>();
+        foreach (var (id, cause) in loaderFailures)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (id is not null && solution.ContainsProject(id))
+            {
+                var project = solution.GetProject(id);
+                failures.TryAdd(id, new("ProjectLoadFailed", "design-time build", project is null ? null : SanitizeProjectName(project.Name), null, cause));
+            }
+            else
+            {
+                foreach (var projectId in solution.ProjectIds)
+                {
+                    failures.TryAdd(projectId, new("WorkspaceLoadFailed", "design-time build", null, null, cause));
+                }
+            }
+        }
+
+        // Compare evaluated byte identities after load, including inputs restore created or removed.
+        var instances = solution.Projects.ToLookup(project => project.FilePath, StringComparerForCurrentPlatform());
+        foreach (var (projectPath, framework) in unverifiedOwners ?? [])
+        {
+            foreach (var project in instances[projectPath].Where(project => MatchesFramework(project, framework)))
+            {
+                var name = SanitizeProjectName(project.Name);
+                failures.TryAdd(project.Id, new("RestoreInputUnverified", "restore", name, SanitizeProjectName(framework), $"Restore input could not be verified for {name}."));
+            }
+        }
+
+        // Distinguish unreadable identities from confirmed absence, including optional imports.
+        foreach (var (path, owners) in inputs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var verified = restoreIdentities.TryGetValue(path, out var current);
+            foreach (var owner in owners)
+            {
+                if (verified && current == owner.ByteIdentity && (!owner.Required || current is not null))
+                {
+                    continue;
+                }
+
+                foreach (var project in instances[owner.ProjectPath])
+                {
+                    if (!MatchesFramework(project, owner.TargetFramework))
+                    {
+                        continue;
+                    }
+
+                    var name = SanitizeProjectName(project.Name);
+                    var frameworkName = SanitizeProjectName(owner.TargetFramework);
+                    var code = !verified ? "RestoreInputUnverified" : current is null ? "RestoreInputMissing" : "RestoreInputChanged";
+                    var detail = $"Restore input {SanitizeProjectName(Path.GetFileName(path))} could not be verified against the evaluated input for {name} ({frameworkName}).";
+                    failures.TryAdd(project.Id, new(code, "restore", name, frameworkName, detail));
+                }
+            }
+        }
+
+        // Roslyn retains unresolved metadata references on incomplete project instances.
+        foreach (var project in solution.Projects)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (project.AllProjectReferences.Any(reference => !solution.ContainsProject(reference.ProjectId) || retainedProjects?.Contains(reference.ProjectId) == false))
+            {
+                var name = SanitizeProjectName(project.Name);
+                failures.TryAdd(project.Id, new("UnresolvedProjectReference", "reference resolution", name, null, $"Unresolved project reference in {name}."));
+            }
+
+            if (project.MetadataReferences.Any(reference => reference is UnresolvedMetadataReference
+                || (reference is PortableExecutableReference { FilePath: { } path } && unavailableBinaries.Contains(path))))
+            {
+                var name = SanitizeProjectName(project.Name);
+                failures.TryAdd(project.Id, new("UnresolvedMetadataReference", "reference resolution", name, null, $"Unresolved metadata reference in {name}."));
+            }
+        }
+
+        // Propagate each root cause to dependent compilations in the same generation.
+        var graph = solution.GetProjectDependencyGraph();
+        var pending = new Queue<ProjectId>(failures.Keys);
+        while (pending.TryDequeue(out var id))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var dependent in graph.GetProjectsThatDirectlyDependOnThisProject(id))
+            {
+                if (failures.TryAdd(dependent, failures[id]))
+                {
+                    pending.Enqueue(dependent);
+                }
+            }
+        }
+
+        return failures;
+
+        static bool MatchesFramework(Project project, string framework) => framework.Length == 0
+            || !project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue("build_property.TargetFramework", out var evaluated)
+            || string.Equals(evaluated, framework, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static TaskCompletionSource CompletedPublication()
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -373,6 +484,9 @@ public sealed partial class SemanticEngine
             .Select(project => project.Id)];
     }
 
+    private SemanticReferenceFailure? GetReferenceFailure(Solution solution, ProjectId id) =>
+        _referenceFailures.TryGetValue(solution.Workspace, out var failures) ? failures.GetValueOrDefault(id) : null;
+
     private SemanticCompilationCoordinator CreatePreparationCoordinator(Solution solution, IReadOnlySet<ProjectId> prepared)
     {
         // Each analyzer reference/language validation is shared across this generation's projects.
@@ -388,6 +502,13 @@ public sealed partial class SemanticEngine
                     ?? throw new InvalidOperationException("The preparation project is no longer available.");
                 try
                 {
+                    // Unusable references invalidate both compilation and analyzer preparation.
+                    if (GetReferenceFailure(solution, id) is { } failure)
+                    {
+                        return new SemanticPreparationOutcome(id, false, Failure: failure.Detail);
+                    }
+
+                    // Deduplicate analyzer construction within the healthy generation.
                     var analyzerFailed = false;
                     foreach (var reference in project.AnalyzerReferences)
                     {

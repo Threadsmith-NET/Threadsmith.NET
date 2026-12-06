@@ -39,7 +39,12 @@ public sealed class ShippedAgentPackageTests
             Assert.Equal(SkillVerificationState.Maintained, candidate.Verification);
             var snapshot = await catalog.ResolveAsync(candidate.AgentId, cancellationToken);
             Assert.Equal(_personaHashes[candidate.AgentId.Value], Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(snapshot.Persona))));
-            Assert.Equal(new[] { "write_file", "edit_source", "run_process" }, snapshot.Requirements.OptionalTools);
+
+            // Only non-review agents can request source edits in the shipped roster.
+            string[] expectedTools = candidate.AgentId.Value is "explorer" or "implementer"
+                ? ["write_file", "edit_source", "run_process"]
+                : ["write_file", "run_process"];
+            Assert.Equal(expectedTools, snapshot.Requirements.OptionalTools);
             Assert.Empty(snapshot.Requirements.RequiredTools);
             Assert.True(snapshot.Requirements.InheritAvailableTools);
             await catalog.RevalidateAsync(snapshot, cancellationToken);

@@ -37,6 +37,35 @@ public sealed class AgentCatalogTests
         Assert.Empty(skills.Candidates);
     }
 
+    /// <summary>Targeted package actions and their UI refresh preserve the full review roster.</summary>
+    [Fact]
+    public async Task TargetedActionsPreserveUnchangedReviewers()
+    {
+        // Start with the same verified five-role roster advertised by the review skill.
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        string[] roles = ["architectureReviewer", "bugReviewer", "performanceReviewer", "securityReviewer", "testReviewer"];
+        foreach (var role in roles)
+        {
+            await fixture.AddAsync(SkillScope.Maintained, role, token);
+        }
+
+        using var catalog = fixture.Create();
+        await catalog.HandleAsync(new ListAgentsCommand(), token);
+        var architecture = new AgentId(roles[0]);
+
+        // A package-manager toggle is followed by a lookup of just the affected row.
+        await catalog.HandleAsync(new SetAgentEnabledCommand(architecture, false), token);
+        await catalog.HandleAsync(new ListAgentsCommand(architecture), token);
+        Assert.Equal(roles.Skip(1), catalog.Snapshot.Where(agent => agent.Enabled).Select(agent => agent.AgentId.Value));
+
+        // A child selection followed by another filtered lookup keeps all five enabled peers visible.
+        await catalog.HandleAsync(new SetAgentEnabledCommand(architecture, true), token);
+        await catalog.ResolveAsync(architecture, token);
+        await catalog.HandleAsync(new ListAgentsCommand(architecture), token);
+        Assert.Equal(roles, catalog.Snapshot.Where(agent => agent.Enabled).Select(agent => agent.AgentId.Value));
+    }
+
     /// <summary>Exact approval and disablement survive restart without sharing skill decisions.</summary>
     [Fact]
     public async Task ExactDecisionsPersistSeparatelyAndDisableSurvivesRestart()

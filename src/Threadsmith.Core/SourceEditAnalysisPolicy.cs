@@ -3,6 +3,39 @@ namespace Threadsmith.Core;
 /// <summary>Shares compiler finding severity between edit admission and semantic feedback presentation.</summary>
 public static class SourceEditAnalysisPolicy
 {
+    /// <summary>Returns the reason a candidate must remain unapplied, or null when admission may proceed.</summary>
+    public static string? GetAdmissionIssue(SourceEditAnalysis analysis)
+    {
+        // Unfinished or superseded pre-checks cannot release the writer.
+        ArgumentNullException.ThrowIfNull(analysis);
+        if (analysis.Pending || analysis.Obsolete || analysis.CompilerCancelled || analysis.Analyzers.Status is "pending" or "cancelled" or "timed-out")
+        {
+            return "The edit was not applied because pre-edit checks are incomplete, cancelled or obsolete.";
+        }
+
+        // Only evaluated parse options establish blocking syntax evidence.
+        if ((analysis.VerifiedSyntaxErrors ?? (analysis.CandidateInputsComplete ? analysis.SyntaxErrors : null)) > 0)
+        {
+            return "The edit was not applied because pre-edit syntax checks found errors.";
+        }
+
+        // Completed advisory coverage can be unavailable for graph-changing edits.
+        if (analysis.ReferenceClosureHealthy == false || !analysis.CompilerCompletedSuccessfully || !analysis.CandidateInputsComplete)
+        {
+            return null;
+        }
+
+        // Compare complete occurrence counts before report projection. Unknown origins stay conservative.
+        var comparable = analysis.ReferenceClosureHealthy == true && analysis.ErrorComparisonAvailable
+            && analysis.ProjectsAnalyzed == analysis.ProjectsInScope && analysis.ProjectsOmitted == 0;
+        var blocking = comparable
+            ? analysis.NewErrors > 0 || (analysis.NewWarnings ?? analysis.CurrentWarnings) > 0
+            : GetCompilerFindingSeverity(analysis) is DiagnosticSeverity.Error or DiagnosticSeverity.Warning;
+        return blocking
+            ? "The edit was not applied because pre-edit compiler checks found blocking errors or selected warnings. Review the attached diagnostics."
+            : null;
+    }
+
     /// <summary>Gets the highest reported compiler error or warning severity, excluding obsolete evidence and separate analyzer findings.</summary>
     public static DiagnosticSeverity? GetCompilerFindingSeverity(SourceEditAnalysis analysis)
     {

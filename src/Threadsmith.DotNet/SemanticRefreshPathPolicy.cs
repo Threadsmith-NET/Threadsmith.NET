@@ -8,6 +8,12 @@ internal static class SemanticRefreshPathPolicy
     /// <summary>Classifies compiler inputs using the finite catalog and evaluated membership.</summary>
     public static SemanticInputKind Classify(string repositoryPath, string path, SemanticRefreshInventory? inventory = null)
     {
+        // Evaluated NuGet inputs remain relevant inside generated directories.
+        if (inventory?.RestoreInputs.ContainsKey(path) == true)
+        {
+            return SemanticInputKind.Compilation;
+        }
+
         if (IsIgnoredGeneratedDocument(repositoryPath, path))
         {
             return SemanticInputKind.None;
@@ -26,6 +32,7 @@ internal static class SemanticRefreshPathPolicy
             return SemanticInputKind.Compilation;
         }
 
+        // Apply ordinary exclusions to paths outside the evaluated membership.
         if (IsIgnoredPath(repositoryPath, path))
         {
             return SemanticInputKind.None;
@@ -144,6 +151,10 @@ internal static class SemanticRefreshPathPolicy
         return IsIgnoredGeneratedSourceDocument(repositoryPath, path)
             || IsIgnoredGeneratedEditorConfig(repositoryPath, path);
     }
+
+    /// <summary>Buffers ordinary notifications and exact restore paths discovered before watcher handoff completes.</summary>
+    internal static bool ShouldBufferDuringLoad(string repositoryPath, string path, SemanticRefreshInventory? discovered) =>
+        discovered?.RestoreInputs.ContainsKey(path) == true || !IsIgnoredPath(repositoryPath, path);
 
     private static bool IsGeneratedSourceDocumentName(string name)
     {

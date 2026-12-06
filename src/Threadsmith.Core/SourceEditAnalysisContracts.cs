@@ -90,7 +90,16 @@ public sealed record SourceEditAnalysis
     /// <summary>Whether all scoped compiler work completed successfully; partial, cancelled, failed and older results remain advisory.</summary>
     public bool CompilerCompletedSuccessfully { get; init; }
 
-    /// <summary>Whether broader compiler work is still pending.</summary>
+    /// <summary>Whether the scoped reference closures were verified at analysis time. Null denotes unverified historical evidence.</summary>
+    public bool? ReferenceClosureHealthy { get; init; }
+
+    /// <summary>First known project or dependency failure in this analysis scope.</summary>
+    public SemanticReferenceFailure? ReferenceFailure { get; init; }
+
+    /// <summary>Whether the compiler phase terminated through cancellation before establishing its result.</summary>
+    public bool CompilerCancelled { get; init; }
+
+    /// <summary>Whether required compiler-phase work or its terminal publication is still pending.</summary>
     public bool Pending { get; init; }
 
     /// <summary>Whether all claimed compiler inputs still match the current semantic snapshot.</summary>
@@ -111,6 +120,9 @@ public sealed record SourceEditAnalysis
     /// <summary>Reportable syntax errors, or null when syntax results are unavailable.</summary>
     public int? SyntaxErrors { get; init; }
 
+    /// <summary>Syntax errors from documents parsed with evaluated project options.</summary>
+    public int? VerifiedSyntaxErrors { get; init; }
+
     /// <summary>Whether every completed project has comparable, untruncated before/after evidence.</summary>
     public bool ErrorComparisonAvailable { get; init; }
 
@@ -122,6 +134,9 @@ public sealed record SourceEditAnalysis
 
     /// <summary>Errors absent from the known preceding snapshot.</summary>
     public int NewErrors { get; init; }
+
+    /// <summary>Selected warnings introduced since the preceding snapshot, when measured.</summary>
+    public int? NewWarnings { get; init; }
 
     /// <summary>Previously observed errors absent from matching completed coverage.</summary>
     public int ResolvedErrors { get; init; }

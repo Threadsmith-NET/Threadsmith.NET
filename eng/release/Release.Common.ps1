@@ -315,7 +315,13 @@ function Assert-ReleaseAgentPayload {
             $hash -cne (Get-FileHash -LiteralPath $sourcePersona -Algorithm SHA256).Hash) {
             throw "Published agent persona differs from its integrity declaration or source: $id"
         }
-        foreach ($tool in @('write_file', 'edit_source', 'run_process')) {
+        $expectedTools = @('write_file', 'run_process')
+        if ($id -cin @('explorer', 'implementer')) {
+            $expectedTools += 'edit_source'
+        } elseif ($manifest.requirements.optionalTools -contains 'edit_source' -or $manifest.requirements.requiredTools -contains 'edit_source') {
+            throw "Shipped reviewer declares edit_source: $id"
+        }
+        foreach ($tool in $expectedTools) {
             if ($manifest.requirements.optionalTools -cnotcontains $tool -or $manifest.requirements.requiredTools -ccontains $tool) {
                 throw "Shipped agent must declare $tool as optional: $id"
             }

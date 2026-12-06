@@ -1117,12 +1117,6 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
     }
 
-    private static AgentModelSelector CreateSelector(ModelProfile profile)
-    {
-        var catalog = new ConfiguredModelCatalog([profile]);
-        return new AgentModelSelector(catalog, new DefaultModelSelectionPolicy(catalog));
-    }
-
     private static DelegateAgentsOptions CreateOptions()
     {
         return new DelegateAgentsOptions

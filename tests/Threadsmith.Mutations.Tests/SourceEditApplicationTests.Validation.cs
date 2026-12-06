@@ -347,6 +347,42 @@ public sealed partial class SourceEditApplicationTests
         Assert.DoesNotContain(observed, item => item is BuildStarted or TestRunCompleted);
     }
 
+    /// <summary>A clean committed-only graph replacement does not turn a completed run into a failure.</summary>
+    [Fact]
+    public async Task CleanGraphChangingEditRecordsCompletedOutcomeWithoutOriginComparison()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await EditFixture.CreateAsync(ct);
+        var analyzer = new AdvisoryAnalyzer([]);
+        var edits = fixture.CreateApplication(analyzer: analyzer);
+        var command = fixture.Replace(string.Empty, string.Empty, false) with
+        {
+            Instructions = new()
+            {
+                Rationale = "Add a source file to the graph.",
+                Mutations = [new CreateFileMutationProposal { RelativePath = "Added.cs", Content = new() { Text = "class Added { }" } }],
+            },
+        };
+
+        // Apply through the writer, then publish the clean replacement graph's committed-only evidence.
+        Assert.Equal(SourceEditStatus.Applied, (await edits.HandleAsync(command, ct)).Status);
+        analyzer.Publish(analyzer.Latest! with
+        {
+            Revision = analyzer.Latest!.Revision + 1,
+            CommittedGeneration = 2,
+            CandidateInputsComplete = false,
+            ErrorComparisonAvailable = false,
+            Omissions = ["Previous and initial error origins are unavailable across this graph replacement."],
+        });
+        var outcome = await edits.RecordRunOutcomeAsync(fixture.SessionId, fixture.RunId, ExecutionCheckpointPhase.Completed, ct);
+
+        Assert.NotNull(outcome);
+        Assert.Equal(ExecutionCheckpointPhase.Completed, outcome.Status);
+        Assert.Equal(["Added.cs"], outcome.ChangedFiles);
+        Assert.Equal("class Added { }", await File.ReadAllTextAsync(Path.Combine(fixture.Repository, "Added.cs"), ct));
+        Assert.Null(outcome.Validation);
+    }
+
     /// <summary>A temporary obsolete snapshot does not retire delivery before its graph replacement arrives.</summary>
     [Fact]
     public async Task PendingGraphReplacementRetainsFeedbackDelivery()
@@ -464,12 +500,14 @@ public sealed partial class SourceEditApplicationTests
         public Task<SourceEditAnalysis?> AnalyzeCandidateAsync(ApplySourceEditCommand command, string repositoryPath, MutationEffectSnapshot snapshot, TimeSpan immediateAllowance, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Admit a completed pre-check before simulating delayed committed feedback.
             _command = command;
             _analysis = new()
             {
                 EffectId = command.EffectId,
-                Pending = _pending,
-                Analyzers = PendingAnalyzers ? new() { Status = "pending", DocumentsInScope = 1 } : new(),
+                CompilerCompletedSuccessfully = true,
+                ReferenceClosureHealthy = true,
                 ProjectsAnalyzed = 1,
                 ProjectsInScope = 1,
                 ErrorComparisonAvailable = true,
@@ -478,6 +516,8 @@ public sealed partial class SourceEditApplicationTests
                 CurrentWarnings = 0,
                 Omissions = _omissions,
             };
+
+            // Return the evidence used for admission.
             return Task.FromResult<SourceEditAnalysis?>(_analysis);
         }
 
@@ -497,7 +537,12 @@ public sealed partial class SourceEditApplicationTests
 
         public void ConfirmApplied(WorkspaceId workspaceId, Guid effectId)
         {
-            _analysis = _analysis! with { CommittedGeneration = 1 };
+            _analysis = _analysis! with
+            {
+                CommittedGeneration = 1,
+                Pending = _pending,
+                Analyzers = PendingAnalyzers ? new() { Status = "pending", DocumentsInScope = 1 } : new(),
+            };
         }
 
         public void DiscardCandidate(WorkspaceId workspaceId, Guid effectId)

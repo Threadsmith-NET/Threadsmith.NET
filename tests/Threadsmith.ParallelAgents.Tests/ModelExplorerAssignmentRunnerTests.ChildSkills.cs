@@ -170,7 +170,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             registrations: registry.GetRegistrations(parent.SessionId, parent.RunId),
             registry: registry,
             toolSnapshots: snapshots,
-            repositoryPath: files.Root);
+            repositoryPath: files.Root,
+            models: CreateSelector(profile));
         parent = fixture.Context with
         {
             Invocation = fixture.Context.Invocation with

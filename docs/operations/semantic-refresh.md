@@ -1,5 +1,7 @@
 # Semantic Refresh
 
+The refresh inventory tracks evaluated NuGet assets and generated props and targets by project and target framework. Missing inputs retain their expected paths. Changes at those exact paths enter the ordinary graph refresh queue, including files beneath generated directories. A design-time load failure or missing required restore input limits compiler and analyzer coverage for affected projects and their dependents. A settled refresh re-evaluates those inputs and replaces the previous generation's health evidence.
+
 Use `/workload_resolver status` to see the saved preference. `/workload_resolver disable` and `/workload_resolver enable` write the boolean `solution.workloadResolverEnabled` to the active repository’s `.threadsmith/config.json`. An absent setting inherits the SDK default. The choice applies when the semantic workspace next opens or fully reloads. Run `/semantic_refresh` to apply it immediately. Project-level refreshes inherit the open workspace’s properties. Restore, build and publish continue using their own MSBuild settings. Keep workload resolution enabled for repositories that need workload imports, such as Android or MAUI projects.
 
 Threadsmith keeps the selected Roslyn workspace current when relevant repository files change outside the host. One workspace-scoped coordinator owns automatic background refresh, request admission, Threadsmith-owned mutation refresh, recovery, and explicit manual refresh.

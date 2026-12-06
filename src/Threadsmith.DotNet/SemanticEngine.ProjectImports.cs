@@ -69,6 +69,7 @@ public sealed partial class SemanticEngine
 
     private ResolvedImportSnapshot? VerifyGraphImportBaseline(
         ResolvedImportSnapshot baseline,
+        IReadOnlyDictionary<string, string?> restoreIdentities,
         IReadOnlySet<string> opened,
         ImmutableDictionary<string, string> properties,
         SemanticLoadRequest request,
@@ -80,7 +81,8 @@ public sealed partial class SemanticEngine
             return null;
         }
 
-        var identities = new Dictionary<string, string?>(StringComparerForCurrentPlatform());
+        // Reuse the post-load byte identities already verified for reference health.
+        var identities = new Dictionary<string, string?>(restoreIdentities, StringComparerForCurrentPlatform());
         if (!RestoreInputsMatch(baseline, identities, request, cancellationToken))
         {
             return null;
@@ -162,8 +164,14 @@ public sealed partial class SemanticEngine
             _cancellationToken = cancellationToken;
         }
 
+        // Retain evaluated ownership even if later import verification or the design-time build fails.
+        public Dictionary<string, List<SemanticRestoreInput>> RestoreInputs { get; } = new(StringComparerForCurrentPlatform());
+
+        public HashSet<(string ProjectPath, string Framework)> UnverifiedRestoreOwners { get; } = [];
+
         public bool Capture(string path)
         {
+            // Evaluate each allowed project only once.
             _cancellationToken.ThrowIfCancellationRequested();
             if (!_attempted.Add(path))
             {
@@ -178,6 +186,7 @@ public sealed partial class SemanticEngine
 
             try
             {
+                // Evaluate outer and inner builds to capture their effective inputs.
                 var directory = Path.GetDirectoryName(path) ?? throw new InvalidOperationException("The MSBuild project directory is unknown.");
                 var local = TryCaptureLocalInputs(path, directory);
                 var project = _evaluation.OpenProject(path);
@@ -199,6 +208,11 @@ public sealed partial class SemanticEngine
 
                 // Capture literal filesystem state and qualify conventional reuse after inspecting every framework.
                 var exists = CaptureExistsStates(existsPaths, _evaluation.Request, _cancellationToken);
+                if (UnverifiedRestoreOwners.Any(owner => StringComparerForCurrentPlatform().Equals(owner.ProjectPath, path)))
+                {
+                    return false;
+                }
+
                 if (conventional)
                 {
                     if (!Path.IsPathFullyQualified(userExtensions) || !UserExtensionsEmpty(userExtensions, _evaluation.Request))
@@ -228,21 +242,70 @@ public sealed partial class SemanticEngine
 
                 void CaptureFramework()
                 {
-                    var imports = _evaluation.ReadImports(project, _cancellationToken);
-                    frameworks.Add(imports.Framework, imports.Declarations);
+                    // Discover package inputs before optional scoped-reuse verification.
                     var assets = project.GetPropertyValue("ProjectAssetsFile");
                     if (assets.Length != 0)
                     {
-                        var assetsPath = Path.GetFullPath(assets.Replace('\\', Path.DirectorySeparatorChar), directory);
+                        CaptureRestorePath(assets, required: true);
+                        var extensions = project.GetPropertyValue("MSBuildProjectExtensionsPath");
+                        if (extensions.Length != 0)
+                        {
+                            var prefix = Path.Combine(extensions, project.GetPropertyValue("MSBuildProjectFile") + ".nuget.g.");
+                            CaptureRestorePath(prefix + "props", required: false);
+                            CaptureRestorePath(prefix + "targets", required: false);
+                        }
+                    }
+
+                    // Include actual imports when NuGet supplies a nonstandard generated path.
+                    foreach (var import in project.Imports.Select(item => item.ImportedProject.FullPath)
+                        .Where(file => file.EndsWith(".nuget.g.props", StringComparison.OrdinalIgnoreCase)
+                            || file.EndsWith(".nuget.g.targets", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        CaptureRestorePath(import, required: false);
+                    }
+
+                    void CaptureRestorePath(string input, bool required)
+                    {
+                        // Normalize evaluated relative paths and apply repository read policy.
+                        var assetsPath = Path.GetFullPath(input.Replace('\\', Path.DirectorySeparatorChar), directory);
+                        if (!IsSemanticInputPathAllowed(assetsPath, _evaluation.Request))
+                        {
+                            UnverifiedRestoreOwners.Add((path, project.GetPropertyValue("TargetFramework")));
+                            return;
+                        }
+
+                        // Share file hashes across projects while retaining each distinct owner.
                         if (!_restoreIdentities.TryGetValue(assetsPath, out var identity))
                         {
-                            identity = ReadRestoreIdentity(assetsPath, _evaluation.Request, _cancellationToken);
-                            _restoreIdentities.Add(assetsPath, identity);
+                            try
+                            {
+                                identity = ReadRestoreIdentity(assetsPath, _evaluation.Request, _cancellationToken);
+                                _restoreIdentities.Add(assetsPath, identity);
+                            }
+                            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                            {
+                                // Keep the allowed watcher path even when this read is unavailable.
+                                UnverifiedRestoreOwners.Add((path, project.GetPropertyValue("TargetFramework")));
+                            }
                         }
 
                         restoreInputs.TryAdd(assetsPath, identity);
+                        if (!RestoreInputs.TryGetValue(assetsPath, out var owners))
+                        {
+                            owners = [];
+                            RestoreInputs.Add(assetsPath, owners);
+                        }
+
+                        var owner = new SemanticRestoreInput(path, project.GetPropertyValue("TargetFramework"), required, identity);
+                        if (!owners.Contains(owner))
+                        {
+                            owners.Add(owner);
+                        }
                     }
 
+                    // Inspect declarations for safe scoped graph reuse.
+                    var imports = _evaluation.ReadImports(project, _cancellationToken);
+                    frameworks.Add(imports.Framework, imports.Declarations);
                     var toolsPath = project.GetPropertyValue("MSBuildToolsPath");
                     foreach (var declaration in project.Imports.Select(import => import.ImportedProject).Prepend(project.Xml))
                     {

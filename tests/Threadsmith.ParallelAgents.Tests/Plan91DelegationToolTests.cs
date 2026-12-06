@@ -268,6 +268,7 @@ public sealed partial class Plan91DelegationToolTests
             preferences,
             toolSnapshots,
             TestPromptLoader.Instance,
+            models: ModelExplorerAssignmentRunnerTests.CreateSelector(ModelExplorerAssignmentRunnerTests.CreatePackageProfile() with { Id = profileId }),
             agents: agents);
         var context = CreateExecutionContext(
             workspaceId,

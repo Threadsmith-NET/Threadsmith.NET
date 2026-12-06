@@ -83,7 +83,7 @@ public sealed partial class AgentOperationalLimitTests
         Assert.Throws<ToolArgumentValidationException>(() => DelegateAgentsInputValidator.Validate(
             input with { Agents = [input.Agents[0] with { Task = " " }] }, options));
         Assert.Throws<ToolArgumentValidationException>(() => DelegateAgentsInputValidator.Validate(
-            input with { Agents = [input.Agents[0] with { Role = (AgentRole)99 }] }, options));
+            input with { Agents = [input.Agents[0] with { AgentId = "invalid selector" }] }, options));
     }
 
     /// <summary>Host validation uses the frozen policy for assignment count, tasks, text, context, and scope length.</summary>

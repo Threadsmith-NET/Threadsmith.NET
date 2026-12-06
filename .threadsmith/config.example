@@ -380,11 +380,8 @@
     "runtime": {
       "defaults": {},
       // Trusted, startup-bound per-tool limits. Zero permits one exact call.
-      "byTool": [
-        { "toolId": "run_process", "NumberOfExactToolInvocationsPerTurn": 3 },
-        { "toolId": "list_files", "NumberOfExactToolInvocationsPerTurn": 2 },
-        { "toolId": "server:search", "NumberOfExactToolInvocationsPerTurn": 0 }
-      ]
+      // Defaults: 10 total exact calls for run_process, 3 for every other tool.
+      "byTool": []
     },
     // Plan-27 availability state. When enabled is present, non-essential tools must
     // be listed explicitly; disabled wins over enabled. Essential tools remain on.
@@ -596,7 +593,7 @@
     "runProcess": {
       // Trusted, startup-bound total exact calls per turn. byTool takes precedence.
       // Zero permits one call. All values must be nonnegative Int32 integers.
-      "NumberOfExactToolInvocationsPerTurn": 3,
+      "NumberOfExactToolInvocationsPerTurn": 10,
       "defaultTimeoutSeconds": 30,
       // Maximum 4294967 seconds, imposed by the .NET cancellation timer range.
       "maxTimeoutSeconds": 60,

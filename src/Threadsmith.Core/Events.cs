@@ -815,6 +815,9 @@ public sealed record AgentRunLifecycleObserved(
     string Reason,
     long Revision = 1) : DomainEvent(SessionId, OccurredAt)
 {
+    /// <summary>Exact selected package ID; absent in legacy lifecycle records.</summary>
+    public AgentId? AgentId { get; init; }
+
     /// <summary>Live-only final request detail, captured before execution retires transient child status.</summary>
     [JsonIgnore]
     public AgentTerminalRequestMetadata? TerminalRequest { get; init; }

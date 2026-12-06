@@ -99,12 +99,19 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var sanitizer = new SecretOutputSanitizer();
         var evidence = new EvidenceStore(events, sanitizer);
         var profile = CreateProfile();
+        var catalog = new StubAgentCatalog();
+        var package = catalog.Packages["explorer"];
+        package = package with { Requirements = package.Requirements with { OptionalTools = ["run_process"] } };
+        catalog.Packages["explorer"] = package;
         var process = new InspectMetadataTool(toolId: "run_process");
         var semantic = new InspectMetadataTool(toolId: "code_explore");
         var registry = new ToolRegistry([process, semantic]);
         string[] toolIds = [process.Definition.Id, semantic.Definition.Id];
         var assignment = CreateAssignment(profile.Id, toolIds) with
         {
+            Mode = AgentRunMode.SharedWorkspace,
+            AgentId = package.Identity.AgentId,
+            Package = package,
             InitialContext = "Review origin/feature against origin/main. The active checkout is main; use git show for target evidence.",
         };
         var plan = CreatePlan(assignment);
@@ -117,7 +124,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             sanitizer,
             profile,
             CreateParentContext(plan, toolIds),
-            registry.GetRegistrations(plan.Provenance.SessionId, plan.Provenance.ParentRunId));
+            registry.GetRegistrations(plan.Provenance.SessionId, plan.Provenance.ParentRunId),
+            agents: catalog);
 
         var outcome = await runner.RunAsync(plan, assignment);
 

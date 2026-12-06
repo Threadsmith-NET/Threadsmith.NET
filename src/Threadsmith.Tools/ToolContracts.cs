@@ -212,6 +212,9 @@ public sealed record ToolSchedulingDescriptor
 /// <summary>Static metadata and policy requirements for one tool.</summary>
 public sealed record ToolDefinition
 {
+    /// <summary>Default total exact invocations admitted per turn.</summary>
+    public const int DefaultNumberOfExactToolInvocationsPerTurn = 3;
+
     /// <summary>Whether this tool may be offered to a script after caller-specific admission.</summary>
     [JsonIgnore]
     public bool VisibleToScriptingHost { get; init; }
@@ -307,7 +310,7 @@ public sealed record ToolDefinition
             ArgumentOutOfRangeException.ThrowIfNegative(value);
             field = value;
         }
-    }
+    } = DefaultNumberOfExactToolInvocationsPerTurn;
 
     /// <summary>Whether invocation requires a currently loaded semantic workspace identity.</summary>
     public bool RequiresWorkspace { get; init; }
@@ -449,6 +452,26 @@ public sealed record ToolInvocationContext
 
     /// <summary>Requester identity retained in audit events.</summary>
     public required string RequestedBy { get; init; }
+
+    /// <summary>Frozen child mode; absent child authority is treated as read-only.</summary>
+    [JsonIgnore]
+    internal AgentRunMode? ChildAssignmentMode { get; init; }
+
+    /// <summary>Named privileged capabilities from the verified assignment, never model arguments.</summary>
+    [JsonIgnore]
+    internal IReadOnlyList<string> ChildDeclaredToolIds { get; init; } = [];
+
+    /// <summary>Assignment mutation roots, independent of inherited inspection roots.</summary>
+    [JsonIgnore]
+    internal IReadOnlyList<string> ChildMutationRoots { get; init; } = [];
+
+    /// <summary>Invocation-local child accounting shared by inline skill procedures.</summary>
+    [JsonIgnore]
+    internal AgentBudgetLedger? ChildBudget { get; init; }
+
+    /// <summary>Records inline procedure results through the owning child's evidence path.</summary>
+    [JsonIgnore]
+    internal Func<ToolInvocationResult, CancellationToken, Task>? ChildToolResult { get; init; }
 
     /// <summary>Caller-owned nested admission and result accounting.</summary>
     [JsonIgnore]

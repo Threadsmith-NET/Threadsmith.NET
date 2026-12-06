@@ -12,14 +12,17 @@ internal sealed class ChildAgentPrompt
 {
     private readonly IPromptLoader _prompts;
     private readonly string _rolePromptFileName;
+    private readonly AgentVerifiedSnapshot? _package;
 
     /// <summary>Initializes a new instance of the <see cref="ChildAgentPrompt"/> class.</summary>
     public ChildAgentPrompt(
         IPromptLoader prompts,
-        AgentRole role = AgentRole.Explorer)
+        AgentRole role = AgentRole.Explorer,
+        AgentVerifiedSnapshot? package = null)
     {
         ArgumentNullException.ThrowIfNull(prompts);
         _prompts = prompts;
+        _package = package;
         _rolePromptFileName = role switch
         {
             AgentRole.Explorer => PromptFileNames.SystemChildAgentExplorer,
@@ -60,11 +63,14 @@ internal sealed class ChildAgentPrompt
         return
         [
             CreateMessage(ModelMessageRole.System, "child-host-policy", hostPolicy),
-            CreateMessage(ModelMessageRole.System, "child-role-amendment", _prompts.Get(_rolePromptFileName)),
             CreateMessage(
                 ModelMessageRole.Developer,
                 "child-repository-instructions",
                 RenderInstructions(instructions)),
+            CreateMessage(
+                _package is null ? ModelMessageRole.System : ModelMessageRole.User,
+                "child-role-amendment",
+                _package?.Persona ?? _prompts.Get(_rolePromptFileName)),
             CreateMessage(
                 ModelMessageRole.User,
                 "child-assignment",

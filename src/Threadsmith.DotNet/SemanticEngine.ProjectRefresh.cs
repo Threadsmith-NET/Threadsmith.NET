@@ -788,9 +788,10 @@ public sealed partial class SemanticEngine
         long Ownership,
         Solution Base,
         Solution Replacement,
-        ResolvedImportSnapshot Inputs,
+        ResolvedImportSnapshot? Inputs,
         IReadOnlySet<string> SourcePaths,
-        ImmutableArray<ProjectId> ChangedOptions);
+        ImmutableArray<ProjectId> ChangedProjects,
+        bool GraphVerified = false);
 
-    private sealed record ScopedProjectRefresh(long Generation, ImmutableArray<ProjectId> ChangedOptions);
+    private sealed record ScopedProjectRefresh(long Generation, ImmutableArray<ProjectId> ChangedProjects);
 }

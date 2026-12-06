@@ -139,11 +139,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
     }
 
     /// <summary>Loads semantic state with explicit initial-load lifecycle publication control.</summary>
-    public async Task<SemanticLoadResult> LoadCoreAsync(
+    public Task<SemanticLoadResult> LoadCoreAsync(
         SemanticLoadRequest request,
         bool publishLoadCompleted,
         bool publishConfidenceChanged,
         bool allowTextFallback,
+        CancellationToken cancellationToken) =>
+        LoadCoreAsync(request, publishLoadCompleted, publishConfidenceChanged, allowTextFallback, sourceRefresh: null, cancellationToken);
+
+    private async Task<SemanticLoadResult> LoadCoreAsync(
+        SemanticLoadRequest request,
+        bool publishLoadCompleted,
+        bool publishConfidenceChanged,
+        bool allowTextFallback,
+        IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -184,6 +193,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 allowTextFallback,
                 measurement,
                 ownership,
+                sourceRefresh,
                 cancellationToken);
         }
         catch (OperationCanceledException)
@@ -214,6 +224,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         bool allowTextFallback,
         SemanticLoadMeasurementState measurement,
         long ownership,
+        IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken)
     {
         var repositoryPath = Path.TrimEndingDirectorySeparator(
@@ -516,6 +527,24 @@ public sealed partial class SemanticEngine : ISemanticEngine
         load = (load.Workspace, confinedSolution);
         measurement.ConfinementDuration = Stopwatch.GetElapsedTime(confinementStarted);
         confinementProgress?.Complete();
+        CaptureGraphBinaryInputs(load.Workspace, load.Solution, cancellationToken);
+
+        // A source-addition fallback still evaluates the entire graph, but a verified
+        // equivalent configuration need not discard Roslyn's existing project state.
+        if (sourceRefresh is not null
+            && await TryPublishSourceGraphAsync(load.Workspace, load.Solution, normalizedRequest, sourceRefresh, ownership, measurement.WorkspaceFailureCount > 0, cancellationToken) is { } reused)
+        {
+            measurement.LoadedProjects = reused.Projects.Count;
+            lock (_gate)
+            {
+                measurement.CompiledProjects = _compiledProjects.Count;
+                _preparationHasWorkspaceFailures |= measurement.WorkspaceFailureCount > 0;
+            }
+
+            measurement.Confidence = reused.Confidence;
+            measurement.Outcome = "completed";
+            return reused with { Diagnostics = diagnostics.ToArray(), Timings = measurement.CaptureTimings() };
+        }
 
         var compilationStarted = Stopwatch.GetTimestamp();
         using var compilationProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.PrepareCompilation, cancellationToken);
@@ -1052,7 +1081,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
     }
 
     /// <summary>Reloads the last semantic selection without publishing an initial-load completion.</summary>
-    public Task<SemanticLoadResult> RefreshFullAsync(CancellationToken cancellationToken = default)
+    public Task<SemanticLoadResult> RefreshFullAsync(CancellationToken cancellationToken = default) =>
+        RefreshFullAsync(sourceRefresh: null, cancellationToken);
+
+    /// <summary>Reloads authoritative configuration, retaining verified project state for an admitted source batch.</summary>
+    internal Task<SemanticLoadResult> RefreshFullAsync(IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh, CancellationToken cancellationToken)
     {
         SemanticLoadRequest request;
         lock (_gate)
@@ -1066,6 +1099,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             publishLoadCompleted: false,
             publishConfidenceChanged: true,
             allowTextFallback: false,
+            sourceRefresh,
             cancellationToken);
     }
 
@@ -1223,7 +1257,19 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 {
                     if (_workspace is { } workspace)
                     {
-                        _resolvedImportBaselines.AddOrUpdate(workspace, addition.Inputs);
+                        if (addition.Inputs is { } inputs)
+                        {
+                            _resolvedImportBaselines.AddOrUpdate(workspace, inputs);
+                        }
+                        else
+                        {
+                            _resolvedImportBaselines.Remove(workspace);
+                        }
+                    }
+
+                    if (addition.GraphVerified)
+                    {
+                        _projectInputScopes.Clear();
                     }
 
                     _refreshInventory = _refreshInventory with { SourceDocuments = addition.SourcePaths };
@@ -1244,7 +1290,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     }
                     else
                     {
-                        candidate.ScopedProjectRefresh = addition is null ? null : new(_solutionGeneration, addition.ChangedOptions);
+                        candidate.ScopedProjectRefresh = addition is null ? null : new(_solutionGeneration, addition.ChangedProjects);
                         candidate.Result = candidate.Result with { Obsolete = true, Pending = false, Revision = candidate.Result.Revision + 1 };
                         candidate.Cancel();
                     }

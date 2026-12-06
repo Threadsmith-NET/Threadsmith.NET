@@ -4304,10 +4304,17 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        var verb = arguments[0].ToLowerInvariant();
+        if (verb is "manage" or "verify" or "enable" or "disable")
+        {
+            await HandleAgentPackageCommandAsync(controller, verb, arguments, cancellationToken);
+            return;
+        }
+
         if (!Guid.TryParse(arguments[0], out var delegationValue))
         {
             await _surface.WriteAsync(
-                "Usage: /agents [<delegation-id> [cancel|cancel-child <assignment-id>]]\n",
+                "Usage: /agents manage | /agents {verify|enable|disable} <agentId> | /agents [<delegation-id> [cancel|cancel-child <assignment-id>]]\n",
                 PresentationTextRole.Warning,
                 cancellationToken);
             return;
@@ -4351,7 +4358,7 @@ public sealed partial class InteractionCoordinator
         var output = $"Delegation {checkpoint.DelegationId.Value:D}: {checkpoint.Phase}; "
             + $"generation {checkpoint.Provenance.Generation}; next: {checkpoint.NextAction}\n"
             + string.Concat(checkpoint.ChildOutcomes.Select(outcome =>
-                    $"  {outcome.AssignmentId.Value:D} {outcome.Role} {outcome.Status}; "
+                    $"  {outcome.AssignmentId.Value:D} {outcome.AgentId?.Value ?? AgentRoleNames.GetName(outcome.Role)} ({outcome.Role}) {outcome.Status}; "
                     + $"tools {outcome.Usage.ToolCalls}; tokens {outcome.Usage.ModelTokens}; {outcome.Reason}\n"
                     + FormatAgentModelSelection(outcome.ModelSelection)));
         await _surface.WriteAsync(output, PresentationTextRole.Status, cancellationToken);

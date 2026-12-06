@@ -1024,7 +1024,9 @@ public sealed partial class DelegateAgentsToolExecutionTests
         Assert.Equal(eventCountAtTerminal, observed.Count);
     }
 
-    private static AgentRunScheduler CreateScheduler()
+    internal static IDelegationCheckpointStore CreateRecordingCheckpoints() => new RecordingCheckpointStore();
+
+    internal static AgentRunScheduler CreateScheduler()
     {
         return new AgentRunScheduler(
             new AgentSchedulerOptions
@@ -1038,24 +1040,31 @@ public sealed partial class DelegateAgentsToolExecutionTests
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
     }
 
-    private static ToolFixture CreateTool(
+    internal static ToolFixture CreateTool(
         IDelegationCoordinator coordinator,
         IExplorerAssignmentRunnerFactory runners,
         DelegateAgentsOptions? configuredOptions = null,
         IPromptLoader? prompts = null,
         DelegateAgentsProjectionLimits? projectionLimits = null,
-        RunSteeringCoordinator? steering = null)
+        RunSteeringCoordinator? steering = null,
+        IAgentCatalog? agents = null,
+        IReadOnlyList<ToolRegistration>? registrations = null,
+        IToolRegistry? registry = null,
+        ConversationToolSnapshotStore? toolSnapshots = null,
+        string? repositoryPath = null,
+        AgentModelSelector? models = null)
     {
         var workspaceId = WorkspaceId.New();
+        repositoryPath ??= Environment.CurrentDirectory;
         var baseline = new WorkspaceBaseline(
             workspaceId,
-            Environment.CurrentDirectory,
+            repositoryPath,
             DateTimeOffset.UtcNow,
             []);
-        var snapshots = new ConversationToolSnapshotStore();
+        var snapshots = toolSnapshots ?? new ConversationToolSnapshotStore();
         var sessionId = SessionId.New();
         var runId = RunId.New();
-        var snapshotId = snapshots.Capture(sessionId, runId, []);
+        var snapshotId = snapshots.Capture(sessionId, runId, registrations ?? []);
         var context = new ToolExecutionContext(
             ToolInvocationId.New(),
             sessionId,
@@ -1063,7 +1072,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             new ToolInvocationContext
             {
                 WorkspaceId = workspaceId,
-                RepositoryPath = Environment.CurrentDirectory,
+                RepositoryPath = repositoryPath,
                 TrustLevel = RepositoryTrustLevel.TrustedBuild,
                 ApprovedRoots = ["."],
                 ModelVisibleToolSnapshotId = snapshotId,
@@ -1079,8 +1088,11 @@ public sealed partial class DelegateAgentsToolExecutionTests
             new StubWorkspaceResolver(baseline),
             new SessionModelPreferences(),
             snapshots,
-            TestPromptLoader.Instance,
-            options);
+            prompts ?? TestPromptLoader.Instance,
+            options,
+            models: models,
+            agents: agents ?? new StubAgentCatalog(),
+            registry: registry);
         var promptLoader = prompts ?? TestPromptLoader.Instance;
         var tool = projectionLimits is null
             ? new DelegateAgentsTool(
@@ -1123,6 +1135,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             AssignmentId = assignment.AssignmentId,
             ChildRunId = assignment.ChildRunId,
             Role = assignment.Role,
+            AgentId = assignment.AgentId,
             Generation = plan.Provenance.Generation,
             Status = AgentRunStatus.Completed,
             Usage = new AgentResourceUsage { ModelTokens = 20 },
@@ -1187,7 +1200,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         };
     }
 
-    private sealed record ToolFixture(
+    internal sealed record ToolFixture(
         DelegateAgentsTool Tool,
         ToolExecutionContext Context,
         DelegateAgentsPlanFactory Plans);

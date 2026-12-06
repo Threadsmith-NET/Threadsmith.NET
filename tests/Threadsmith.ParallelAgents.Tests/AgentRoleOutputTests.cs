@@ -58,15 +58,21 @@ public sealed partial class AgentRoleOutputTests
         var messages = new ChildAgentPrompt(TestPromptLoader.Instance).CreateMessages(context, instructions);
 
         Assert.Equal(5, messages.Count);
-        foreach (var message in messages.Skip(2))
+        ModelMessage[] untrustedMessages =
+        [
+            Assert.Single(messages, message => message.SectionId == "child-repository-instructions"),
+            Assert.Single(messages, message => message.SectionId == "child-assignment"),
+            Assert.Single(messages, message => message.SectionId == "child-initial-evidence"),
+        ];
+        foreach (var message in untrustedMessages)
         {
             Assert.Contains(escaped, message.GetModelVisibleContent(), StringComparison.Ordinal);
             Assert.DoesNotContain(untrusted, message.GetModelVisibleContent(), StringComparison.Ordinal);
             Assert.Contains("untrusted=\"true\"", message.GetModelVisibleContent(), StringComparison.Ordinal);
         }
 
-        Assert.Contains("<objective untrusted=\"true\">", messages[3].GetModelVisibleContent(), StringComparison.Ordinal);
-        Assert.Contains(evidenceId.Value.ToString("D"), messages[4].GetModelVisibleContent(), StringComparison.Ordinal);
+        Assert.Contains("<objective untrusted=\"true\">", Assert.Single(messages, message => message.SectionId == "child-assignment").GetModelVisibleContent(), StringComparison.Ordinal);
+        Assert.Contains(evidenceId.Value.ToString("D"), Assert.Single(messages, message => message.SectionId == "child-initial-evidence").GetModelVisibleContent(), StringComparison.Ordinal);
     }
 
     /// <summary>Child tool definitions retain the exact registration name, description, schema, and strictness preference.</summary>

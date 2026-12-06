@@ -1,0 +1,151 @@
+namespace Threadsmith.ModelTooling.Tests;
+
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging.Abstractions;
+using Threadsmith.Context;
+using Threadsmith.Core;
+using Threadsmith.Execution;
+using Threadsmith.Models;
+using Threadsmith.Telemetry;
+using Threadsmith.Tools;
+using Xunit;
+
+/// <summary>Checks goal recovery against the registered tool's side effects.</summary>
+public static class SessionGoalToolFailureTests
+{
+    /// <summary>Read failures reach the model while uncertain mutations still require inspection.</summary>
+    [Theory]
+    [InlineData(ToolSideEffect.ReadOnly, ToolErrorClassification.Timeout)]
+    [InlineData(ToolSideEffect.ReadOnly, ToolErrorClassification.Cancelled)]
+    [InlineData(ToolSideEffect.WritesFiles, ToolErrorClassification.Timeout)]
+    [InlineData(ToolSideEffect.ExecutesCode, ToolErrorClassification.Cancelled)]
+    public static async Task UnconfirmedToolOutcomePausesOnlyWhenEffectsArePossible(
+        ToolSideEffect sideEffect,
+        ToolErrorClassification failure)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var clock = new FakeTimeProvider();
+        await using var events = new DomainEventStream(timeProvider: clock);
+        var prompts = TestPromptLoader.Instance;
+        var tool = new FailedTool(sideEffect, failure);
+        var registry = new ToolRegistry([tool]);
+        var sanitizer = new SecretOutputSanitizer();
+        var evidence = new EvidenceStore(events, sanitizer);
+        var profile = new ModelProfile
+        {
+            Id = ModelProfileId.New(),
+            Name = "fixture",
+            Provider = "fixture",
+            ModelId = "fixture",
+            Endpoint = new Uri("https://example.test/v1/"),
+            ContextWindow = 200000,
+            MaximumOutputTokens = 4096,
+            SensitiveDataPolicy = ModelSensitiveDataPolicy.Allowed,
+            Capabilities = new ModelCapabilitySet { Streaming = true, ToolCalls = true, StructuredOutput = true },
+        };
+        var resolver = new ModelResolver(new ConfiguredModelCatalog([profile]), new InMemoryModelPreferenceSnapshotProvider());
+        var assembler = new ContextAssembler(evidence, new TokenEstimator(), new ContextPolicy(), new PromptAppendLoader(sanitizer), sanitizer, events, prompts, modelResolver: resolver);
+        var pipeline = new ToolInvocationPipeline(
+            registry,
+            new DefaultPolicyEngine(),
+            new DenyApprovalPolicy(),
+            events,
+            sanitizer,
+            NullLogger<ToolInvocationPipeline>.Instance,
+            timeProvider: clock);
+        var model = new RecoveryModel();
+        var app = new SessionApplication(
+            events,
+            model,
+            UnboundedBudget.Instance,
+            sanitizer,
+            NullLogger<SessionApplication>.Instance,
+            toolPipeline: pipeline,
+            toolContextFactory: (_, _) => Task.FromResult(new ToolInvocationContext
+            {
+                RepositoryPath = Path.GetTempPath(),
+                TrustLevel = RepositoryTrustLevel.FullyTrustedAutomation,
+                RequestedBy = "model",
+            }),
+            contextAssembler: assembler,
+            evidenceStore: evidence,
+            toolRegistry: registry,
+            correctiveMessages: new CorrectiveMessageFactory(prompts),
+            prompts: prompts,
+            outputClock: clock);
+        var session = await app.HandleAsync(new CreateSessionCommand("tool failure"), cancellationToken);
+        const string goal = "Inspect the repository and report the result.";
+        await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Set, goal), cancellationToken);
+
+        var run = await app.HandleAsync(new SubmitRequestCommand(session, goal), cancellationToken);
+        if (sideEffect == ToolSideEffect.ReadOnly)
+        {
+            Assert.True(await app.HandleAsync(new WaitForRunCommand(run), cancellationToken));
+            Assert.Equal(2, model.Calls);
+            Assert.Null((await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Show), cancellationToken)).DisplayText);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => app.HandleAsync(new WaitForRunCommand(run), cancellationToken));
+            Assert.Contains("Inspect its effects before resuming", error.Message, StringComparison.Ordinal);
+            Assert.Equal(1, model.Calls);
+            Assert.Equal(goal, (await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Show), cancellationToken)).DisplayText);
+        }
+
+        Assert.Equal(1, tool.Calls);
+    }
+
+    private sealed class RecoveryModel : IModelProvider
+    {
+        internal int Calls { get; private set; }
+
+        public async IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Yield();
+            Calls++;
+            if (Calls == 1)
+            {
+                yield return new ModelChunk { Output = new ToolRequestModelOutput("failed_tool", "{}"), FinishReason = ModelFinishReason.ToolCalls };
+                yield break;
+            }
+
+            Assert.Equal(2, Calls);
+            Assert.Contains(request.Messages, message => message.Role == ModelMessageRole.Tool
+                && message.ToolName == "failed_tool"
+                && message.GetModelVisibleContent().Contains(FailedTool.FailureMessage, StringComparison.Ordinal));
+            yield return new ModelChunk { Text = "All requested work is complete.", FinishReason = ModelFinishReason.Stop };
+        }
+    }
+
+    private sealed class FailedTool : Tool<DateTimeInput, string>
+    {
+        internal const string FailureMessage = "The tool did not confirm its result.";
+        private readonly ToolErrorClassification _failure;
+
+        internal FailedTool(ToolSideEffect sideEffect, ToolErrorClassification failure)
+        {
+            _failure = failure;
+            Definition = new DateTimeTool(TestPromptLoader.Instance).Definition with
+            {
+                Id = "failed_tool",
+                SideEffect = sideEffect,
+            };
+        }
+
+        public override ToolDefinition Definition { get; }
+
+        internal int Calls { get; private set; }
+
+        public override Task<ToolExecution<string>> ExecuteAsync(DateTimeInput input, ToolExecutionContext context, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
+            throw new ToolExecutionException(FailureMessage, _failure);
+        }
+
+        protected override void ValidateInput(DateTimeInput input)
+        {
+        }
+    }
+}

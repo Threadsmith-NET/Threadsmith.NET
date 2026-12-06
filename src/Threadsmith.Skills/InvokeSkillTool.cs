@@ -397,8 +397,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             RequiredApproval = ApprovalLevel.None,
             SideEffect = ToolSideEffect.ReadOnly,
             Idempotency = ToolIdempotency.NonIdempotent,
-            NumberOfExactToolInvocationsPerTurn = int.MaxValue,
-            SubagentAvailable = false,
+            SubagentAvailable = true,
             SupportsCancellation = true,
             Scheduling = new ToolSchedulingDescriptor
             {

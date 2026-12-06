@@ -1,5 +1,6 @@
 namespace Threadsmith.Core;
 
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
 /// <summary>Applies one ordered set of source instructions through exact authorization and the transactional writer.</summary>
@@ -9,7 +10,14 @@ public sealed record ApplySourceEditCommand(
     WorkspaceId WorkspaceId,
     Guid EffectId,
     MutationProposalSet Instructions,
-    bool RequireReview = false) : ICommand<SourceEditReceipt>;
+    bool RequireReview = false) : ICommand<SourceEditReceipt>
+{
+    /// <summary>Optional invocation-local restriction; never replaces shared workspace or session policy.</summary>
+    public MutationPathScope? MutationScope { get; init; }
+}
+
+/// <summary>Immutable host-owned repository mutation ceiling; an empty root set denies every endpoint.</summary>
+public sealed record MutationPathScope(string RepositoryPath, ImmutableArray<string> AllowedRoots);
 
 /// <summary>Resolves an exact pending edit review without starting another execution workflow.</summary>
 public sealed record AuthorizeSourceEditCommand(

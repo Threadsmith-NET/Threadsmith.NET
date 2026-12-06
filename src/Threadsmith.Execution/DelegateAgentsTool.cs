@@ -1,5 +1,6 @@
 namespace Threadsmith.Execution;
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Threadsmith.Core;
 using Threadsmith.Tools;
@@ -20,9 +21,10 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["assignmentId", "role", "toolAccess", "status", "summary", "findings", "omissions", "usage"],
+                "required": ["assignmentId", "agentId", "role", "toolAccess", "status", "summary", "findings", "omissions", "usage"],
                 "properties": {
                   "assignmentId": { "type": "string", "format": "uuid" },
+                  "agentId": { "type": "string", "minLength": 1 },
                   "role": { "type": "string", "enum": ["Explorer", "Implementer", "SecurityReviewer", "TestReviewer", "PerformanceReviewer", "ArchitectureReviewer", "BugReviewer"] },
                   "toolAccess": { "type": "string", "enum": ["readOnly", "inherit"] },
                   "status": { "type": "string", "enum": ["Completed", "Failed", "Cancelled", "Discarded"] },
@@ -158,8 +160,9 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var plan = _plans.Create(input, context);
-        var runner = _runners.Create(context);
+        var prepared = await _plans.PrepareResolvedAsync(input, context, cancellationToken);
+        var plan = prepared.Plan;
+        var runner = _runners.Create(context, prepared);
         _steering?.RegisterDelegation(
             context.SessionId,
             context.RunId,
@@ -213,7 +216,7 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
     /// <inheritdoc />
     protected override string DescribeActivity(DelegateAgentsInput input)
     {
-        return $"{input.Agents.Count} assignment(s): {string.Join(", ", input.Agents.Select(agent => agent.Role).Distinct())}";
+        return $"{input.Agents.Count} assignment(s): {string.Join(", ", input.Agents.Select(agent => agent.AgentId).Distinct(StringComparer.Ordinal))}";
     }
 
     /// <inheritdoc />
@@ -224,7 +227,7 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
         return [context.RepositoryPath];
     }
 
-    private static ToolDefinition CreateDefinition(DelegateAgentsOptions options, IPromptLoader prompts)
+    private ToolDefinition CreateDefinition(DelegateAgentsOptions options, IPromptLoader prompts)
     {
         var inputSchema = CreateInputSchema(options);
         return new ToolDefinition
@@ -234,18 +237,8 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
             Source = "Built-in",
             EnabledByDefault = true,
             Version = "1.1.0",
-            Description = prompts.Render(
-                PromptFileNames.ToolDelegateAgentsDescription,
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["AgentCountDescription"] = options.FormatAgentCountDescription(),
-                }),
-            DescriptionResolver = () => prompts.Render(
-                PromptFileNames.ToolDelegateAgentsDescription,
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["AgentCountDescription"] = options.FormatAgentCountDescription(),
-                }),
+            Description = RenderDescription(options, prompts),
+            DescriptionResolver = () => RenderDescription(options, prompts),
             Category = ToolCategory.Workflow,
             InputSchema = new ToolSchema(nameof(DelegateAgentsInput), 1, inputSchema),
             OutputSchema = new ToolSchema(nameof(DelegateAgentsResult), 1, OutputSchemaJson),
@@ -270,6 +263,24 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
                 MaximumSourceConcurrency = int.MaxValue,
             },
         };
+    }
+
+    private string RenderDescription(DelegateAgentsOptions options, IPromptLoader prompts)
+    {
+        var metadata = _plans.AgentSnapshot.Where(candidate => candidate.Selectable && candidate.Enabled)
+            .OrderBy(candidate => candidate.AgentId.Value, StringComparer.Ordinal)
+            .Select(candidate => new
+            {
+                agentId = candidate.AgentId.Value,
+                description = BoundedText.Truncate(candidate.Description, 192, out _),
+            });
+        return prompts.Render(
+            PromptFileNames.ToolDelegateAgentsDescription,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["AgentCountDescription"] = options.FormatAgentCountDescription(),
+                ["AgentCatalog"] = JsonSerializer.Serialize(metadata),
+            });
     }
 
     private static string CreateInputSchema(DelegateAgentsOptions options)
@@ -299,7 +310,9 @@ public sealed class DelegateAgentsTool : Tool<DelegateAgentsInput, DelegateAgent
                     ["role"] = new JsonObject
                     {
                         ["type"] = "string",
-                        ["enum"] = CreateStringArray([.. Enum.GetValues<AgentRole>().Select(AgentRoleNames.GetName)]),
+                        ["minLength"] = 1,
+                        ["maxLength"] = 128,
+                        ["description"] = "Exact case-sensitive package ID from the advertised agent catalog.",
                         ["default"] = "explorer",
                     },
                     ["task"] = task,

@@ -69,6 +69,40 @@ public sealed class AgentModelSelector
         return Resolve(assignment.Role, preference, request);
     }
 
+    /// <summary>Checks package requirements against the host-selected route without selecting a replacement.</summary>
+    public void ValidatePackageCompatibility(AgentAssignment assignment)
+    {
+        ArgumentNullException.ThrowIfNull(assignment);
+        if (assignment.Package is not { } package)
+        {
+            return;
+        }
+
+        var requirements = package.Requirements;
+        if (SemanticVersionComparer.Instance.Compare(SkillRequirementSet.HostContractVersion, requirements.MinimumHostVersion) < 0
+            || SemanticVersionComparer.Instance.Compare(SkillRequirementSet.HostContractVersion, requirements.MaximumHostVersion) > 0)
+        {
+            throw new InvalidOperationException("Agent package host version is incompatible.");
+        }
+
+        var selected = Select(assignment);
+        var catalog = selected.UsesTrustedCatalog ? _roleModels.TrustedCatalog : _catalog;
+        var profile = catalog.Get(selected.ProfileId);
+        var model = requirements.Model;
+        var workloads = model.Workloads.Select(item => Enum.TryParse<WorkloadClass>(item, true, out var workload)
+            && Enum.IsDefined(workload) ? workload : throw new InvalidOperationException("Unsupported agent workload requirement.")).ToArray();
+        if (profile.ContextWindow < model.MinimumContextWindow
+            || (model.RequiresToolCalls && !profile.Capabilities.ToolCalls)
+            || (model.RequiresStructuredOutput && !profile.Capabilities.StructuredOutput)
+            || (model.AllowedProfiles.Count > 0 && !model.AllowedProfiles.Contains(profile.Id))
+            || model.DeniedProfiles.Contains(profile.Id)
+            || (workloads.Length > 0 && profile.IntendedWorkloadClasses.Count > 0
+                && !workloads.Any(profile.IntendedWorkloadClasses.Contains)))
+        {
+            throw new InvalidOperationException("The assigned model does not satisfy agent package requirements.");
+        }
+    }
+
     /// <summary>Previews ordinary child routing using the same preference and compatibility policy as assignment admission.</summary>
     /// <remarks>Actual request capacity and sensitivity are rechecked before dispatch; incompatibility stops the request.</remarks>
     public AgentModelSelection Preview(
@@ -96,6 +130,7 @@ public sealed class AgentModelSelector
         ArgumentNullException.ThrowIfNull(assignment);
         if (assignment.Policy.ModelSelection is not null)
         {
+            ValidatePackageCompatibility(assignment);
             return assignment.Policy;
         }
 
@@ -109,13 +144,15 @@ public sealed class AgentModelSelector
         var selected = Select(
             assignment with { Policy = assignment.Policy with { ModelSelection = preference } },
             requireToolCalls);
-        return assignment.Policy with
+        var policy = assignment.Policy with
         {
             ModelProfileId = selected.ProfileId,
             ReasoningLevel = selected.ReasoningLevel.ToString(),
             ModelSelectionRationale = string.Join("; ", selected.Rationale),
             ModelSelection = selected.Provenance,
         };
+        ValidatePackageCompatibility(assignment with { Policy = policy });
+        return policy;
     }
 
     /// <summary>Checks the complete assembled request before every child call without changing the assigned model.</summary>

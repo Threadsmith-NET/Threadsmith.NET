@@ -122,6 +122,9 @@ public sealed record PermissionConfiguration
     /// <summary>Configuration shape for tools:runProcess; metadata owns source admission.</summary>
     public sealed record ToolsRunProcessSettings
     {
+        /// <summary>Default total exact process invocations admitted per turn.</summary>
+        public const int DefaultNumberOfExactToolInvocationsPerTurn = 10;
+
         /// <summary>Gets the machine/user-owned command policy subtree.</summary>
         [JsonPropertyName("commandPolicy")]
         [ConfigurationPermission(Shape = PermissionInputShape.Subtree, Sources = PermissionConfigurationSources.Machine | PermissionConfigurationSources.User)]
@@ -134,7 +137,7 @@ public sealed record PermissionConfiguration
 
         /// <summary>Gets the startup-bound total exact process invocation allowance per turn.</summary>
         [JsonPropertyName("NumberOfExactToolInvocationsPerTurn")]
-        [ConfigurationPermission(Shape = PermissionInputShape.Scalar, DefaultLimit = 3, StartupBound = true)]
+        [ConfigurationPermission(Shape = PermissionInputShape.Scalar, DefaultLimit = DefaultNumberOfExactToolInvocationsPerTurn, StartupBound = true)]
         public int? NumberOfExactToolInvocationsPerTurn { get; init; }
 
         /// <summary>Configuration contract for tools:runProcess:requireApproval.</summary>

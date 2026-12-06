@@ -23,6 +23,31 @@ public sealed partial class SemanticEngine
 {
     private readonly ConditionalWeakTable<MSBuildWorkspace, ResolvedImportSnapshot> _resolvedImportBaselines = [];
 
+    /// <summary>Snapshots metadata-only dependencies already identified by trusted MSBuild evaluation.</summary>
+    internal static FrozenDictionary<string, bool> CaptureImportExistsStates(
+        IEnumerable<string> paths, Func<string, bool> isRejected, Func<string, bool> pathExists, CancellationToken cancellationToken)
+    {
+        var states = new Dictionary<string, bool>(StringComparerForCurrentPlatform());
+        foreach (var path in paths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Package/SDK operands may live outside the checkout. Only existence is
+            // observed; they are never admitted as readable repository documents.
+            if (isRejected(path))
+            {
+                throw new InvalidOperationException($"The literal MSBuild Exists input '{path}' is prohibited by repository path policy.");
+            }
+
+            if (!states.ContainsKey(path))
+            {
+                states.Add(path, pathExists(path));
+            }
+        }
+
+        return states.ToFrozenDictionary(states.Comparer);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ResolvedImportSnapshot? TryCaptureResolvedImports(
         IEnumerable<string> projectPaths,
@@ -51,6 +76,7 @@ public sealed partial class SemanticEngine
     {
         if (opened.Any(path => !baseline.Projects.ContainsKey(path)))
         {
+            _logger.LogDebug("Resolved import baseline is missing opened projects: {MissingProjects}", string.Join(", ", opened.Where(path => !baseline.Projects.ContainsKey(path))));
             return null;
         }
 
@@ -94,22 +120,8 @@ public sealed partial class SemanticEngine
         !PathExists(path) || (IsSemanticInputPathAllowed(path, request) && !Directory.EnumerateFileSystemEntries(path).Any());
 
     private static FrozenDictionary<string, bool> CaptureExistsStates(
-        IEnumerable<string> paths, SemanticLoadRequest request, CancellationToken cancellationToken)
-    {
-        var states = new Dictionary<string, bool>(StringComparerForCurrentPlatform());
-        foreach (var path in paths)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!IsSemanticInputPathAllowed(path, request))
-            {
-                throw new InvalidOperationException("A literal MSBuild Exists input could not be verified under repository path policy.");
-            }
-
-            states.Add(path, PathExists(path));
-        }
-
-        return states.ToFrozenDictionary(states.Comparer);
-    }
+        IEnumerable<string> paths, SemanticLoadRequest request, CancellationToken cancellationToken) =>
+        CaptureImportExistsStates(paths, path => IsRepositoryLocalSemanticInputRejected(path, request), PathExists, cancellationToken);
 
     private static bool PathExists(string path)
     {

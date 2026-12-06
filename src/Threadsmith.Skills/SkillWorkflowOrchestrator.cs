@@ -21,6 +21,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
     private readonly BoundedJsonSchemaValidator _schemas;
     private readonly ISkillStateStore _state;
     private readonly IConversationToolSnapshotStore? _snapshots;
+    private readonly IToolRegistry? _tools;
     private readonly Func<SessionId, CancellationToken, Task<SkillInvocationHostContext>> _hostContext;
 
     /// <summary>Initializes a new instance of the <see cref="SkillWorkflowOrchestrator"/> class.</summary>
@@ -37,7 +38,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         IDomainEventStream events,
         IConversationToolSnapshotStore? snapshots = null,
         SkillRuntimeLimits? limits = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IToolRegistry? tools = null)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(verifier);
@@ -62,6 +64,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         _hostContext = hostContext;
         _events = events;
         _snapshots = snapshots;
+        _tools = tools;
         _limits = limits ?? new();
         _limits.Validate();
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -123,6 +126,10 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             throw new InvalidOperationException("The selected session model is incompatible with this skill.");
         }
 
+        // Reject child-incompatible dependencies and host actions before any workflow step runs.
+        var childTools = callerContext?.IsChildAgent == true
+            ? ResolveChildTools(candidate, request, callerContext) : null;
+
         // Validate canonical input under capped budgets before freezing the invocation plan.
         var budget = SkillCompatibilityEvaluator.CapBudget(
             candidate.Metadata.Budget,
@@ -141,7 +148,8 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 ? profile
                 : null),
             ReasoningLevel = host.ReasoningLevel,
-            AvailableToolIds = ResolveAvailableTools(candidate, compatibility, request),
+            AvailableToolIds = childTools?.Select(item => item.Tool.Definition.Id).ToArray()
+                ?? ResolveAvailableTools(candidate, compatibility, request),
             EffectiveBudget = budget,
         };
 
@@ -149,6 +157,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         var checkpoint = new SkillWorkflowCheckpoint
         {
             WorkflowId = SkillWorkflowId.New(),
+            IsChildAgent = callerContext?.IsChildAgent == true,
             InvokingToolInvocationId = request.InvokingToolInvocationId,
             InvocationId = request.InvocationId,
             SessionId = request.SessionId,
@@ -170,8 +179,28 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             NextAction = GetPromptValue(PromptFileNames.SkillWorkflowNextActionExecuteFirstEligibleStep),
             RecordedAt = DateTimeOffset.UtcNow,
         };
-        await SaveAsync(checkpoint, expectedVersion: null, cancellationToken);
-        return await RunAsync(candidate, plan, checkpoint, cancellationToken);
+
+        // Retain exact child registrations across all steps; never persist the borrowed capability.
+        var childSnapshot = childTools is null ? (Guid?)null
+            : (_snapshots ?? throw new InvalidOperationException("The caller snapshot store is unavailable."))
+                .Capture(request.SessionId, request.RunId, childTools, callerContext);
+        try
+        {
+            if (childSnapshot is { } snapshot)
+            {
+                plan = plan with { Request = plan.Request with { CallerToolSnapshotId = snapshot } };
+            }
+
+            await SaveAsync(checkpoint, expectedVersion: null, cancellationToken);
+            return await RunAsync(candidate, plan, checkpoint, cancellationToken);
+        }
+        finally
+        {
+            if (childSnapshot is { } snapshot)
+            {
+                _snapshots?.Release(snapshot);
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -696,6 +725,11 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillWorkflowCheckpoint checkpoint,
         CancellationToken cancellationToken)
     {
+        if (checkpoint.IsChildAgent)
+        {
+            throw new InvalidOperationException("A child skill cannot resume outside its owning child invocation.");
+        }
+
         // Rebind resume to the current host workspace before trusting persisted package/authority state.
         var current = await _hostContext(
             checkpoint.SessionId,
@@ -1182,6 +1216,52 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             Reason = reason,
             Checkpoint = checkpoint,
         };
+    }
+
+    private ToolRegistration[] ResolveChildTools(
+        SkillCatalogCandidate candidate,
+        SkillInvocationRequest request,
+        ToolInvocationContext context)
+    {
+        // Declarative host handoffs cannot escape a child's inline execution and consent boundary.
+        if (candidate.Metadata.Workflow.Steps.Any(step => step.HostAction is not null
+            || step.Kind is not (SkillWorkflowStepKind.InvokeProcedure
+                or SkillWorkflowStepKind.CollectEvidence or SkillWorkflowStepKind.Summarize)))
+        {
+            throw new UnauthorizedAccessException("A child skill cannot request host actions or delegation.");
+        }
+
+        var requirements = candidate.Metadata.Requirements;
+        var snapshotId = request.CallerToolSnapshotId
+            ?? throw new InvalidOperationException("A child skill requires its caller tool snapshot.");
+        var snapshots = _snapshots ?? throw new InvalidOperationException("The caller snapshot store is unavailable.");
+        var registrations = snapshots.Resolve(snapshotId, request.SessionId, request.RunId).ToList();
+        foreach (var toolId in requirements.RequiredTools)
+        {
+            if (!registrations.Any(item => item.Tool.Definition.Id.Equals(toolId, StringComparison.OrdinalIgnoreCase))
+                && RequiredNativeToolResolver.TryResolve(_tools, toolId, context) is { } helper)
+            {
+                registrations.Add(helper);
+            }
+        }
+
+        // Child policy remains the ceiling even for execution-local native helpers.
+        var admitted = registrations.Where(item =>
+            (requirements.InheritAvailableTools
+                || requirements.RequiredTools.Contains(item.Tool.Definition.Id, StringComparer.OrdinalIgnoreCase)
+                || requirements.OptionalTools.Contains(item.Tool.Definition.Id, StringComparer.OrdinalIgnoreCase))
+            && ConversationToolAvailability.IsAdvertised(item.Tool.Definition, context)
+            && (item.Implementation is not IRepositoryFeatureTool feature || feature.CaptureAvailability(context.RepositoryPath).Ready)
+            && (!requirements.ToolContractVersions.TryGetValue(item.Tool.Definition.Id, out var minimumVersion)
+                || SemanticVersionComparer.Instance.Compare(item.Tool.Definition.Version, minimumVersion) >= 0))
+            .ToArray();
+        var unmet = requirements.RequiredTools.Except(admitted.Select(item => item.Tool.Definition.Id), StringComparer.OrdinalIgnoreCase).ToArray();
+        if (unmet.Length > 0)
+        {
+            throw new UnauthorizedAccessException($"Child skill has unavailable required tools: {string.Join(", ", unmet)}.");
+        }
+
+        return admitted;
     }
 
     private IReadOnlyList<string> ResolveAvailableTools(

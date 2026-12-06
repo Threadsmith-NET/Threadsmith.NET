@@ -224,7 +224,7 @@ public static class SemanticWorkspaceOwnershipTests
 
         public Task<SemanticLoadResult> RefreshIncrementalAsync(WorkspaceId workspaceId, IReadOnlyList<SemanticDocumentRefresh> documents, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<SemanticLoadResult> RefreshFullAsync(WorkspaceId workspaceId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<SemanticLoadResult> RefreshFullAsync(WorkspaceId workspaceId, IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     private sealed class MissingSnapshots : ISemanticFileSnapshotReader

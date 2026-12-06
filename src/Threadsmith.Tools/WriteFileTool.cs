@@ -157,11 +157,12 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
         }
 
         AuthorityControlPathGuard.Validate(destination, repository, context.SecurityPolicy?.ControlPaths, context.SecurityPolicy?.ControlDirectories);
-        if (context.IsChildAgent && !context.ApprovedRoots.Any(root =>
-                RepositoryPathPolicy.ContainsPath(Path.GetFullPath(root, repository), destination, caseContext: caseContext)))
+        if (!AgentToolPolicy.IsAllowed(Definition, context))
         {
-            throw new UnauthorizedAccessException("The direct write is outside the child assignment scope.");
+            throw new UnauthorizedAccessException("The child assignment does not authorize artifact writes.");
         }
+
+        AgentToolPolicy.ValidateMutationPath(destination, context);
 
         var scratchpadDestination = ToolPathRules.IsWithinScratchpad(destination, context, caseContext: caseContext);
         if (Path.GetExtension(destination).ToLowerInvariant() is ".cs" or ".csx" && !scratchpadDestination)

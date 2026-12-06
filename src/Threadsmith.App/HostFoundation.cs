@@ -1298,7 +1298,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             new RunProcessTool(
                 processManager,
                 promptLoader,
-                limits with { RunProcessNumberOfExactToolInvocationsPerTurn = runtimePreferences.GetValue("tools:runProcess:NumberOfExactToolInvocationsPerTurn", 3) },
+                limits with { RunProcessNumberOfExactToolInvocationsPerTurn = runtimePreferences.GetValue("tools:runProcess:NumberOfExactToolInvocationsPerTurn", PermissionConfiguration.ToolsRunProcessSettings.DefaultNumberOfExactToolInvocationsPerTurn) },
                 requireRunProcessApproval,
                 shellExecutable),
             new DateTimeTool(promptLoader),

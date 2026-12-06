@@ -408,6 +408,18 @@ public class InteractionPresenter
             cancellationToken);
     }
 
+    /// <summary>Lists separate agent package metadata and availability.</summary>
+    public Task<IReadOnlyList<AgentCatalogCandidate>> ListAgentsAsync(AgentId? agentId = null, CancellationToken cancellationToken = default)
+        => _dispatcher.DispatchAsync(new ListAgentsCommand(agentId), cancellationToken);
+
+    /// <summary>Verifies one agent, optionally requiring the displayed exact package.</summary>
+    public Task<AgentCatalogCandidate> VerifyAgentAsync(AgentId agentId, AgentCatalogCandidate? expected, CancellationToken cancellationToken = default)
+        => _dispatcher.DispatchAsync(new VerifyAgentCommand(agentId, expected), cancellationToken);
+
+    /// <summary>Changes exact agent policy through the shared command handler.</summary>
+    public Task<AgentCatalogCandidate> SetAgentEnabledAsync(AgentId agentId, bool enabled, AgentCatalogCandidate? expected, CancellationToken cancellationToken = default)
+        => _dispatcher.DispatchAsync(new SetAgentEnabledCommand(agentId, enabled, expected), cancellationToken);
+
     /// <summary>Verifies one explicit skill package.</summary>
     public Task<SkillCatalogCandidate> VerifySkillAsync(
         string selector,

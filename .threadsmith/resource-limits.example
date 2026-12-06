@@ -342,8 +342,8 @@
       "defaults": {},
       // Per-tool only. Zero permits one exact call. Restart after changes.
       "byTool": [
-        { "toolId": "run_process", "NumberOfExactToolInvocationsPerTurn": 3 },
-        { "toolId": "list_files", "NumberOfExactToolInvocationsPerTurn": 2 }
+        { "toolId": "run_process", "NumberOfExactToolInvocationsPerTurn": 10 },
+        { "toolId": "list_files", "NumberOfExactToolInvocationsPerTurn": 3 }
       ]
     },
     "writeFile": {

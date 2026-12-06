@@ -43,6 +43,18 @@ public sealed partial class SourceEditApplicationTests
         Assert.False(File.Exists(Path.Combine(fixture.Repository, "Second.cs")));
         Assert.Equal(command.EffectId, Assert.Single(await fixture.Store.GetUnresolvedEffectsAsync(RepositoryIdentity.Create(fixture.Repository), ct)).EffectId);
 
+        // A narrower child cannot replay this identity or recover the unrelated creation before its own edit.
+        var scoped = fixture.Replace("Example", "Changed", false) with
+        {
+            MutationScope = new(fixture.Repository, ["Example.cs"]),
+        };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Application.HandleAsync(
+            command with { MutationScope = scoped.MutationScope }, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Application.HandleAsync(scoped, ct));
+        Assert.False(File.Exists(Path.Combine(fixture.Repository, "Second.cs")));
+        Assert.Equal("class Example { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
+        Assert.Equal(1, fixture.Commits.Count);
+
         // Retry under live authority to finish the missing creation after cancellation left it unresolved.
         fixture.Commits.WriteOverride = null;
         Assert.Equal(SourceEditStatus.Applied, (await fixture.Application.HandleAsync(command, ct)).Status);

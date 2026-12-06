@@ -696,11 +696,7 @@ internal static class NativeValidationToolDefinitions
             ApprovalLevel.None,
             executable ? ToolSideEffect.ExecutesCode : ToolSideEffect.ReadOnly,
             executable ? TimeSpan.FromMilliseconds(new ValidationResourceLimits().TimeoutMilliseconds) : TimeSpan.FromSeconds(10),
-            1024 * 1024) with
-        {
-            // Source changes can require the same validation request again.
-            NumberOfExactToolInvocationsPerTurn = int.MaxValue,
-        };
+            1024 * 1024);
     }
 }
 

@@ -355,7 +355,7 @@ public sealed partial class SemanticEngine
             var projectScoped = scoped?.Generation == _solutionGeneration;
             var omissions = GraphReplacementOmissions.Skip(projectScoped ? 1 : 0).ToList();
             var (projects, projectsOmitted) = scoped is not null && projectScoped
-                ? GetEditProjectScope(_solution, documents.Select(id => id.ProjectId).Concat(scoped.ChangedOptions), omissions)
+                ? GetEditProjectScope(_solution, documents.Select(id => id.ProjectId).Concat(scoped.ChangedProjects), omissions)
                 : (_solution.ProjectIds.ToArray(), 0);
             documents.UnionWith(_editedDocumentPaths.SelectMany(path => _solution.GetDocumentIdsWithFilePath(path))
                 .Where(id => projects.Contains(id.ProjectId)));

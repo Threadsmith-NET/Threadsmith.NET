@@ -1715,7 +1715,7 @@ public static class PromptAssetCatalog
                         "DocumentCount",
                         "DocumentPlural"),
                     [PromptFileNames.ToolGeneratedCodeQueryHiddenDocuments] = Set("HiddenCount", "Plural"),
-                    [PromptFileNames.ToolDelegateAgentsDescription] = Set("AgentCountDescription"),
+                    [PromptFileNames.ToolDelegateAgentsDescription] = Set("AgentCountDescription", "AgentCatalog"),
                     [PromptFileNames.AdapterMcpImportedToolFallbackDescription] = Set("ServerName"),
                     [PromptFileNames.CorrectionProviderInvocationInvalid] = Set(
                         "AttemptNumber",

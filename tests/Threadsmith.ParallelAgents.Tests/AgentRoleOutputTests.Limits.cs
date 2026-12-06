@@ -18,7 +18,9 @@ public sealed partial class AgentRoleOutputTests
             var messages = new ChildAgentPrompt(TestPromptLoader.Instance, role)
                 .CreateMessages(CreatePromptContext(), CreateInstructions());
 
-            Assert.True(amendments.Add(messages[1].GetModelVisibleContent()));
+            var amendment = Assert.Single(messages, message => message.SectionId == "child-role-amendment");
+            Assert.Equal(ModelMessageRole.System, amendment.Role);
+            Assert.True(amendments.Add(amendment.GetModelVisibleContent()));
             Assert.DoesNotContain(messages, message => message.SectionId == "child-output-policy");
             Assert.All(messages, message => AssertNoAnswerContract(message.GetModelVisibleContent()));
         }

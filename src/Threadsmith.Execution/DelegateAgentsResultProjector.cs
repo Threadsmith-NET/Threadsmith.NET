@@ -413,6 +413,7 @@ internal sealed class DelegateAgentsResultProjector
             AssignmentId = assignment.AssignmentId,
             ChildRunId = assignment.ChildRunId,
             Role = assignment.Role,
+            AgentId = assignment.AgentId,
             Generation = plan.Provenance.Generation,
             Status = AgentRunStatus.Failed,
             Usage = new AgentResourceUsage(),
@@ -638,6 +639,7 @@ internal sealed class DelegateAgentsResultProjector
                     Outcome.Usage.ModelTokens,
                     Outcome.Usage.ToolCalls))
             {
+                AgentId = Assignment.AgentId?.Value ?? AgentRoleNames.GetName(Assignment.Role),
                 ModelSelection = Outcome.ModelSelection is { } model ? new DelegateAgentModelSummary(
                     model.EffectiveProviderId,
                     model.EffectiveProfileId.Value.ToString("D"),

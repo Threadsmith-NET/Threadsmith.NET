@@ -34,12 +34,12 @@ public sealed class ToolCallHistory
     public bool TryAdd(string toolName, string argumentsJson)
         => TryAdd(toolName, argumentsJson, out _);
 
-    /// <summary>Tracks a request with the default single-use rule when no advertised definition is available.</summary>
+    /// <summary>Tracks a request with the default exact-call allowance when no advertised definition is available.</summary>
     public bool TryAdd(string toolName, string argumentsJson, [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out ToolCallRejection? rejection)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
         ArgumentNullException.ThrowIfNull(argumentsJson);
-        return TryRecord(toolName, argumentsJson, 0, out rejection);
+        return TryRecord(toolName, argumentsJson, ToolDefinition.DefaultNumberOfExactToolInvocationsPerTurn, out rejection);
     }
 
     /// <summary>Applies host-owned reuse metadata while always rejecting identical siblings in the current batch.</summary>

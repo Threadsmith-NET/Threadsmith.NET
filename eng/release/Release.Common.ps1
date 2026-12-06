@@ -257,6 +257,72 @@ function Assert-ReleasePromptPayload {
     }
 }
 
+function Assert-ReleaseAgentPayload {
+    param(
+        [Parameter(Mandatory)][string] $PayloadDirectory,
+        [string] $SourceRoot = (Get-RepositoryRoot)
+    )
+
+    $source = (Resolve-Path -LiteralPath $SourceRoot).Path
+    $payload = (Resolve-Path -LiteralPath $PayloadDirectory).Path
+    $skills = Join-Path $source 'src/Threadsmith.Skills'
+    [xml] $project = Get-Content -LiteralPath (Join-Path $skills 'Threadsmith.Skills.csproj') -Raw
+    $personas = @($project.SelectNodes('/Project/ItemGroup/ThreadsmithAgentPersona'))
+    if ($personas.Count -ne 7) { throw 'The shipped agent payload must declare seven personas.' }
+
+    # The maintained root must contain only the declared package directories.
+    $agentRoot = Join-Path $payload 'agents'
+    if (-not (Test-Path -LiteralPath $agentRoot -PathType Container) -or
+        ((Get-Item -LiteralPath $agentRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Shipped agent payload is missing or linked: $agentRoot"
+    }
+    $declaredIds = @($personas | ForEach-Object { [string]$_.AgentId })
+    foreach ($entry in Get-ChildItem -LiteralPath $agentRoot -Force) {
+        if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+            $entry.Name -cnotin $declaredIds) {
+            throw "Shipped agent payload contains an unexpected root entry: $($entry.FullName)"
+        }
+    }
+
+    foreach ($persona in $personas) {
+        $id = [string]$persona.AgentId
+        $sourceManifest = Join-Path $skills "MaintainedAgents/$id/agent.json"
+        $sourcePersona = Join-Path $skills $persona.Include.Replace('\', [IO.Path]::DirectorySeparatorChar)
+        $package = Join-Path $payload "agents/$id"
+        foreach ($required in @((Join-Path $payload 'agents'), $package, (Join-Path $package 'agent.json'), (Join-Path $package 'persona.md'))) {
+            if (-not (Test-Path -LiteralPath $required) -or ((Get-Item -LiteralPath $required).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Shipped agent payload is missing or linked: $required"
+            }
+        }
+        foreach ($entry in Get-ChildItem -LiteralPath $package -Force) {
+            if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                $entry.Name -cnotin @('agent.json', 'persona.md')) {
+                throw "Shipped agent payload contains an unexpected entry: $($entry.FullName)"
+            }
+        }
+        $manifest = Get-Content -LiteralPath $sourceManifest -Raw | ConvertFrom-Json
+        if ($manifest.agentId.value -cne $id -or $manifest.assets.Count -ne 1 -or $manifest.assets[0].path -cne 'persona.md') {
+            throw "Invalid shipped agent asset declaration: $id"
+        }
+        if ((Get-FileHash -LiteralPath (Join-Path $package 'agent.json') -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $sourceManifest -Algorithm SHA256).Hash) {
+            throw "Published agent manifest differs from source: $id"
+        }
+        $asset = $manifest.assets[0]
+        $actual = Get-Item -LiteralPath (Join-Path $package 'persona.md')
+        $hash = (Get-FileHash -LiteralPath $actual.FullName -Algorithm SHA256).Hash
+        if ($actual.Length -ne $asset.bytes -or $hash -ine $asset.sha256 -or
+            $hash -cne (Get-FileHash -LiteralPath $sourcePersona -Algorithm SHA256).Hash) {
+            throw "Published agent persona differs from its integrity declaration or source: $id"
+        }
+        foreach ($tool in @('write_file', 'edit_source', 'run_process')) {
+            if ($manifest.requirements.optionalTools -cnotcontains $tool -or $manifest.requirements.requiredTools -ccontains $tool) {
+                throw "Shipped agent must declare $tool as optional: $id"
+            }
+        }
+    }
+}
+
 # SDK versions use either ordinary libraries or exact framework download dependencies.
 function Get-RestoredRuntimePacks([object] $Assets) {
     $pattern = '^Microsoft\.(?:NETCore|AspNetCore)\.App\.(?:Runtime|Host)\.[A-Za-z0-9.-]+$'

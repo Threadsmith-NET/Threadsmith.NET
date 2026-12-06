@@ -121,16 +121,22 @@ public sealed class SourceEditApplication :
             throw new UnauthorizedAccessException("Source editing requires mutation trust.");
         }
 
-        await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, cancellationToken);
+        await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, command.MutationScope, cancellationToken);
         var paths = command.Instructions.Mutations
             .SelectMany(change => change is MoveFileMutationProposal move
                 ? new[] { change.RelativePath, move.DestinationRelativePath } : [change.RelativePath])
             .Distinct(RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath))
             .ToArray();
+        MutationPathScopePolicy.ValidatePaths(command.MutationScope, workspace.Isolation.RepositoryPath, paths);
         workspace.ValidateEditPaths(paths);
         await _workspaces.PromoteBaselineAsync(command.WorkspaceId, paths, cancellationToken);
         workspace = _workspaces.GetWorkspace(command.WorkspaceId);
         var mutations = await _materializer.MaterializeAsync(command.Instructions, command.SessionId, command.RunId, workspace, cancellationToken);
+        MutationPathScopePolicy.ValidatePaths(
+            command.MutationScope,
+            workspace.Isolation.RepositoryPath,
+            mutations.Mutations.SelectMany(mutation => mutation.DestinationRelativePath is null
+                ? [mutation.RelativePath] : new[] { mutation.RelativePath, mutation.DestinationRelativePath }));
         mutations = mutations with { RequireExplicitReview = command.RequireReview };
         var pending = new PendingEdit(command.SessionId);
         if (!_pending.TryAdd(mutations.MutationSetId, pending))
@@ -169,6 +175,7 @@ public sealed class SourceEditApplication :
             }
 
             var snapshot = await workspace.CaptureEffectAsync(mutations.MutationSetId, approval, cancellationToken);
+            MutationPathScopePolicy.ValidatePaths(command.MutationScope, workspace.Isolation.RepositoryPath, snapshot.Endpoints.Select(endpoint => endpoint.RelativePath));
             var analysis = await AnalyzeCandidateAsync(command, workspace.Isolation.RepositoryPath, snapshot, cancellationToken);
             if (_preEditCheckWait > TimeSpan.Zero && analysis is { Pending: false, CandidateInputsComplete: true, CompilerCompletedSuccessfully: true }
                 && SourceEditAnalysisPolicy.GetCompilerFindingSeverity(analysis) is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
@@ -559,7 +566,7 @@ public sealed class SourceEditApplication :
             }
 
             var workspace = _workspaces.GetWorkspace(owned.Key);
-            await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, cancellationToken);
+            await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, null, cancellationToken);
             var original = await _effectStore.GetEffectAsync(current.EffectId, cancellationToken)
                 ?? throw new InvalidDataException("The applied edit has no durable effect record.");
             var reference = original.SnapshotArtifact ?? throw new InvalidDataException("The applied edit has no exact snapshot.");

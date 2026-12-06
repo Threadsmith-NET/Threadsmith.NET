@@ -82,6 +82,11 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
             }
         }
 
+        if (!AgentToolPolicy.IsAllowed(tool.Definition, context))
+        {
+            return new ToolPolicyDecision(false, ApprovalLevel.None, "The child assignment does not authorize this tool.");
+        }
+
         if ((tool.Definition.Id == "repository_archeology" && (context.IsChildAgent || context.IntelligenceRun is not null))
             || !RepositoryIntelligenceToolPolicy.IsAllowed(tool.Definition, context)
             || (context.IntelligenceRun?.Operation == RepositoryIntelligenceOperation.Archeology
@@ -141,6 +146,15 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
         {
             try
             {
+                // The built-in process resource is cwd, not a mutation endpoint; its existing
+                // location and command-policy checks below remain authoritative for execution.
+                if (ConfiguredTool.Unwrap(tool) is not RunProcessTool
+                    && (tool.Definition.SideEffect != ToolSideEffect.ReadOnly
+                        || tool.Definition.Category is ToolCategory.ProcessExecution or ToolCategory.CodeExecution))
+                {
+                    AgentToolPolicy.ValidateMutationPath(resourcePath, context);
+                }
+
                 // Only the compiled direct-write capability can use its separate folder grant.
                 _ = ConfiguredTool.Unwrap(tool) is WriteFileTool writeFile
                     ? writeFile.ValidatePath(resourcePath, context)

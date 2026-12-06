@@ -11,6 +11,37 @@ using Xunit;
 /// <summary>Verifies exact-call admission, independent counts, and rejection metadata.</summary>
 public static class ToolCallHistoryTests
 {
+    /// <summary>Default allowances apply across response batches, including formerly unlimited reads.</summary>
+    [Fact]
+    public static void DefaultAllowances_RejectOnlyAfterTotalAcceptedCalls()
+    {
+        ToolDefinition[] definitions =
+        [
+            new RunProcessTool(new UnusedProcessManager(), TestPromptLoader.Instance).Definition,
+            new DateTimeTool(TestPromptLoader.Instance).Definition,
+            new ReadFileTool(TestPromptLoader.Instance, new SecretOutputSanitizer()).Definition,
+        ];
+        foreach (var definition in definitions)
+        {
+            var allowance = definition.Id == "run_process" ? 10 : 3;
+            var history = new ToolCallHistory();
+            for (var index = 0; index < allowance; index++)
+            {
+                var batch = new ToolCallHistory(history);
+                Assert.True(batch.TryAdd(definition, "{}"));
+                Assert.False(batch.TryAdd(definition, "{}", out var sibling));
+                Assert.NotNull(sibling);
+                Assert.True(sibling.IsDuplicateSibling);
+                Assert.True(history.TryAdd(definition, "{}"));
+            }
+
+            Assert.False(new ToolCallHistory(history).TryAdd(definition, "{}", out var rejection));
+            Assert.NotNull(rejection);
+            Assert.Equal(allowance, rejection.InvocationCount);
+            Assert.False(rejection.IsDuplicateSibling);
+        }
+    }
+
     /// <summary>Verifies exact-call limits through the owning admission and configuration boundaries.</summary>
     [Theory]
     [InlineData(0, 1)]
@@ -198,6 +229,14 @@ public static class ToolCallHistoryTests
 
     private static Dictionary<(string ToolName, string ArgumentsJson), int> Counts(ToolCallHistory history)
         => Assert.IsType<Dictionary<(string ToolName, string ArgumentsJson), int>>(typeof(ToolCallHistory).GetField("_counts", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(history));
+
+    private sealed class UnusedProcessManager : IProcessManager
+    {
+        public IReadOnlyList<ActiveProcessInfo> ActiveProcesses => [];
+
+        public Task<ProcessExecutionResult> RunAsync(ProcessExecutionRequest request, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Admission tests must not launch a process.");
+    }
 
     private sealed class PostReadClockSanitizer : IOutputSanitizer
     {

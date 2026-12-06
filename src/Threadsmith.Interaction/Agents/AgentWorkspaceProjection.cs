@@ -435,6 +435,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             {
                 var terminalSnapshot = _terminal.GetValueOrDefault(target)
                     ?? new AgentPresentationSnapshot(target, _names.Allocate(target, lifecycle.Role), lifecycle.Role, lifecycle.Status, lifecycle.Revision);
+                terminalSnapshot = terminalSnapshot with { AgentId = lifecycle.AgentId ?? terminalSnapshot.AgentId };
                 _names.Release(target);
                 _terminal[target] = lifecycle.TerminalRequest is null
                     ? terminalSnapshot with { State = lifecycle.Status, Revision = lifecycle.Revision }
@@ -453,7 +454,10 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 return;
             }
 
-            var snapshot = new AgentPresentationSnapshot(target, _names.Allocate(target, lifecycle.Role), lifecycle.Role, lifecycle.Status, lifecycle.Revision);
+            var snapshot = new AgentPresentationSnapshot(target, _names.Allocate(target, lifecycle.Role), lifecycle.Role, lifecycle.Status, lifecycle.Revision)
+            {
+                AgentId = lifecycle.AgentId,
+            };
             state = new ChildState(snapshot, _markdown, _limits.Markdown, _showOperationDurations);
             _children.Add(lifecycle.ChildRunId, state);
             _usage?.RegisterChild(_session, lifecycle.ChildRunId);
@@ -464,7 +468,12 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         }
 
         // Flush terminal output and capture final metadata before releasing live child ownership.
-        state.Snapshot = state.Snapshot with { State = lifecycle.Status, Revision = lifecycle.Revision };
+        state.Snapshot = state.Snapshot with
+        {
+            State = lifecycle.Status,
+            Revision = lifecycle.Revision,
+            AgentId = lifecycle.AgentId ?? state.Snapshot.AgentId,
+        };
         if (terminal)
         {
             await FlushAsync(state, cancellationToken);

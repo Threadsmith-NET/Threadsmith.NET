@@ -241,6 +241,62 @@ public static class SkillsTreeTests
             timeout.Token);
     }
 
+    /// <summary>A filtered group reports rejected members without touching hidden rows or closing the manager.</summary>
+    [Fact]
+    public static async Task FilteredGroupRetainsPartialResultsAndAllowsNextAction()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var backend = new ObservedBackend(100, 28);
+        await using var surface = new TuiKitSurface(BuiltInThemes.Create()[0], timeout.Cancel, backend);
+        await surface.RunAsync(
+            async token =>
+        {
+            var changes = new List<(string Id, bool Enabled)>();
+            var states = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var dialog = surface.SelectTogglesAsync(
+                Request(),
+                (id, enabled, operationToken) =>
+            {
+                operationToken.ThrowIfCancellationRequested();
+                changes.Add((id, enabled));
+                var actual = enabled && id != "repository";
+                states[id] = actual;
+                return Task.FromResult(new InteractionToggleResult(actual, actual == enabled ? "Applied" : "Package rejected"));
+            },
+                token);
+            await surface.PresentAsync(new PresentationBatch([]), token);
+            backend.TakeOutput();
+
+            // Filter out Other skill, then act on the selected Native group rather than the Claude source.
+            backend.FeedInput("Review");
+            await WaitForTextAsync("Review");
+            backend.FeedInput(" ");
+            await WaitForTextAsync("Enabled 1/2; 1 not enabled");
+            Assert.Equal([("review", true), ("repository", true)], changes);
+            Assert.True(states["review"]);
+            Assert.False(states["repository"]);
+            Assert.False(dialog.IsCompleted);
+
+            // The successful member remains enabled, so the next group action disables the same filtered members.
+            backend.FeedInput(" ");
+            await WaitForTextAsync("Disabled 2/2");
+            Assert.Equal([("review", false), ("repository", false)], changes.Skip(2));
+            Assert.All(states.Values, Assert.False);
+            backend.FeedInput("\u001b[27u");
+            await dialog.WaitAsync(token);
+
+            async Task WaitForTextAsync(string expected)
+            {
+                var output = string.Empty;
+                while (!output.Contains(expected, StringComparison.Ordinal))
+                {
+                    output += await backend.ReadOutputAsync(token);
+                }
+            }
+        },
+            timeout.Token);
+    }
+
     /// <summary>Skills and tools use the same activity snapshot and retain other running operations on completion.</summary>
     [Theory]
     [InlineData(false)]

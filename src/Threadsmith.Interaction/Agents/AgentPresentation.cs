@@ -20,6 +20,9 @@ public sealed record AgentPresentationSnapshot(
     long? ContextLimit = null,
     SessionUsageSnapshot? Usage = null)
 {
+    /// <summary>Gets the exact selected package ID, if present in the lifecycle record.</summary>
+    public AgentId? AgentId { get; init; }
+
     /// <summary>Gets the provider display name for this child's effective request.</summary>
     public string? ProviderName { get; init; }
 
@@ -30,7 +33,7 @@ public sealed record AgentPresentationSnapshot(
     public IReadOnlyList<InteractionActivity> ToolActivities { get; init; } = [];
 
     /// <summary>Gets the human-readable tab label.</summary>
-    public string Label => Name + " · " + RoleLabel(Role);
+    public string Label => Name + " · " + (AgentId?.Value ?? AgentRoleNames.GetName(Role));
 
     /// <summary>Gets whether this assignment has ended, including discarded attempts.</summary>
     public bool IsTerminal => State is AgentRunStatus.Completed or AgentRunStatus.Failed or AgentRunStatus.Cancelled or AgentRunStatus.Discarded;

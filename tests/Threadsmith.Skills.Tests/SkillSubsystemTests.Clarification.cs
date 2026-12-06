@@ -49,7 +49,15 @@ public sealed partial class SkillSubsystemTests
         var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new DenyApprovalPolicy(), events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var runner = new ModelSkillProcedureRunner(model, registry, pipeline, sanitizer, (_, _) => Task.FromResult(context), TestPromptLoader.Instance);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(plan, PermissionStep(), 1, [], "{}", TestContext.Current.CancellationToken));
+        if (restriction == "child")
+        {
+            var exception = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => runner.RunAsync(plan, PermissionStep(), 1, [], "{}", TestContext.Current.CancellationToken));
+            Assert.Equal("A required child skill tool was not captured during admission.", exception.Message);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(plan, PermissionStep(), 1, [], "{}", TestContext.Current.CancellationToken));
+        }
 
         Assert.Empty(model.Requests);
     }

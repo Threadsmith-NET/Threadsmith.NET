@@ -204,8 +204,7 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             }
 
             // Scan immediate package directories deterministically within the shared candidate ceiling.
-            foreach (var directory in Directory.EnumerateDirectories(source.RootPath)
-                .OrderBy(item => item, StringComparer.Ordinal))
+            foreach (var directory in PackageDirectoryDiscovery.Enumerate(source.RootPath, _options.MaximumPackages, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (candidates.Count >= _options.MaximumPackages)
@@ -355,6 +354,46 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
         }
     }
 
+    /// <summary>Validates common package asset declarations without interpreting a workflow.</summary>
+    internal static void ValidateAssets(IReadOnlyList<SkillAssetMetadata> assets, SkillCatalogOptions options)
+    {
+        // Bound asset count before validating individual integrity declarations.
+        if (assets.Count is < 1 || assets.Count > options.MaximumAssetsPerPackage)
+        {
+            throw new InvalidDataException("Skill asset count is outside the supported bound.");
+        }
+
+        // Require unique normalized paths, portable script declarations, and bounded integrity metadata.
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var asset in assets)
+        {
+            SkillPathPolicy.ValidateRelativePath(asset.Path, options.MaximumPathCharacters);
+            SkillScriptAssets.ValidateMetadata(asset);
+            if (!paths.Add(asset.Path.Replace('\\', '/'))
+                || asset.Bytes < 0
+                || asset.Bytes > options.MaximumAssetBytes
+                || !Sha256Regex().IsMatch(asset.Sha256)
+                || string.IsNullOrWhiteSpace(asset.Kind))
+            {
+                throw new InvalidDataException("Skill asset metadata is invalid or duplicated.");
+            }
+        }
+    }
+
+    /// <summary>Checks detached-signature syntax without granting trust.</summary>
+    internal static void ValidateSignature(SkillSignatureEnvelope? signature, SkillCatalogOptions options)
+    {
+        if (signature is not null)
+        {
+            ValidateText(signature.SignerId, "signer id", options.MaximumTextCharacters);
+            if (!string.Equals(signature.Algorithm, "ecdsa-p256-sha256", StringComparison.Ordinal)
+                || signature.Signature.Length is < 32 or > 1024)
+            {
+                throw new InvalidDataException("Skill signature envelope is unsupported or malformed.");
+            }
+        }
+    }
+
     private static async Task<SkillManifestMetadata> DeserializeMetadataAsync(
         string manifestPath,
         CancellationToken cancellationToken)
@@ -412,45 +451,14 @@ public sealed partial class SkillCatalog : ISkillCatalog, IUpdatableSkillCatalog
             throw new InvalidDataException("Skill tags exceed their bounds.");
         }
 
-        // Bound asset count before validating individual integrity declarations.
-        if (metadata.Assets.Count is < 1
-            || metadata.Assets.Count > options.MaximumAssetsPerPackage)
-        {
-            throw new InvalidDataException("Skill asset count is outside the supported bound.");
-        }
-
-        // Require unique normalized paths, portable script declarations, and bounded integrity metadata.
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var asset in metadata.Assets)
-        {
-            SkillPathPolicy.ValidateRelativePath(asset.Path, options.MaximumPathCharacters);
-            SkillScriptAssets.ValidateMetadata(asset);
-            if (!paths.Add(asset.Path.Replace('\\', '/'))
-                || asset.Bytes < 0
-                || asset.Bytes > options.MaximumAssetBytes
-                || !Sha256Regex().IsMatch(asset.Sha256)
-                || string.IsNullOrWhiteSpace(asset.Kind))
-            {
-                throw new InvalidDataException("Skill asset metadata is invalid or duplicated.");
-            }
-        }
+        ValidateAssets(metadata.Assets, options);
 
         // Validate cross-asset workflow contracts and aggregate budgets before signature-envelope syntax.
         SkillManifestValidator.ValidateRequirements(metadata.Requirements, options);
         SkillManifestValidator.ValidateBudget(metadata.Budget);
         SkillManifestValidator.ValidateWorkflow(metadata.Workflow, metadata.Assets);
         SkillManifestValidator.ValidateWorkflowBudget(metadata.Workflow, metadata.Budget);
-
-        // Check detached-signature envelope shape without making a signer trust decision.
-        if (metadata.Signature is not null)
-        {
-            ValidateText(metadata.Signature.SignerId, "signer id", options.MaximumTextCharacters);
-            if (!string.Equals(metadata.Signature.Algorithm, "ecdsa-p256-sha256", StringComparison.Ordinal)
-                || metadata.Signature.Signature.Length is < 32 or > 1024)
-            {
-                throw new InvalidDataException("Skill signature envelope is unsupported or malformed.");
-            }
-        }
+        ValidateSignature(metadata.Signature, options);
     }
 
     private static void RejectDuplicateSourceIdentities(IReadOnlyList<SkillCatalogCandidate> candidates)
@@ -563,18 +571,7 @@ public static class SkillCanonicalJson
         ArgumentNullException.ThrowIfNull(metadata);
 
         // Exclude detached-signature metadata from the canonical bytes identifying the manifest.
-        var unsigned = metadata with { Signature = null };
-        var node = JsonSerializer.SerializeToNode(unsigned, SerializeOptions)
-            ?? throw new InvalidDataException("Skill manifest cannot be canonicalized.");
-
-        // Finish writer output before hashing only the populated portion of the buffer.
-        using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = false }))
-        {
-            WriteCanonical(writer, node);
-        }
-
-        return Convert.ToHexStringLower(SHA256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
+        return ComputePackageDigest(metadata with { Signature = null });
     }
 
     /// <summary>Returns canonical bounded JSON for schema-validated invocation values.</summary>
@@ -598,6 +595,22 @@ public static class SkillCanonicalJson
         }
 
         return Encoding.UTF8.GetString(stream.GetBuffer(), 0, checked((int)stream.Length));
+    }
+
+    /// <summary>Hashes a signature-free package using the native canonical representation.</summary>
+    internal static string ComputePackageDigest<T>(T unsigned)
+    {
+        var node = JsonSerializer.SerializeToNode(unsigned, SerializeOptions)
+            ?? throw new InvalidDataException("Package manifest cannot be canonicalized.");
+
+        // Finish writer output before hashing only the populated portion of the buffer.
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = false }))
+        {
+            WriteCanonical(writer, node);
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
     }
 
     private static void WriteCanonical(Utf8JsonWriter writer, JsonNode? node)
@@ -690,60 +703,5 @@ internal sealed record SkillSelector(
         }
 
         return new SkillSelector(value.ToLowerInvariant(), version, scope, digest);
-    }
-}
-
-/// <summary>Semantic version ordering used only after strict version validation.</summary>
-internal sealed class SemanticVersionComparer : IComparer<string>
-{
-    /// <summary>Gets the shared stateless comparer.</summary>
-    internal static SemanticVersionComparer Instance { get; } = new();
-
-    /// <inheritdoc />
-    public int Compare(string? left, string? right)
-    {
-        // Resolve reference equality and null ordering before parsing version components.
-        if (ReferenceEquals(left, right))
-        {
-            return 0;
-        }
-
-        if (left is null)
-        {
-            return -1;
-        }
-
-        if (right is null)
-        {
-            return 1;
-        }
-
-        // Compare numeric major/minor/patch components before considering prerelease status.
-        var leftParts = ParseCore(left);
-        var rightParts = ParseCore(right);
-        for (var index = 0; index < 3; index++)
-        {
-            var result = leftParts[index].CompareTo(rightParts[index]);
-            if (result != 0)
-            {
-                return result;
-            }
-        }
-
-        // Prefer releases over prereleases on equal numeric cores, then use ordinal tie-breaking.
-        var leftPrerelease = left.Contains('-', StringComparison.Ordinal);
-        var rightPrerelease = right.Contains('-', StringComparison.Ordinal);
-        if (leftPrerelease != rightPrerelease)
-        {
-            return leftPrerelease ? -1 : 1;
-        }
-
-        return string.CompareOrdinal(left, right);
-    }
-
-    private static int[] ParseCore(string version)
-    {
-        var core = version.Split('-', 2)[0];
-        return [.. core.Split('.').Select(int.Parse)];
     }
 }

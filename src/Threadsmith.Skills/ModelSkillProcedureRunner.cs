@@ -3,6 +3,7 @@ namespace Threadsmith.Skills;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Threadsmith.Context;
 using Threadsmith.Core;
 using Threadsmith.Models;
 using Threadsmith.Telemetry;
@@ -149,7 +150,9 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
             ? _snapshots.Resolve(initialCallerSnapshot, plan.Request.SessionId, plan.Request.RunId) : null;
         var requiredRegistrations = plan.Compatibility.AvailableRequiredTools.Select(toolId =>
             callerTools?.FirstOrDefault(item => item.Tool.Definition.Id.Equals(toolId, StringComparison.OrdinalIgnoreCase))
-                ?? _tools.GetRegistration(toolId, initialContext)).ToArray();
+                ?? (initialContext.IsChildAgent
+                    ? throw new UnauthorizedAccessException("A required child skill tool was not captured during admission.")
+                    : _tools.GetRegistration(toolId, initialContext))).ToArray();
 
         // Borrow the caller operation scope or own one here, retaining observed invocation effects.
         await using var ownedScope = initialContext.OperationScope is null ? new ToolOperationScope(cancellationToken) : null;
@@ -295,6 +298,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                     var receivedEnvelope = false;
 
                     // Keep streamed usage/envelopes/output and missing-usage cleanup in one request lifecycle.
+                    modelContext.ChildBudget?.ReserveModelTurn();
                     try
                     {
                         await foreach (var chunk in models.StreamAsync(
@@ -352,6 +356,12 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         {
                             _sessionUsage?.ObserveMissing(plan.Request.SessionId, usageRequestId);
                         }
+
+                        // Charge the same child ledger even when a procedure is cancelled mid-response.
+                        var estimated = checked((long)wireEstimate.WireInputTokens + TokenEstimator.Estimate(text.ToString())
+                            + toolRequests.Sum(item => TokenEstimator.Estimate(item.ArgumentsJson)));
+                        var reported = reportedUsage is null ? 0 : checked(reportedUsage.InputTokens + reportedUsage.OutputTokens);
+                        modelContext.ChildBudget?.Charge(new AgentResourceUsage { ModelTokens = Math.Max(estimated, reported) });
                     }
 
                     // Validate terminal JSON; invalid answers may retry only with tools withheld.
@@ -388,6 +398,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
 
                             // Preserve completed effects and spend another round solely on formatting repair.
                             formattingOnly = true;
+                            modelContext.ChildBudget?.Charge(new AgentResourceUsage { Corrections = 1 });
                             corrections++;
                             var correction = _prompts.Render(
                                 PromptFileNames.SkillProcedureOutputCorrection,
@@ -464,10 +475,13 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                                         throw new InvalidOperationException("The skill tool-call budget is exhausted.");
                                     }
 
+                                    latestContext.ChildBudget?.Charge(new AgentResourceUsage { ToolCalls = 1 });
                                     toolCalls++;
                                 }
                             },
-                            Normalize: json => SkillCanonicalJson.CanonicalizeValue(ModelJsonCleanup.Clean(json))),
+                            Charge: result => latestContext.ScriptCaller?.Charge?.Invoke(result),
+                            Normalize: json => SkillCanonicalJson.CanonicalizeValue(ModelJsonCleanup.Clean(json)),
+                            ReadSources: latestContext.ScriptCaller?.ReadSources),
                         ModelProfileId = modelRequest.ResolvedProfileId,
                         ModelReasoningLevel = modelRequest.ReasoningLevel.ToString(),
                         ModelContextWindowTokens = profile?.ContextWindow,
@@ -543,8 +557,15 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
 
                     // Rejected requests still consume the existing budget, just as ordinary failed tool calls do.
                     toolCalls += batch.Count;
+                    context.ChildBudget?.Charge(new AgentResourceUsage
+                    {
+                        ToolCalls = batch.Count,
+                        Processes = batch.Count(item => registrations.TryGetValue(item.Invocation.ToolId, out var registration)
+                            && registration.Tool.Definition.Category is ToolCategory.ProcessExecution or ToolCategory.CodeExecution),
+                    });
                     if (!preflight.Succeeded || preflight.Preparation is null)
                     {
+                        context.ChildBudget?.Charge(new AgentResourceUsage { Corrections = 1 });
                         corrections++;
                         failureSummary = preflight.FailedOrdinal is { } failedOrdinal && preflight.FailedToolId is { } failedTool
                             ? _prompts.Render(
@@ -571,6 +592,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                                 : batchCalls.TryAdd(toolRequest.ToolName, arguments, out rejection);
                             if (!accepted && rejection is not null)
                             {
+                                context.ChildBudget?.Charge(new AgentResourceUsage { Corrections = 1 });
                                 corrections++;
                                 failureSummary = rejection.Render(_prompts, toolRequest.ToolName);
                                 break;
@@ -657,6 +679,11 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
                         {
                             sideEffects.Add(sideEffect);
                             operationState.AddSideEffect(plan.Request.InvocationId, sideEffect);
+                        }
+
+                        if (result is not null && context.ChildToolResult is { } observeChildResult)
+                        {
+                            await observeChildResult(result, cancellationToken);
                         }
 
                         // Pair tool output or batch correction with matching assistant/tool correlation identity.
@@ -871,7 +898,7 @@ public sealed class ModelSkillProcedureRunner : ISkillProcedureRunner
             && !context.DeniedToolIds.Contains(toolId, StringComparer.OrdinalIgnoreCase)).ToArray();
         return context with
         {
-            UserQuestions = context.UserQuestions ?? _questions,
+            UserQuestions = context.IsChildAgent ? null : context.UserQuestions ?? _questions,
             RequiredSkillToolIds = plan.Compatibility.AvailableRequiredTools,
             TrustLevel = (RepositoryTrustLevel)Math.Min((int)context.TrustLevel, (int)plan.Request.Trust),
             ModelUsesTrustedCatalog = plan.Request.ModelUsesTrustedCatalog,

@@ -447,6 +447,7 @@ internal static class SecurityPolicyConfigurationLoader
                 paths.SecretsConfiguration, paths.UserSecretsConfiguration,
                 Path.Combine(Path.GetDirectoryName(paths.UserConfiguration) ?? repository, "mcp-tool-approvals.json"),
                 Path.Combine(Path.GetDirectoryName(paths.UserConfiguration) ?? repository, "skill-policy.json"),
+                Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.UserProfile), ".threadsmith", "agent-policy.json"),
                 Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "outbound-consent.json"),
                 Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "repository-facts.db"),
                 Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "repository-facts.db-wal"),

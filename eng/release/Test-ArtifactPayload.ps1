@@ -33,6 +33,7 @@ try {
     } else { throw 'The artifact type is not supported for payload compliance inspection.' }
 
     Assert-ReleasePromptPayload -PayloadDirectory $payload -RuntimeIdentifier $RuntimeIdentifier
+    Assert-ReleaseAgentPayload -PayloadDirectory $payload
     foreach ($stagedFile in Get-ChildItem -LiteralPath $stage -File -Recurse) {
         $relative = [IO.Path]::GetRelativePath($stage, $stagedFile.FullName)
         $packagedFile = Join-Path $payload $relative

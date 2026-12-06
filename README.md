@@ -81,6 +81,7 @@ Packaged releases are available on the [releases](https://github.com/Threadsmith
 - [Tools and tool availability](docs/user-guide.md#tools-and-tool-availability)
 - [How repository changes are governed](docs/user-guide.md#how-repository-changes-are-governed)
 - [Governed skills and reusable workflows](docs/user-guide.md#governed-skills-and-reusable-workflows)
+- [Parallel agents and package management](docs/operations/parallel-agents.md) — select shipped or custom agents, manage approval with `/agents manage`, and inspect or cancel live runs with `/agents`.
 - [Model providers, secrets, and reasoning](docs/user-guide.md#model-providers-secrets-and-reasoning)
 - [MCP connection profiles](docs/user-guide.md#mcp-connection-profiles)
 

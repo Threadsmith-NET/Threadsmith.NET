@@ -1720,6 +1720,7 @@ public sealed class SemanticRefreshCoordinator :
         // Select project-membership refresh where possible, otherwise incremental replacement or full reload.
         var projectRefresh = !prepared.ForceFull && prepared.Changes.Any(change => change.IsSourceAddition)
             && prepared.Changes.All(change => !change.RequiresFullRefresh || change.IsSourceAddition);
+        var sourceRefresh = projectRefresh ? prepared.Changes.Select(change => change.ToDocument()).ToArray() : null;
         var mode = prepared.ForceFull || (!projectRefresh && prepared.Changes.Any(change => change.RequiresFullRefresh))
             ? SemanticRefreshMode.Full
             : SemanticRefreshMode.Incremental;
@@ -1779,6 +1780,7 @@ public sealed class SemanticRefreshCoordinator :
                     "Semantic refresh inputs could not be captured as stable, accessible files.");
                 return await _backend.RefreshFullAsync(
                     binding.Request.WorkspaceId,
+                    sourceRefresh,
                     publicationToken);
             }
 
@@ -3642,6 +3644,7 @@ internal interface ISemanticRefreshBackend
     /// <summary>Performs an authoritative full reload.</summary>
     Task<SemanticLoadResult> RefreshFullAsync(
         WorkspaceId workspaceId,
+        IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken);
 }
 
@@ -3757,8 +3760,9 @@ internal sealed class RegistrySemanticRefreshBackend : ISemanticRefreshBackend
     /// <inheritdoc />
     public Task<SemanticLoadResult> RefreshFullAsync(
         WorkspaceId workspaceId,
+        IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken)
     {
-        return _semanticEngines.GetEngine(workspaceId).RefreshFullAsync(cancellationToken);
+        return _semanticEngines.GetEngine(workspaceId).RefreshFullAsync(sourceRefresh, cancellationToken);
     }
 }

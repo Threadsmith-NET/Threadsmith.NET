@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Threadsmith.Extensions.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.NativeTools.Tests" />
   </ItemGroup>
 
 </Project>

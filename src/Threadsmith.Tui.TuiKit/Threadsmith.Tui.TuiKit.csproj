@@ -9,6 +9,5 @@
     <InternalsVisibleTo Include="Threadsmith.App" />
     <InternalsVisibleTo Include="Threadsmith.Architecture.Tests" />
     <InternalsVisibleTo Include="Threadsmith.CoreRuntime.Tests" />
-    <InternalsVisibleTo Include="Threadsmith.SessionStatus.Tests" />
   </ItemGroup>
 </Project>

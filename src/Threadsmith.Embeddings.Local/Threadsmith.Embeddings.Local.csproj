@@ -11,6 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="minilm-assets.json" />
-    <InternalsVisibleTo Include="Threadsmith.Embeddings.Local.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.ModelTooling.Tests" />
   </ItemGroup>
 </Project>

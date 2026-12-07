@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet --info | Set-Content TestResults/ci/dotnet-info.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet msbuild tests/Threadsmith.ParallelAgents.Tests/Threadsmith.ParallelAgents.Tests.csproj -getProperty:ContinuousIntegrationBuild,Configuration,TargetFramework,Deterministic | Set-Content TestResults/ci/build-properties.json
+          dotnet msbuild tests/Threadsmith.CoreRuntime.Tests/Threadsmith.CoreRuntime.Tests.csproj -getProperty:ContinuousIntegrationBuild,Configuration,TargetFramework,Deterministic | Set-Content TestResults/ci/build-properties.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify packaged documentation

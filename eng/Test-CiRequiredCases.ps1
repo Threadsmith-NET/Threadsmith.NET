@@ -11,36 +11,36 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $required = @{
-    'Threadsmith.ParallelAgents.Tests.Plan91DelegationToolTests.IntelligenceInvestigators_AreNarrowAndCannotSupplyParentReceipts' = 1
-    'Threadsmith.Architecture.Tests.CompositionBoundariesTests.ApplicationCompositionContext_NoLongerExists' = 1
-    'Threadsmith.Architecture.Tests.CompositionBoundariesTests.ApplicationCompositionInputs_HasFiveCohesiveSubRecords' = 1
-    'Threadsmith.Architecture.Tests.CompositionBoundariesTests.InputBundles_AreImmutableSealedRecordsWithInitOnlyProperties' = 1
-    'Threadsmith.Architecture.Tests.CompositionBoundariesTests.InputBundles_DoNotImplementDisposal' = 1
-    'Threadsmith.Architecture.Tests.CompositionBoundariesTests.InputBundles_DoNotExposeServiceLocatorTypes' = 1
-    'Threadsmith.SessionStatus.Tests.SessionStatusTests.UsageProjection_Overflow_Saturates' = 1
+    'Threadsmith.CoreRuntime.Tests.ParallelAgents.Plan91DelegationToolTests.IntelligenceInvestigators_AreNarrowAndCannotSupplyParentReceipts' = 1
+    'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.ApplicationCompositionContext_NoLongerExists' = 1
+    'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.ApplicationCompositionInputs_HasFiveCohesiveSubRecords' = 1
+    'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.InputBundles_AreImmutableSealedRecordsWithInitOnlyProperties' = 1
+    'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.InputBundles_DoNotImplementDisposal' = 1
+    'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.InputBundles_DoNotExposeServiceLocatorTypes' = 1
+    'Threadsmith.CoreRuntime.Tests.SessionStatus.SessionStatusTests.UsageProjection_Overflow_Saturates' = 1
 }
 if ($RunnerOS -eq 'Windows') {
-    $required['Threadsmith.SecretResolution.Tests.SecretResolutionTests.UserProvider_AcceptsSharedWindowsAclWithoutChangingItAsync'] = 1
-    $required['Threadsmith.SecretResolution.Tests.SecretResolutionTests.UserProvider_RespectsWindowsReadDenialAsync'] = 1
+    $required['Threadsmith.NativeTools.Tests.SecretResolution.SecretResolutionTests.UserProvider_AcceptsSharedWindowsAclWithoutChangingItAsync'] = 1
+    $required['Threadsmith.NativeTools.Tests.SecretResolution.SecretResolutionTests.UserProvider_RespectsWindowsReadDenialAsync'] = 1
 }
 else {
     foreach ($method in @(
-        'Threadsmith.SecretResolution.Tests.SecretResolutionTests.RepositoryProvider_RejectsUnixFifoWithoutBlockingAsync',
-        'Threadsmith.SecretResolution.Tests.SecretResolutionTests.UserProvider_AcceptsSharedUnixModeWithoutChangingItAsync',
-        'Threadsmith.SecretResolution.Tests.SecretResolutionTests.RepositoryProvider_UsesHostPathCaseSemanticsAsync',
-        'Threadsmith.SecretResolution.Tests.SecretResolutionTests.RepositoryProvider_RejectsLinkReplacementAfterValidationAsync',
-        'Threadsmith.Skills.Tests.Milestone17CompatibilityTests.ClaudeCatalog_Activate_RejectsNestedDirectoryLink',
-        'Threadsmith.Skills.Tests.Milestone17CompatibilityTests.ClaudeCatalog_Activate_RejectsLinkedResourceFile',
-        'Threadsmith.Skills.Tests.Milestone17CompatibilityTests.ActiveModels_LinkedSettingsDirectory_IsRejected'
+        'Threadsmith.NativeTools.Tests.SecretResolution.SecretResolutionTests.RepositoryProvider_RejectsUnixFifoWithoutBlockingAsync',
+        'Threadsmith.NativeTools.Tests.SecretResolution.SecretResolutionTests.UserProvider_AcceptsSharedUnixModeWithoutChangingItAsync',
+        'Threadsmith.NativeTools.Tests.SecretResolution.SecretResolutionTests.RepositoryProvider_UsesHostPathCaseSemanticsAsync',
+        'Threadsmith.NativeTools.Tests.SecretResolution.SecretResolutionTests.RepositoryProvider_RejectsLinkReplacementAfterValidationAsync',
+        'Threadsmith.CoreRuntime.Tests.Skills.Milestone17CompatibilityTests.ClaudeCatalog_Activate_RejectsNestedDirectoryLink',
+        'Threadsmith.CoreRuntime.Tests.Skills.Milestone17CompatibilityTests.ClaudeCatalog_Activate_RejectsLinkedResourceFile',
+        'Threadsmith.CoreRuntime.Tests.Skills.Milestone17CompatibilityTests.ActiveModels_LinkedSettingsDirectory_IsRejected'
     )) {
         $required[$method] = 1
     }
 }
 if ($RunnerOS -eq 'macOS') {
-    $required['Threadsmith.ModelTooling.Tests.MacFileHandlePathTests.GetPath_FollowsHeldFileAfterRenameAsync'] = 1
+    $required['Threadsmith.ModelTooling.Tests.Tooling.MacFileHandlePathTests.GetPath_FollowsHeldFileAfterRenameAsync'] = 1
 }
 if ($RunnerOS -eq 'Linux') {
-    $required['Threadsmith.ContextCaching.Tests.DeployedPromptLoaderTests.LoadAsync_CaseInsensitivePhysicalCollision_FailsSafely'] = 1
+    $required['Threadsmith.CoreRuntime.Tests.ContextCaching.DeployedPromptLoaderTests.LoadAsync_CaseInsensitivePhysicalCollision_FailsSafely'] = 1
 }
 
 $reports = @(Get-ChildItem -LiteralPath $ResultsDirectory -Filter '*.xunit' -File -Recurse)

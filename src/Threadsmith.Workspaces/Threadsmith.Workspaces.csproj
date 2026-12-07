@@ -8,7 +8,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Threadsmith.App" />
-    <InternalsVisibleTo Include="Threadsmith.Mutations.Tests" />
     <InternalsVisibleTo Include="Threadsmith.NativeTools.Tests" />
   </ItemGroup>
 

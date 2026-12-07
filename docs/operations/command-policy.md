@@ -1,8 +1,10 @@
 # Shell command policy
 
-`run_process` is default-deny. Allowing the outer shell in `tools.allowedExecutables` is necessary but does not authorize its contents. Every static action in a pipeline or sequence must pass before any action starts. This is application authorization, not an OS or network sandbox.
+`run_process` requires command permission or exact user approval. By default, an action with no matching ordinary rule requires approval. Allowing the outer shell in `tools.allowedExecutables` is necessary but does not authorize its contents. Every static action in a pipeline or sequence must pass before any action starts. This is application authorization, not an OS or network sandbox.
 
 ## Migration / unreleased behavior change
+
+Uncovered commands now request Once/Session/Deny approval by default instead of being denied without prompting. Set the machine/user Boolean `tools.runProcess.alwaysAskForUncoveredCommands` to `false` to retain the previous behavior. This changes no explicit rule outcome or mandatory restriction.
 
 Shell admission is no longer an executable-list fallback. For `run_process`, `tools.allowedExecutables` admits the selected outer shell. Command policy alone controls the commands inside it. Other tools retain their executable-list checks. Replace obsolete command-policy lists with explicit machine/user rules. Do not copy policy into repository or session configuration. No automatic configuration migration runs. An explicit Allow removes only command-policy approval, not other host authorization or mandatory tool review. Back up trusted configuration before changing it, then reload or reopen the repository.
 
@@ -12,7 +14,7 @@ The `validate_command_policy` tool appears under **Native Skill Tools**. It is n
 
 Supply a policy subtree as `policyJson`, the intended `user` or `machine` layer, current host platform, supported shell, an existing absolute working directory, and 1–32 complete examples with unique `id`, `command`, and `expectedOutcome` fields. Omit `policyJson` for preparation only. Limits are 8,192 characters per command, 64 KiB aggregate command UTF-8, and 64 KiB candidate UTF-8. An optional supplied `allowedExecutables` list checks only the outer shell.
 
-The tool uses the existing shell preparation and policy engine. It does not launch commands, read script bodies or active policy sources, write configuration, activate policy, or create grants. It compiles only the supplied candidate against an empty baseline. Installed defaults, other layers, and saved grants are not checked. Missing override targets fail compilation. A matching shell profile is needed for ordinary candidate rules.
+The tool uses the existing shell preparation and policy engine. It does not launch commands, read script bodies or active policy sources, write configuration, activate policy, or create grants. It compiles only the supplied candidate against an empty baseline. Installed defaults, other layers, and saved grants are not checked. The live `alwaysAskForUncoveredCommands` fallback does not apply. Unmatched candidate actions still deny. Missing override targets fail compilation. A matching shell profile is needed for ordinary candidate rules.
 
 Results include parse and compile status, candidate diagnostics, each prepared action, complete-command outcomes, expected comparisons, and unassessed checks. An expected `AlwaysDeny` requires an explicit denial; preparation failure, conflict, or unmatched/default denial cannot count as a match. `CandidateDigest` identifies exact candidate UTF-8 bytes; `ExampleSetId` identifies examples, context, and observed bindings. Changed inputs need new checks. An isolated passing result is not permission, activation, installed-layer compatibility, or proof of general safety. Coverage-limit results do not support a validation claim.
 
@@ -111,6 +113,30 @@ For policy-only changes, wait for idle and use `/command-policy <shell> reload`,
 
 Define `tools.runProcess.commandPolicy` only in machine or user configuration. Repository, session, per-repository user, environment and CLI sources cannot define it. Obsolete `denyList`, `allowList` and `webAccess` shapes are rejected. The old `requireApproval` Boolean neither authorizes unmatched actions nor forces approval on a new explicit Allow. Independently configured `tools.requireApproval` remains mandatory.
 
+### Approval for uncovered commands
+
+`tools.runProcess.alwaysAskForUncoveredCommands` defaults to `true`. Set this Boolean only in machine or user configuration, beside `commandPolicy`, not inside it. Repository, session, per-repository user, environment, and CLI sources cannot define it.
+
+When no ordinary rule matches, `true` uses the existing approval flow with `ApprovalRequiredSession`: **Once**, **this session**, or **deny**. It never offers **Always** and writes no persistent approval or configuration. A session grant covers only the exact invocation and context described under [outcomes and approval](#outcomes-and-approval), not a command name or command group. Headless execution without an approval handler denies the request.
+
+Set the value to `false` to deny uncovered actions without a prompt. The machine outer `enforced` block can lock this fallback off with `false`. An enforced `true` cannot change an effective trusted `false` to `true`.
+
+For example, this machine restriction locks the fallback off:
+
+```json
+{
+  "enforced": {
+    "tools": {
+      "runProcess": { "alwaysAskForUncoveredCommands": false }
+    }
+  }
+}
+```
+
+The fallback does not replace matching ordinary outcomes. Explicit denials, unresolved conflicts, argument-deny matches, analysis errors, unsupported grammar, and failure to meet `requireEnforcedMatch` remain blocking. Machine approval constraints and mandatory tool review can further restrict the choices. Every action must pass before any part of a compound request starts.
+
+### Command-policy document
+
 The document has `schemaVersion: 1`, a source-wide `common` profile, and a `platforms` map keyed by `windows`, `macos`, or `linux`. A platform profile contains platform-common lists and a `shells` map. Shell keys are `cmd`, `powershell`, `pwsh`, `bash`, `sh`, and `zsh`, subject to the actual host platform. Each layer has:
 
 - `rules`: complete rules keyed by stable `id`; more specific/user layers replace the same ordinary ID.
@@ -130,7 +156,7 @@ A rule has `id`, `policy`, nonempty AND-composed `matchers`, optional `overrides
 | `ApprovalRequiredSession` | Once, this session, deny. |
 | `ApprovalAlwaysRequired` | Once, deny. |
 
-Always is offered only when coordinated user publication is available. Headless or unattached approval has no assumed consent. The strictest command scope and mandatory generic review produce one prompt. Approvals cover exact command, resolved targets, submitted argument syntax, directory, frozen initial environment and rule semantics. They cannot override denial or enforced constraints. Once cannot replay; live grants reset on session and authority transitions and are not restored from resume/clone state.
+Always is offered only for an eligible explicit `ApprovalRequired` outcome when coordinated user publication is available. The uncovered-command fallback never offers Always. Headless or unattached approval has no assumed consent. The strictest command scope and mandatory generic review produce one prompt. Approvals cover exact command, resolved targets, submitted argument syntax, directory, frozen initial environment and rule semantics. They cannot override denial or enforced constraints. Once cannot replay; live grants reset on session and authority transitions and are not restored from resume/clone state.
 
 The approval modal shows command, directory, shell/targets, outcome, sources, revision and correlation identity. Those details are not model-tool output.
 
@@ -235,7 +261,7 @@ Expected command-policy decisions, before independent host gates:
 | `Remove-Item -LiteralPath .inbox/policy-demo.txt` | Fresh Once/deny approval every time; session and permanent grants are not offered. |
 | `Remove-Item -Recurse .inbox/policy-demo` | Denied by the argument expression even if deletion would otherwise be approvable. |
 | `Set-Location src` | Explicitly denied without prompting. |
-| `Get-Service` | Denied: the example's ordinary rules do not permit it. |
+| `Get-Service` | No ordinary rule matches. By default, approval offers Once, this session, or deny; Always is not offered. With `alwaysAskForUncoveredCommands: false`, it is denied without a prompt. |
 | `Get-Process \| Get-ChildItem` | Passes command policy when both commands are allowed. PowerShell handles the pipeline and parameter binding. |
 | `git status; dotnet --version` | An external-only compound can be admitted, with combined exact approval. Every action must pass before either starts. |
 
@@ -261,7 +287,7 @@ To require approval for .NET CLI commands too, add this complete rule to the use
 }
 ```
 
-A same-ID ordinary rule is a **complete replacement**, not a patch: replacing `git-standard` without copying its argument-deny expressions removes those ordinary restrictions. `disabledRuleIds` removes an inherited ordinary rule entirely. To remove the shipped .NET permission instead of reviewing it, add `"disabledRuleIds": ["dotnet-standard"]` to `common` and do not add `dotnet-review`. Leaving `dotnet` in the outer executable list does not restore the missing command permission. Remove rules that override a disabled ID as well; unresolved override IDs invalidate configuration.
+A same-ID ordinary rule is a **complete replacement**, not a patch: replacing `git-standard` without copying its argument-deny expressions removes those ordinary restrictions. `disabledRuleIds` removes an inherited ordinary rule entirely. To remove the shipped .NET permission instead of reviewing it, add `"disabledRuleIds": ["dotnet-standard"]` to `common` and do not add `dotnet-review`. Leaving `dotnet` in the outer executable list does not restore the missing command permission. With the default uncovered-command fallback, a valid unmatched .NET invocation can instead require exact session-only approval. To deny it without a prompt, add an explicit denial or disable the fallback. Remove rules that override a disabled ID as well; unresolved override IDs invalidate configuration.
 
 The user example's ordinary `common.rules` and platform/shell rules can also be placed in machine configuration as shared defaults. User ordinary rules can replace or disable ordinary machine rules. Use machine `enforced` constraints when users must not weaken a restriction.
 
@@ -340,7 +366,7 @@ As an alternative machine command-policy subtree, use:
 }
 ```
 
-Place this object at machine `tools.runProcess.commandPolicy`, replacing the previous machine command-policy example. With the user example retained, `dotnet --version` and `Get-Process` have both ordinary permission and machine membership. `git status` and `Get-ChildItem` are denied for lacking membership. An enforced `Allow` is membership only: each command still needs ordinary permission, and the outer shell needs executable-list permission. This closed set also prevents user rules from expanding the admitted name set.
+Place this object at machine `tools.runProcess.commandPolicy`, replacing the previous machine command-policy example. With the user example retained, `dotnet --version` and `Get-Process` have both ordinary permission and machine membership. `git status` and `Get-ChildItem` are denied for lacking membership. An enforced `Allow` is membership only: each command still needs ordinary permission or eligible uncovered-command approval, and the outer shell needs executable-list permission. This closed set also prevents user rules from expanding the admitted name set.
 
 ### Limit a cmdlet rule by working directory
 
@@ -358,7 +384,7 @@ To narrow the user example's deletion rule, replace that complete rule with:
 }
 ```
 
-The path matcher includes the named directory and its descendants. Replace the example root with the intended absolute path using the profile's platform syntax. This checks the **working directory**, not file paths in arguments: an absolute argument can still name a file elsewhere. Other ordinary rules must not independently allow the same operation if this restriction is intended to be exclusive.
+The path matcher includes the named directory and its descendants. Replace the example root with the intended absolute path using the profile's platform syntax. This checks the **working directory**, not file paths in arguments: an absolute argument can still name a file elsewhere. Other ordinary rules must not independently allow the same operation if this restriction is intended to be exclusive. Outside the directory, an unmatched action can still use uncovered-command approval. Disable that fallback or use an explicit denial if approval outside the directory must be blocked.
 
 ### CMD, Windows PowerShell, and Unix shells
 
@@ -392,7 +418,7 @@ For CMD, this standalone user command-policy subtree allows the literal `dir` bu
 
 Set `tools.runProcess.shellExecutable` to `cmd` and include `cmd` in `tools.allowedExecutables`. The rule covers `dir src`, `dir src & dir tests`, and `dir src > listing.txt`. Each command in a sequence must pass policy before any command or redirection starts.
 
-For Bash/sh/zsh, use the actual `linux` or `macos` platform and matching shell key. Include the selected shell in the outer list. Use command rules for external executables and literal builtin names. These JSON profiles do not establish that a shell is installed or that a dialect has been validated on your platform. The same literal-name and default-deny rules apply. Each supported pipeline or sequence is checked before launch.
+For Bash/sh/zsh, use the actual `linux` or `macos` platform and matching shell key. Include the selected shell in the outer list. Use command rules for external executables and literal builtin names. These JSON profiles do not establish that a shell is installed or that a dialect has been validated on your platform. The same literal-name rules and uncovered-command approval setting apply. Each supported pipeline or sequence is checked before launch.
 
 ### PowerShell and shell script files
 
@@ -406,7 +432,7 @@ bash -- ./eng/check.sh
 
 Use the selected outer shell's literal quoting rules; PowerShell needs `&` before a quoted direct script path. Relative script paths resolve against the admitted working directory, not PATH. Files must exist. Direct `.ps1` calls use the selected PowerShell engine, or `pwsh` when the outer shell is not PowerShell. Direct `.sh` calls use the selected Bash/sh/zsh engine, or `bash` otherwise. The script need not have executable permission; its interpreter reads it. Explicit interpreter calls select that engine instead of a shebang.
 
-Each call has **two independently authorized actions**: the absolute interpreter with its normalized complete argv, and the absolute script with `CommandKind: script`. The script's `ExecutableName` includes its extension, and its `Arguments` contain only the literal script arguments. Only the outer shell needs an entry in `tools.allowedExecutables`. The interpreter and script use command rules. Both actions need matching ordinary command rules. No interpreter or script is automatically allowed. Either action can use any normal outcome; the strictest applicable approval scope produces one prompt, and denial prevents the entire request from launching.
+Each call has **two independently authorized actions**: the absolute interpreter with its normalized complete argv, and the absolute script with `CommandKind: script`. The script's `ExecutableName` includes its extension, and its `Arguments` contain only the literal script arguments. Only the outer shell needs an entry in `tools.allowedExecutables`. The interpreter and script use command rules. Each action needs matching ordinary permission or eligible uncovered-command approval. No interpreter or script is automatically allowed. Either action can use any normal outcome; the strictest applicable approval scope produces one prompt, and denial prevents the entire request from launching.
 
 For example, merge these rules into trusted user `tools.runProcess.commandPolicy.common.rules`, and keep `pwsh` in the existing outer executable list:
 
@@ -442,7 +468,7 @@ Permission approves the path and invocation, **not a content hash or the script'
 2. Restart after changing `shellExecutable`, runtime timeout settings, tool enablement, or the outer executable ceiling. For command-policy-only edits, wait for idle execution and use `/command-policy pwsh reload` (substitute the selected shell key).
 3. Run `/command-policy pwsh inspect` to check sources, revision, and rule IDs. Its bounded preview is not a full dump of every matcher.
 4. Try a harmless, permitted single action first. Then verify an approval case and a denied case. Headless execution cannot answer an interactive approval prompt.
-5. If a request is denied, distinguish missing tool/trust/outer-list authority, unmatched command rules, conflicting outcomes, machine constraints, argument-deny expressions, and unsupported shell grammar. Approval cannot repair these denials.
+5. If a request is denied, check tool/trust/outer-list authority, explicit denials, conflicting outcomes, machine constraints, argument-deny expressions, analysis errors, and unsupported shell grammar. Approval cannot repair these denials. For an uncovered action, also check `alwaysAskForUncoveredCommands` and whether an approval handler is available.
 6. To change remembered decisions, use `/command-policy pwsh reset-session` or `/command-policy pwsh revoke <id>`. Editing a rule can invalidate prior exact grants; granting one command does not authorize its aliases, other arguments, or a compound request.
 
 ## Matchers
@@ -471,11 +497,11 @@ Cmdlets, built-ins and literal aliases use the same rules, outcomes, approvals a
 }
 ```
 
-Only the selected shell needs an entry in `tools.allowedExecutables`. Command names use these rules, including glob or regex groups. Unmatched commands remain denied.
+Only the selected shell needs an entry in `tools.allowedExecutables`. Command names use these rules, including glob or regex groups. Unmatched commands require exact session-only approval by default, subject to all blocking checks.
 
 Preparation first resolves and pins an external executable. If a simple literal name is absent from the host's PATH lookup, it is passed to the selected shell with `CommandKind: shell-command` and an empty `ResolvedExecutable`. Explicit or relative file paths never take this fallback. Resolved-target path matchers do not match shell commands; working-directory matchers still apply. Native resolution takes precedence even if the shell has a same-name builtin or alias.
 
-Shell-command permission authorizes the literal name, not a verified implementation. Aliases are not expanded or canonicalized: configure each permitted spelling. Modules, aliases and shell lookup (including cwd/relative PATH where supported) can affect which implementation the shell selects. Literal shell commands can participate in sequences, conditionals, and pipelines. Each command name must pass policy before the shell starts. Allowed shell commands can change shell state, including the working directory. The policy directory is the initial request directory; it does not confine relative file access after such changes. This is deliberately a command-name filter, not immutable binding of builtins or protection from command shadowing. Use explicit external targets when file identity matters. Unknown names still need a matching policy; permitted but nonexistent names fail in the shell.
+Shell-command permission authorizes the literal name, not a verified implementation. Aliases are not expanded or canonicalized: configure each permitted spelling. Modules, aliases and shell lookup (including cwd/relative PATH where supported) can affect which implementation the shell selects. Literal shell commands can participate in sequences, conditionals, and pipelines. Each command name must pass policy before the shell starts. Allowed shell commands can change shell state, including the working directory. The policy directory is the initial request directory; it does not confine relative file access after such changes. This is deliberately a command-name filter, not immutable binding of builtins or protection from command shadowing. Use explicit external targets when file identity matters. Unknown names need matching ordinary permission or eligible uncovered-command approval; permitted but nonexistent names fail in the shell.
 
 PowerShell receives the original argument text, including named parameters, `--`, and comma arrays such as `-Context 3,6`. The shell determines parameter binding and argument types. Quoted operators and commas remain quoted. There is no cmdlet-specific parameter parsing or binding. Named variable references and scalar assignments are supported as described below; command substitutions, script blocks, calculated command names, and module-qualified command names remain outside the admitted subset. CMD shell commands retain the admitted original argument text because builtins consume text rather than native argv; their policy filters still use the parsed, joined argument values.
 
@@ -484,7 +510,7 @@ PowerShell receives the original argument text, including named parameters, `--`
 Variable syntax is preserved for evaluation in the child shell:
 
 - PowerShell/`pwsh`: `$name`, `${name}`, `$env:NAME`, and `${env:NAME}` in arguments, including double-quoted strings. Ordinary variable and environment assignments accept a quoted scalar, number, or another variable reference, for example `$env:GIT_AUTHOR_DATE = '2026-11-13T05:44:00-05:00'; git status`. Scoped ordinary variables are supported; provider assignments that define functions or aliases are not.
-- Bash/sh/zsh: `$NAME` and `${NAME}` references, assignment statements such as `VALUE='text'; git status "$VALUE"`, and assignment prefixes such as `GIT_AUTHOR_DATE='2026-11-13T05:44:00-05:00' git status`. `export`, like any other builtin command, needs a matching command rule.
+- Bash/sh/zsh: `$NAME` and `${NAME}` references, assignment statements such as `VALUE='text'; git status "$VALUE"`, and assignment prefixes such as `GIT_AUTHOR_DATE='2026-11-13T05:44:00-05:00' git status`. `export`, like any other builtin command, needs command permission or eligible uncovered-command approval.
 - CMD: `%NAME%` references and `!NAME!` references when delayed expansion is enabled in the shell. `set` remains an ordinary policy-controlled builtin. CMD's expansion timing still applies; setting a variable and using `%NAME%` on the same command line does not imply that the new value is observed.
 
 Setup statements are admitted as part of a request containing at least one authorized named command. They do not add executable actions or require a separate rule for assignment syntax. All named actions are checked before setup, redirection, or any command executes. Command heads and script operands must remain explicit; references cannot choose a different executable or script at runtime. Assignment from command output, `$()`/backtick command substitution, script blocks, and inline interpreter programs remain unsupported. This is shell setup for ordinary CLI work, not an additional custom-scripting path.
@@ -549,9 +575,9 @@ Source-wide `common` is applied before platform-common and shell-specific record
 
 Shipped rules allow Git and .NET CLI commands without subcommand dispatch or option parsing. This includes extension dispatch and unknown options unless a deny expression matches. Build/test may use implicit restore. These Allows add no mandatory no-restore flags or command approval prompts.
 
-Direct HTTP clients and OS component installation are denied by shipped rules or unresolved-action denial. The shipped HTTP-client name set is case-insensitive on every platform, including explicit external paths; this deliberately also denies distinct uppercase Unix names in that set. The Git rule uses a small configurable set of deny expressions for selected explicit execution text. They do not detect every abbreviation, short-option cluster or equivalent form and can reject harmless lookalikes, including option-looking message text. They do not inspect ambient Git hooks/helpers/configuration or prohibit normal network and package workflows. Review or replace the expressions deliberately when changing trusted policy.
+Matching shipped denials for direct HTTP clients and OS component installation remain blocking. An action with no ordinary match can use the default uncovered-command approval flow only if all other checks pass. The shipped HTTP-client name set is case-insensitive on every platform, including explicit external paths; this deliberately also denies distinct uppercase Unix names in that set. The Git rule uses a small configurable set of deny expressions for selected explicit execution text. They do not detect every abbreviation, short-option cluster or equivalent form and can reject harmless lookalikes, including option-looking message text. They do not inspect ambient Git hooks/helpers/configuration or prohibit normal network and package workflows. Review or replace the expressions deliberately when changing trusted policy.
 
-Preparation identifies explicit command names and checks every named action in a sequence or pipeline. External command heads and script paths retain their resolved binding. Argument text, variable setup, redirection, and shell separators are passed to the shell without argument reconstruction. This includes `>`, `>>`, and stream redirection such as `2>&1`; redirection targets are not command names or policy arguments. Named variable references are supported; argument policy remains source-based rather than matching expanded values. Embedded literal tildes, including unquoted .NET filters such as `FullyQualifiedName~ShellCommandPolicy`, are preserved; unsupported home-expansion forms remain rejected. PowerShell quoted executable names require an invocation operator. Profiles/startup hooks are disabled where supported and initial environment inputs are frozen; admitted setup can change the child environment. PowerShell's `--%` stop-parsing token is rejected even when quoted. Windows Bash/sh/zsh launches initially set `MSYS2_ARG_CONV_EXCL=*` and `MSYS_NO_PATHCONV=1`. Calculated command/script names, command substitution, inline script syntax, unanalyzed nested shell dialects, and here-documents remain unsupported. Unquoted glob and expansion metacharacters are rejected before authorization with denial feedback naming the character; quoting the argument passes it literally. Redirection uses the account permissions of the shell; it does not inherit `write_file` folder grants. Literal evaluation or dispatch commands, like other commands, need explicit permission; their downstream behavior is not inspected. The current limits are 32,768 command characters, bounded static actions/tokens, 512 KiB policy documents, JSON depth 32, matcher nesting 12 and bounded live grant stores.
+Preparation identifies explicit command names and checks every named action in a sequence or pipeline. External command heads and script paths retain their resolved binding. Argument text, variable setup, redirection, and shell separators are passed to the shell without argument reconstruction. This includes `>`, `>>`, and stream redirection such as `2>&1`; redirection targets are not command names or policy arguments. Named variable references are supported; argument policy remains source-based rather than matching expanded values. Embedded literal tildes, including unquoted .NET filters such as `FullyQualifiedName~ShellCommandPolicy`, are preserved; unsupported home-expansion forms remain rejected. PowerShell quoted executable names require an invocation operator. Profiles/startup hooks are disabled where supported and initial environment inputs are frozen; admitted setup can change the child environment. PowerShell's `--%` stop-parsing token is rejected even when quoted. Windows Bash/sh/zsh launches initially set `MSYS2_ARG_CONV_EXCL=*` and `MSYS_NO_PATHCONV=1`. Calculated command/script names, command substitution, inline script syntax, unanalyzed nested shell dialects, and here-documents remain unsupported. Unquoted glob and expansion metacharacters are rejected before authorization with denial feedback naming the character; quoting the argument passes it literally. Redirection uses the account permissions of the shell; it does not inherit `write_file` folder grants. Literal evaluation or dispatch commands, like other commands, need command permission or eligible uncovered-command approval; their downstream behavior is not inspected. The current limits are 32,768 command characters, bounded static actions/tokens, 512 KiB policy documents, JSON depth 32, matcher nesting 12 and bounded live grant stores.
 
 Windows native `cmd`, Windows PowerShell, `pwsh`, native Git Bash and `sh` have local shadowing fixture evidence. `zsh` was unavailable locally. WSL `bash.exe` wrappers are rejected because they cannot bind Windows native target identities. Linux/macOS and unavailable dialects still require their own real-platform evidence before support is claimed. Parser/fake-process tests are not that evidence.
 
@@ -572,7 +598,7 @@ Edit machine/user rule definitions deliberately, then reload. There is no automa
 
 Stable case IDs for this feature:
 
-- **SC106-01**: unmatched input denies with no prompt or launcher call.
+- **SC106-01**: valid uncovered input uses `ApprovalRequiredSession` by default, with Once/Session/Deny and no Always or persistent writes. With the fallback disabled, it denies without a prompt or launcher call. Machine outer enforced false locks it off; enforced true cannot widen trusted false. Forbidden configuration sources cannot set it. Headless execution without a handler denies. Explicit denials, conflicts, argument denials, errors, unsupported grammar, and missing closed-set membership remain blocking.
 - **SC106-02**: every outcome offers exactly its permitted choices; unknown/forged/replayed choices fail.
 - **SC106-03**: a denied stage prevents the whole compound request from starting.
 - **SC106-04**: a same-name cwd native executable never shadows the authorized absolute PATH target. Include `cmd` + `git status`; run a no-shadow positive control and record actual shell version/startup/environment.

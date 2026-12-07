@@ -106,7 +106,7 @@ public sealed partial class InteractionCoordinator
             }).ToArray();
             if (request.ReviewDetails is { } details)
             {
-                var reviewedChoice = await _surface.SelectAsync(request.Summary, labels, details, openReview: true, cancellationToken);
+                var reviewedChoice = await _surface.SelectAsync(request.Summary, labels, details, openReview: true, maximumPromptRows: 6, cancellationToken);
                 return new PolicyApprovalResponse(request.RequestId, reviewedChoice >= 0 && reviewedChoice < request.Choices.Length ? request.Choices[reviewedChoice] : PolicyApprovalChoice.Deny);
             }
 
@@ -114,6 +114,9 @@ public sealed partial class InteractionCoordinator
                 request.Summary + "\nRequester: " + request.Requester + "\nRules: " + string.Join(", ", request.RuleIds)
                 + "\nRemembered approval covers only this exact command, targets, arguments, directory, environment and policy. Identity: " + request.ContextFingerprint,
                 labels,
+                details: null,
+                openReview: false,
+                maximumPromptRows: 9,
                 cancellationToken);
             return new PolicyApprovalResponse(request.RequestId, selected is { } index && index >= 0 && index < request.Choices.Length ? request.Choices[index] : PolicyApprovalChoice.Deny);
         }

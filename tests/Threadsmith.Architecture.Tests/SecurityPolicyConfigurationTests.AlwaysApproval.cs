@@ -56,7 +56,8 @@ public sealed partial class SecurityPolicyConfigurationTests
     {
         var manager = new RecordingCommandProcessManager();
         var registry = new ToolRegistry([new RunProcessTool(manager, TestPromptLoader.Instance, requireApproval: false, shellExecutable: shell)]);
-        var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), approvals, events, new SecretOutputSanitizer(), NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(), policyBinding: binding, prompts: TestPromptLoader.Instance);
+        var matcher = new Threadsmith.Policies.Matching.PolicyMatcherCatalog(System.Text.RegularExpressions.Regex.InfiniteMatchTimeout);
+        var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(matcher), approvals, events, new SecretOutputSanitizer(), NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(), policyBinding: binding, prompts: TestPromptLoader.Instance);
         var policy = binding.Current;
         var context = new ToolInvocationContext
         {

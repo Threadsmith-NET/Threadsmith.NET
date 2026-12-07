@@ -709,7 +709,8 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
                 commandApproval = new Threadsmith.Policies.Contracts.PolicyApprovalRequest(
                     invocationId.Value,
                     request.Context.RequestedBy,
-                    _sanitizer.Sanitize(prepared.OriginalCommand + "\nWorking directory: " + prepared.WorkingDirectory + "\nShell: " + prepared.Launch.FileName
+                    _sanitizer.Sanitize("The Agent is Requesting Permission to Run a Command\n\n" + prepared.OriginalCommand
+                        + "\n\nWorking directory: " + prepared.WorkingDirectory + "\nShell: " + prepared.Launch.FileName
                         + "\nTargets: " + string.Join(", ", prepared.Actions.Select(action => action.CommandKind == Threadsmith.Policies.Contracts.CommandPolicyNames.ShellCommand
                             ? action.ExecutableName + " (shell command)" : action.ResolvedExecutable))
                         + "\nOutcome: " + commandDecision.Outcome + "\nRevision: " + commandSnapshot.ConfigurationRevision

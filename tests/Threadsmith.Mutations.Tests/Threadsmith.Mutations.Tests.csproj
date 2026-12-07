@@ -21,9 +21,4 @@
     <ProjectReference Include="..\..\src\Threadsmith.Models\Threadsmith.Models.csproj" />
     <ProjectReference Include="..\..\src\Threadsmith.Workspaces\Threadsmith.Workspaces.csproj" />
   </ItemGroup>
-  <ItemGroup>
-    <None Include="..\fixtures\semantic\**\*"
-          Link="fixtures\semantic\%(RecursiveDir)%(Filename)%(Extension)"
-          CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
 </Project>

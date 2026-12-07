@@ -31,7 +31,8 @@ Native validation's explicit `limits.validation.timeoutMilliseconds` remains an 
 | `tools:allowedExecutables` | Narrow; OS shell (`powershell`/`bash`), `dotnet`, `git`; exact bare names, no paths, patterns, or controls. For `run_process`, admits the outer shell only; contained commands and scripts use command policy. Other tools retain their executable checks. | `DefaultPolicyEngine`, process invocation |
 | `tools:runProcess:shellExecutable` | Ordinary selector; platform shell; cannot grant an executable | `RunProcessTool`, existing supported-shell validation |
 | `tools:runProcess:requireApproval` | Legacy compatibility input; does not authorize commands or force review over an explicit command Allow | Command outcomes replace this coarse switch; independent `tools:requireApproval` remains mandatory |
-| `tools:runProcess:commandPolicy` | Machine/user only; unmatched command denial; no repository, session, environment or CLI authority | Shared policy library, existing tool pipeline and process manager; [reference](command-policy.md) |
+| `tools:runProcess:commandPolicy` | Machine/user only; explicit rules and machine constraints govern commands; no repository, session, per-repository user, environment or CLI authority | Shared policy library, existing tool pipeline and process manager; [reference](command-policy.md) |
+| `tools:runProcess:alwaysAskForUncoveredCommands` | Machine/user only; `true` by default. Machine outer enforced `false` locks the fallback off; enforced `true` cannot widen trusted `false`. No repository, session, per-repository user, environment or CLI authority. | Existing command approval flow; valid uncovered actions use `ApprovalRequiredSession`, never Always or persistent writes; [reference](command-policy.md#approval-for-uncovered-commands) |
 | `tools:allow` | Narrow; absent unrestricted, explicit empty deny-all | Advertisement, `DefaultPolicyEngine`, child policy |
 | `tools:deny`, `tools:requireApproval` | Union restrictions; empty | Advertisement and invocation |
 | `tools:allowedNetworkHosts` | Trusted static grants default empty; explicit machine exact-host mandatory filters default unrestricted | `DefaultPolicyEngine`, fetch transport/redirect checks, manual MCP reads |
@@ -68,6 +69,8 @@ Native validation's explicit `limits.validation.timeoutMilliseconds` remains an 
 | `tools:enabled`, `disabled`, `defaultEnabledOverrides` | Ordinary availability preferences | `ToolStateManager`; never overrides policy denial |
 | `tools:config:memories`, theme/output/ranking and retrieval settings | Ordinary; existing defaults and independent memory lifecycle | Existing memory/presentation consumers; not classified wholesale as authority |
 
+For `run_process`, the uncovered-command fallback applies only when no ordinary rule matches. Explicit denials, conflicts, argument-deny matches, analysis errors, unsupported grammar, and missing closed-set membership remain blocking. Once/Session/Deny choices use the existing exact invocation/context scope; stronger machine constraints or mandatory review can narrow them. Headless execution without an approval handler denies. The isolated `validate_command_policy` tool does not use this live fallback and still denies unmatched candidate actions.
+
 ## Binding and specialized consent
 
 Each invocation captures one immutable snapshot with repository identity, generation and fingerprint. Reopening/rebinding resolves a new candidate; failed resolution blocks new work. Queued tools, pending mutation approval, retained repository commands, baseline validation and manual MCP reads recheck the generation before their application-controlled effect. Baseline authority is transient and is not serialized; restored or stale baselines must be recaptured. Existing cooperative cancellation remains; an already admitted OS process may retain authority after policy changes.
@@ -94,7 +97,7 @@ Prohibited globs use each path component's parent-directory case behavior, inclu
 
 ## Validation scope
 
-Implementation status, exact test commands/results and unavailable platform coverage are recorded in the [source-repository maintenance plan](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/docs/implementation-plans/Threadsmith-security-policy-implementation-plan.md). Application checks do not prove OS containment or general filesystem race safety. macOS/Linux and alternative filesystem case modes require their own actual runners; Windows results cannot stand in for them.
+Application checks do not prove OS containment or general filesystem race safety. macOS/Linux and alternative filesystem case modes require their own actual runners; Windows results cannot stand in for them.
 
 ## C# scratchpad file access
 

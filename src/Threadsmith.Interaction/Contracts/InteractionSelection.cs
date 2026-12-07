@@ -25,6 +25,9 @@ public sealed record InteractionSelectionRequest(
     /// <summary>Gets a value indicating whether to separate list entries with an empty row.</summary>
     public bool SpaceBetweenOptions { get; init; }
 
+    /// <summary>Gets the maximum visible prompt rows, subject to available space for choices.</summary>
+    public int MaximumPromptRows { get; init; } = 6;
+
     /// <summary>Gets bounded review evidence shown by the existing full-details view.</summary>
     public string? Details { get; init; }
 }

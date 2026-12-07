@@ -4,7 +4,7 @@ A .NET-native, terminal-first coding harness that treats C# code as code, not ju
 
 Threadsmith.NET opens real .NET repositories with Roslyn and MSBuild and runs an ordinary model conversation with governed tools backed by compiler semantics. The model reads source, chooses related edits, and calls `edit_source`; the host authorizes exact diffs, applies changes transactionally, and returns advisory compiler feedback.  Interactive use defaults to a full-screen TUIKit interface; the same application workflows are available headlessly for scripts and CI.
 
-Threadsmith.NET is currently in beta and under active testing and refinement. For current implementation status, see the [milestone plan](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/docs/implementation-plans/milestones.md).
+Threadsmith.NET is currently in beta and under active testing and refinement. See the [user guide](docs/user-guide.md) for current product behavior.
 
 ## Why Threadsmith?
 

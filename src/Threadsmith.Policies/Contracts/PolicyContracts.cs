@@ -127,6 +127,9 @@ public sealed record PolicySnapshot(
     ImmutableArray<PolicyGrant> AlwaysAllow,
     ImmutableDictionary<string, string> Sources)
 {
+    /// <summary>Gets whether live host policy permits once/session approval for uncovered actions. Isolated compilations remain fail-closed.</summary>
+    public bool AlwaysAskForUncoveredCommands { get; init; }
+
     /// <summary>Gets the expected source revision for coordinated configuration transformations.</summary>
     public string ConfigurationRevision { get; init; } = string.Empty;
 }

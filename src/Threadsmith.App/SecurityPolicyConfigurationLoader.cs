@@ -121,14 +121,22 @@ internal static class SecurityPolicyConfigurationLoader
     ];
 
     private static readonly string[] ListKeys =
-[.. ConfigurationPermissionCatalog.Properties
-        .Where(property => property.Shape == PermissionInputShape.List).Select(property => property.Path)];
+    [
+        .. ConfigurationPermissionCatalog.Properties
+            .Where(property => property.Shape == PermissionInputShape.List).Select(property => property.Path),
+    ];
 
-    private static readonly string[] BooleanKeys = [.. ConfigurationPermissionCatalog.Properties
-        .Where(property => property.Shape == PermissionInputShape.Boolean).Select(property => property.Path)];
+    private static readonly string[] BooleanKeys =
+    [
+        .. ConfigurationPermissionCatalog.Properties
+            .Where(property => property.Shape == PermissionInputShape.Boolean).Select(property => property.Path),
+    ];
 
-    private static readonly string[] ScalarKeys = [.. ConfigurationPermissionCatalog.Properties
-        .Where(property => property.Shape is PermissionInputShape.Scalar or PermissionInputShape.Boolean).Select(property => property.Path)];
+    private static readonly string[] ScalarKeys =
+    [
+        .. ConfigurationPermissionCatalog.Properties
+            .Where(property => property.Shape is PermissionInputShape.Scalar or PermissionInputShape.Boolean).Select(property => property.Path),
+    ];
 
     private static readonly Dictionary<string, int> ResourceDefaults = ConfigurationPermissionCatalog.Properties
         .Where(property => property.DefaultLimit.HasValue)
@@ -258,9 +266,11 @@ internal static class SecurityPolicyConfigurationLoader
                     filter = NormalizeRoots(filter, repository);
                 }
 
-                var next = value is null ? filter : pathsAreRoots
-                    ? RepositoryPathPolicy.IntersectRoots(value, filter)
-                    : [.. value.Intersect(filter, StringComparer.OrdinalIgnoreCase)];
+                var next = value is null
+                    ? filter
+                    : pathsAreRoots
+                        ? RepositoryPathPolicy.IntersectRoots(value, filter)
+                        : [.. value.Intersect(filter, StringComparer.OrdinalIgnoreCase)];
                 if (filter.Any(item => pathsAreRoots
                     ? !next.Any(root => RepositoryPathPolicy.PathsEqual(root, item))
                     : !next.Contains(item, StringComparer.OrdinalIgnoreCase)))
@@ -272,9 +282,11 @@ internal static class SecurityPolicyConfigurationLoader
             }
 
             // Canonicalize the final list while preserving the unrestricted sentinel.
-            return value is null ? default : pathsAreRoots
-                ? [.. RepositoryPathPolicy.DistinctRoots(value).Order(StringComparer.Ordinal)]
-                : [.. value.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
+            return value is null
+                ? default
+                : pathsAreRoots
+                    ? [.. RepositoryPathPolicy.DistinctRoots(value).Order(StringComparer.Ordinal)]
+                    : [.. value.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
         }
 
         ImmutableArray<string> Union(string key, StringComparer comparer)
@@ -285,8 +297,11 @@ internal static class SecurityPolicyConfigurationLoader
                 defaults = ReadList(source, key) ?? defaults;
             }
 
-            return [.. defaults.Concat(restrictions.SelectMany(source => ReadList(source, key) ?? []))
-                .Distinct(comparer).Order(comparer)];
+            return
+            [
+                .. defaults.Concat(restrictions.SelectMany(source => ReadList(source, key) ?? []))
+                    .Distinct(comparer).Order(comparer),
+            ];
         }
 
         // Resolve executable grants and require literal bare executable or script names.
@@ -300,6 +315,8 @@ internal static class SecurityPolicyConfigurationLoader
 
         // Load trusted execution preferences and mutation defaults before enforcing restrictions.
         var requireShellApproval = true;
+        var alwaysAskForUncoveredCommands = true;
+        const string uncoveredCommandsKey = "tools:runProcess:alwaysAskForUncoveredCommands";
         var parallelEnabled = true;
 
         var mutationCeiling = MutationApprovalPolicy.AlwaysTrustRepo;
@@ -316,6 +333,11 @@ internal static class SecurityPolicyConfigurationLoader
             if (source.Values.TryGetValue("tools:runProcess:requireApproval", out var approval))
             {
                 requireShellApproval = ReadBoolean(approval, source, "tools:runProcess:requireApproval");
+            }
+
+            if (source.Values.TryGetValue(uncoveredCommandsKey, out var uncovered))
+            {
+                alwaysAskForUncoveredCommands = ReadBoolean(uncovered, source, uncoveredCommandsKey);
             }
 
             if (source.Values.TryGetValue("mutation:approvalPolicy", out var mode))
@@ -365,6 +387,11 @@ internal static class SecurityPolicyConfigurationLoader
                 requireShellApproval |= ReadBoolean(approval, source, "tools:runProcess:requireApproval");
             }
 
+            if (source.Values.TryGetValue(uncoveredCommandsKey, out var uncovered))
+            {
+                alwaysAskForUncoveredCommands &= ReadBoolean(uncovered, source, uncoveredCommandsKey);
+            }
+
             threshold = Math.Min(threshold, ReadThreshold(source, threshold));
         }
 
@@ -398,19 +425,28 @@ internal static class SecurityPolicyConfigurationLoader
 
         // Compile command policy only from machine and user documents for the active platform.
         const string commandKey = "tools:runProcess:commandPolicy";
-        if (projectSources.Any(source => source.Values.ContainsKey(commandKey))
-            || trusted.Any(source => source.Kind is not ("Machine" or "User") && source.Values.ContainsKey(commandKey)))
+        if (projectSources.Any(source => source.Values.ContainsKey(commandKey) || source.Values.ContainsKey(uncoveredCommandsKey))
+            || trusted.Any(source => source.Kind is not ("Machine" or "User")
+                && (source.Values.ContainsKey(commandKey) || source.Values.ContainsKey(uncoveredCommandsKey))))
         {
-            throw new InvalidDataException("Command policy accepts machine and user sources only.");
+            throw new InvalidDataException("Command policy and uncovered-command approval accept machine and user sources only.");
         }
 
         var commandDefaults = Threadsmith.Policies.Commands.ShippedCommandPolicy.CreateDefaults();
         var commandMachine = ReadCommandDocument(trusted.Single(source => source.Kind == "Machine"));
         var commandUser = ReadCommandDocument(trusted.Single(source => source.Kind == "User"));
-        var platform = OperatingSystem.IsWindows() ? Threadsmith.Policies.Contracts.CommandPolicyNames.Windows
-            : OperatingSystem.IsMacOS() ? Threadsmith.Policies.Contracts.CommandPolicyNames.MacOS : Threadsmith.Policies.Contracts.CommandPolicyNames.Linux;
+        var platform = OperatingSystem.IsWindows()
+            ? Threadsmith.Policies.Contracts.CommandPolicyNames.Windows
+            : OperatingSystem.IsMacOS()
+                ? Threadsmith.Policies.Contracts.CommandPolicyNames.MacOS
+                : Threadsmith.Policies.Contracts.CommandPolicyNames.Linux;
         var commandPolicies = Threadsmith.Policies.Evaluation.PolicyCompiler.CompileAll(commandDefaults, commandMachine, commandUser)
-            .Values.Where(snapshot => snapshot.Platform == platform).ToImmutableDictionary(snapshot => snapshot.Shell, StringComparer.Ordinal);
+            .Values.Where(snapshot => snapshot.Platform == platform)
+            .Select(snapshot => snapshot with
+            {
+                AlwaysAskForUncoveredCommands = alwaysAskForUncoveredCommands,
+                Fingerprint = Threadsmith.Policies.Configuration.PolicyJson.Fingerprint(new { snapshot.Fingerprint, alwaysAskForUncoveredCommands }),
+            }).ToImmutableDictionary(snapshot => snapshot.Shell, StringComparer.Ordinal);
 
         // Materialize a detached host-owned policy with its sources and protected control paths.
         var policy = new EffectiveSessionPolicy
@@ -441,7 +477,9 @@ internal static class SecurityPolicyConfigurationLoader
             ResourceLimits = limits.ToImmutable(),
             ToolTimeouts = ResolveToolTimeouts(trusted, [.. restrictions]),
             ScriptAssemblies = [.. assemblies.Order(StringComparer.OrdinalIgnoreCase)],
-            ControlPaths = [paths.MachineConfiguration, paths.UserConfiguration, paths.RepositoryConfiguration,
+            ControlPaths =
+            [
+                paths.MachineConfiguration, paths.UserConfiguration, paths.RepositoryConfiguration,
                 paths.SessionConfiguration, paths.UserProviderCatalog, paths.RepositoryProviderCatalog,
                 Path.Combine(paths.RepositoryConfigurationDirectory, "extensions.json"),
                 paths.SecretsConfiguration, paths.UserSecretsConfiguration,
@@ -452,7 +490,8 @@ internal static class SecurityPolicyConfigurationLoader
                 Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "repository-facts.db"),
                 Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "repository-facts.db-wal"),
                 Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "repository-facts.db-shm"),
-                Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "repository-facts.db-journal")],
+                Path.Combine(Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Threadsmith", "repository-facts.db-journal"),
+            ],
             ControlDirectories =
             [
                 new RepositoryPermissionStore(paths.UserConfiguration).DirectoryPath,
@@ -544,7 +583,8 @@ internal static class SecurityPolicyConfigurationLoader
     private static Threadsmith.Policies.Contracts.PolicyDocument? ReadCommandDocument(Source source)
     {
         return source.Values.TryGetValue("tools:runProcess:commandPolicy", out var document)
-            ? Threadsmith.Policies.Configuration.PolicyJson.Parse(document.GetRawText()) : null;
+            ? Threadsmith.Policies.Configuration.PolicyJson.Parse(document.GetRawText())
+            : null;
     }
 
     private static string CaptureStartupAuthority(ConfigurationPaths paths, Source[] restrictions, IConfigurationSource? launchSource)
@@ -570,7 +610,8 @@ internal static class SecurityPolicyConfigurationLoader
             .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .Select(pair => new KeyValuePair<string, string?>(pair.Key.ToUpperInvariant(), pair.Value)).ToArray();
         var requests = restrictions.Select(source => source.Values.TryGetValue("hooks:repositoryHandlers", out var handlers)
-            ? JsonSerializer.Serialize(Normalize(handlers)) : string.Empty).ToArray();
+            ? JsonSerializer.Serialize(Normalize(handlers))
+            : string.Empty).ToArray();
         return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { entries, runtimeEntries, requests })));
 
         static object Normalize(JsonElement node) => node.ValueKind switch
@@ -623,11 +664,12 @@ internal static class SecurityPolicyConfigurationLoader
 
     private static bool IsRestriction(Source source) => source.Kind == "Enforced";
 
-    private static MutationApprovalPolicy RestrictMutation(MutationApprovalPolicy left, MutationApprovalPolicy right)
-        => left is MutationApprovalPolicy.ReviewAll or MutationApprovalPolicy.TrustPlan or MutationApprovalPolicy.TrustSession
-            || right is MutationApprovalPolicy.ReviewAll or MutationApprovalPolicy.TrustPlan or MutationApprovalPolicy.TrustSession
-            ? MutationApprovalPolicy.ReviewAll : left == MutationApprovalPolicy.ReviewRisky || right == MutationApprovalPolicy.ReviewRisky
-                ? MutationApprovalPolicy.ReviewRisky : MutationApprovalPolicy.AlwaysTrustRepo;
+    private static MutationApprovalPolicy RestrictMutation(MutationApprovalPolicy left, MutationApprovalPolicy right) =>
+        left is MutationApprovalPolicy.ReviewAll or MutationApprovalPolicy.TrustPlan or MutationApprovalPolicy.TrustSession || right is MutationApprovalPolicy.ReviewAll or MutationApprovalPolicy.TrustPlan or MutationApprovalPolicy.TrustSession
+            ? MutationApprovalPolicy.ReviewAll
+            : left == MutationApprovalPolicy.ReviewRisky || right == MutationApprovalPolicy.ReviewRisky
+                ? MutationApprovalPolicy.ReviewRisky
+                : MutationApprovalPolicy.AlwaysTrustRepo;
 
     private static IConfigurationRoot ReadLaunchConfiguration(IConfigurationSource? launchSource) =>
         new ConfigurationBuilder().Add(launchSource ?? new NonSecretEnvironmentVariablesConfigurationSource("THREADSMITH_")).Build();
@@ -661,7 +703,8 @@ internal static class SecurityPolicyConfigurationLoader
             else if (section.Value is { } scalar)
             {
                 values[key] = BooleanKeys.Contains(key, StringComparer.OrdinalIgnoreCase) && bool.TryParse(scalar, out var boolean)
-                    ? JsonSerializer.SerializeToElement(boolean) : JsonSerializer.SerializeToElement(scalar);
+                    ? JsonSerializer.SerializeToElement(boolean)
+                    : JsonSerializer.SerializeToElement(scalar);
             }
             else
             {
@@ -709,7 +752,8 @@ internal static class SecurityPolicyConfigurationLoader
         }
 
         return int.TryParse(value.ToString(), CultureInfo.InvariantCulture, out var parsed) && parsed > 0
-            ? parsed : throw Invalid(source, key);
+            ? parsed
+            : throw Invalid(source, key);
     }
 
     private static InvalidDataException Invalid(Source source, string key) =>
@@ -771,7 +815,9 @@ internal static class SecurityPolicyConfigurationLoader
                     }
 
                     var specific = key + ":" + id.GetString() + ":" + name;
-                    limits[specific] = isRestriction ? Narrow(limits.GetValueOrDefault(specific, exactInvocations ? int.MaxValue : limits[defaultKey]), parsed) : parsed;
+                    limits[specific] = isRestriction
+                        ? Narrow(limits.GetValueOrDefault(specific, exactInvocations ? int.MaxValue : limits[defaultKey]), parsed)
+                        : parsed;
                 }
             }
 
@@ -900,18 +946,24 @@ internal static class SecurityPolicyConfigurationLoader
     }
 
     private static TimeSpan NarrowTimeout(TimeSpan? prior, TimeSpan next) =>
-        prior is null || prior == Timeout.InfiniteTimeSpan ? next
-            : next == Timeout.InfiniteTimeSpan || prior < next ? prior.Value : next;
+        prior is null || prior == Timeout.InfiniteTimeSpan
+            ? next
+            : next == Timeout.InfiniteTimeSpan || prior < next
+                ? prior.Value
+                : next;
 
-    private static string[] NormalizeRoots(string[] values, string repository) => [.. values.Select(value =>
-    {
-        if (value.IndexOfAny(['*', '?']) >= 0 || (Path.IsPathRooted(value) && !Path.IsPathFullyQualified(value)))
+    private static string[] NormalizeRoots(string[] values, string repository) =>
+    [
+        .. values.Select(value =>
         {
-            throw new InvalidDataException("PolicyValueInvalid: policy roots require literal repository-relative or fully qualified paths.");
-        }
+            if (value.IndexOfAny(['*', '?']) >= 0 || (Path.IsPathRooted(value) && !Path.IsPathFullyQualified(value)))
+            {
+                throw new InvalidDataException("PolicyValueInvalid: policy roots require literal repository-relative or fully qualified paths.");
+            }
 
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(value, repository));
-    })];
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(value, repository));
+        }),
+    ];
 
     private sealed record Source(string Kind, string Location, Dictionary<string, JsonElement> Values);
 }

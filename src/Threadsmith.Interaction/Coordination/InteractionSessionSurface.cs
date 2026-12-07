@@ -69,7 +69,7 @@ internal sealed class InteractionSessionSurface
         IReadOnlyList<string> choices,
         string? details,
         CancellationToken cancellationToken = default)
-        => SelectAsync(title, choices, details, openReview: false, cancellationToken);
+        => SelectAsync(title, choices, details, openReview: false, maximumPromptRows: 6, cancellationToken);
 
     /// <summary>Selects an option with an optional initially expanded review.</summary>
     internal Task<int> SelectAsync(
@@ -77,6 +77,7 @@ internal sealed class InteractionSessionSurface
         IReadOnlyList<string> choices,
         string? details,
         bool openReview,
+        int maximumPromptRows,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
@@ -89,7 +90,7 @@ internal sealed class InteractionSessionSurface
         var options = choices
             .Select((label, index) => new InteractionSelectionOption(index.ToString(System.Globalization.CultureInfo.InvariantCulture), label))
             .ToArray();
-        return SelectAsync(new InteractionSelectionRequest(title, options) { Details = details, OpenReview = openReview }, cancellationToken);
+        return SelectAsync(new InteractionSelectionRequest(title, options) { Details = details, OpenReview = openReview, MaximumPromptRows = maximumPromptRows }, cancellationToken);
     }
 
     /// <summary>Selects a structured option and validates its stable identity before returning its original index.</summary>

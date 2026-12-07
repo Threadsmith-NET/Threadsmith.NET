@@ -9,6 +9,35 @@ using Xunit;
 [Collection("TUIKit terminal")]
 public static class ChoicePromptTests
 {
+    /// <summary>Command approvals retain heading spacing and execution details above their choices.</summary>
+    [Fact]
+    public static void CommandApprovalHeadingAndDetailsRemainVisible()
+    {
+        // Arrange
+        var modal = new ChoiceModal(
+            "The Agent is Requesting Permission to Run a Command\n\ndotnet --version\n\nWorking directory: /repo\nShell: /bin/bash\nTargets: /usr/bin/dotnet",
+            [new("once", "Approve Once"), new("session", "Approve for This Session"), new("deny", "Deny")],
+            maximumPromptRows: 9);
+        var cells = new CellBuffer(100, 30);
+
+        // Act
+        modal.Render(new BufferSurface(cells));
+        var rows = TUIKit.Testing.Snapshot.ToText(cells).ReplaceLineEndings("\n").Split('\n');
+
+        // Assert
+        var heading = Array.FindIndex(rows, row => row.Contains("The Agent is Requesting Permission to Run a Command", StringComparison.Ordinal));
+        Assert.True(heading >= 0);
+        Assert.True(string.IsNullOrWhiteSpace(rows[heading + 1].Trim(' ', '│')));
+        Assert.Contains("dotnet --version", rows[heading + 2], StringComparison.Ordinal);
+        Assert.True(string.IsNullOrWhiteSpace(rows[heading + 3].Trim(' ', '│')));
+        Assert.Contains("Working directory: /repo", rows[heading + 4], StringComparison.Ordinal);
+        Assert.Contains("Shell: /bin/bash", rows[heading + 5], StringComparison.Ordinal);
+        Assert.Contains("Targets: /usr/bin/dotnet", rows[heading + 6], StringComparison.Ordinal);
+        Assert.Contains(rows, row => row.Contains("Approve Once", StringComparison.Ordinal));
+        Assert.Contains(rows, row => row.Contains("Approve for This Session", StringComparison.Ordinal));
+        Assert.Contains(rows, row => row.Contains("Deny", StringComparison.Ordinal));
+    }
+
     /// <summary>Mutation review evidence is available in the existing details view before selecting an outcome.</summary>
     [Fact]
     public static void ReviewDetailsRemainVisibleBeforeSelection()

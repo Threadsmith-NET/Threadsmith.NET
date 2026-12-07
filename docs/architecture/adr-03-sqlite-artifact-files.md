@@ -17,4 +17,4 @@ Use **SQLite** (via `Microsoft.Data.Sqlite`) for structured/event persistence, p
 - Event/schema versioning (gap #3) will be added in plan-02 (`SchemaVersion` per event) and restored with tolerance in plan-18.
 
 ## Validation
-`Spike.Sqlite` writes an event row, closes the connection, reopens a new connection, reads the row back, and asserts all columns match → `PASS` (exit 0). See `spikes/Spike.Sqlite/README.md` and `docs/architecture/spike-notes.md`.
+`Spike.Sqlite` writes an event row, closes the connection, reopens a new connection, reads the row back, and asserts all columns match → `PASS` (exit 0). See `spikes/Spike.Sqlite/README.md`.

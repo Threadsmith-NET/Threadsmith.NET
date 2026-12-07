@@ -51,7 +51,7 @@ public static class PolicyEvaluator
                 remaining = [.. matching.Where(rule => !replaced.Contains(rule.Id))];
             }
 
-            if (remaining.Length == 0)
+            if (remaining.Length == 0 && (!snapshot.AlwaysAskForUncoveredCommands || matching.Length != 0))
             {
                 return Denied(PolicyReasons.Unmatched);
             }
@@ -67,7 +67,7 @@ public static class PolicyEvaluator
             }
 
             // Tighten the agreed outcome with machine constraints before deriving identity and approval choices.
-            var outcome = remaining[0].Policy;
+            var outcome = remaining.Length == 0 ? PolicyOutcome.ApprovalRequiredSession : remaining[0].Policy;
             foreach (var constraint in constraints)
             {
                 if (Rank(constraint.Policy) > Rank(outcome))

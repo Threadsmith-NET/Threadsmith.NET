@@ -17,6 +17,6 @@ Target **.NET 10 LTS** as the runtime baseline. All product and test projects ta
 - LTS gives us a supported baseline for the product's lifetime; upgrades are deliberate.
 
 ## Validation
-All six M0 spikes built and ran on .NET 10 SDK 10.0.204. See `docs/architecture/spike-notes.md`.
+All six M0 spikes built and ran on .NET 10 SDK 10.0.204.
 
 Plan 117 revalidated the product solution and semantic toolchain on .NET SDK 10.0.401 (MSBuild 18.9.11) without changing the `net10.0` target or language-version policy. The original M0 spike result above remains the historical adoption evidence.

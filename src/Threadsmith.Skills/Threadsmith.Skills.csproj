@@ -22,6 +22,6 @@
     <ThreadsmithAgentPersona Include="..\Threadsmith.Execution\Prompts\System-ChildAgent-ArchitectureReviewer.md" AgentId="architectureReviewer" />
     <ThreadsmithAgentPersona Include="..\Threadsmith.Execution\Prompts\System-ChildAgent-BugReviewer.md" AgentId="bugReviewer" />
     <None Include="@(ThreadsmithAgentPersona)" TargetPath="agents/%(AgentId)/persona.md" Visible="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <InternalsVisibleTo Include="Threadsmith.Skills.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.CoreRuntime.Tests" />
   </ItemGroup>
 </Project>

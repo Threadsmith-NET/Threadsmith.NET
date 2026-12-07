@@ -1,5 +1,8 @@
 # Testing Guidelines
 
+## Solution Test Projects
+- **No additional test projects without explicit user approval:** For `src/Threadsmith.sln`, organize tests in the existing test projects under the `Tests` solution folder. Do not create or add another test project without explicit user approval.
+
 ## Speed & Isolation First
 - **Default to pure unit tests:** Test business logic, mapping, validation, and state transitions using plain C# classes with zero I/O, zero DI container startup, and zero network/disk access. Each unit test must execute in under 50ms.
 - **Ban heavy hosts by default:** Do NOT use `WebApplicationFactory`, `TestServer`, `Testcontainers`, or real database connections unless the task explicitly asks for an integration test.

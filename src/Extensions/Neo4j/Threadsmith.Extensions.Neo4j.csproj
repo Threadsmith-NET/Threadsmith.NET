@@ -5,7 +5,7 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Threadsmith.Extensions.Neo4j.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.NativeTools.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../Threadsmith.Extensions.Abstractions/Threadsmith.Extensions.Abstractions.csproj"

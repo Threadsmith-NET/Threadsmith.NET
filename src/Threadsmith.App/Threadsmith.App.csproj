@@ -106,7 +106,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Threadsmith.Architecture.Tests" />
-    <InternalsVisibleTo Include="Threadsmith.ParallelAgents.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.CoreRuntime.Tests" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -8,10 +8,10 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Threadsmith.ModelTooling.Tests" />
-    <InternalsVisibleTo Include="Threadsmith.Mutations.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.NativeTools.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Architecture.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Skills" />
-    <InternalsVisibleTo Include="Threadsmith.Skills.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.CoreRuntime.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Execution" />
     <PackageReference Include="PDFtoImage" />
     <PackageReference Include="Microsoft.Extensions.Configuration" />

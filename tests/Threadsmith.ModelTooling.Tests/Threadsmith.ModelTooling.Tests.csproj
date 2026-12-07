@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+    <NoWarn>$(NoWarn);xUnit1051;CS1591</NoWarn>
     <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
@@ -11,6 +11,8 @@
     <PackageReference Include="Microsoft.NET.StringTools" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Extensions.Configuration" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
     <PackageReference Include="xunit.v3.mtp-v2" />
     <PackageReference Include="xunit.analyzers" />
     <PackageReference Include="Microsoft.Testing.Platform.MSBuild" />
@@ -25,6 +27,14 @@
     <ProjectReference Include="..\..\src\Threadsmith.Persistence\Threadsmith.Persistence.csproj" />
     <ProjectReference Include="..\..\src\Threadsmith.Telemetry\Threadsmith.Telemetry.csproj" />
     <ProjectReference Include="..\..\src\Threadsmith.Tools\Threadsmith.Tools.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Cli\Threadsmith.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Context\Threadsmith.Context.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Embeddings.Local\Threadsmith.Embeddings.Local.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Extensions.Abstractions\Threadsmith.Extensions.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Mcp\Threadsmith.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Models.Anthropic\Threadsmith.Models.Anthropic.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Models.OpenAiCodex\Threadsmith.Models.OpenAiCodex.csproj" />
+    <ProjectReference Include="..\..\src\Threadsmith.Reranking.Local\Threadsmith.Reranking.Local.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\fixtures\model\*.sse"
@@ -34,5 +44,12 @@
           Link="fixtures\model\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
     <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="testing-platform.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Embeddings\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Reranking\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\artifacts\reranker-assets\crossencoders\ms-marco-MiniLM-L6-v2\*"
+          Link="crossencoders/ms-marco-MiniLM-L6-v2/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\artifacts\embedding-assets\embeddings\all-MiniLM-L12-v2\*"
+          Link="embeddings/all-MiniLM-L12-v2/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

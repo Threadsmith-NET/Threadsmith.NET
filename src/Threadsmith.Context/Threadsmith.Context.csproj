@@ -12,8 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Threadsmith.ContextCaching.Tests" />
-    <InternalsVisibleTo Include="Threadsmith.ConversationContext.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.CoreRuntime.Tests" />
   </ItemGroup>
 
 </Project>

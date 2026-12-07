@@ -11,6 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="crossencoder-assets.json" />
-    <InternalsVisibleTo Include="Threadsmith.Reranking.Local.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.ModelTooling.Tests" />
   </ItemGroup>
 </Project>

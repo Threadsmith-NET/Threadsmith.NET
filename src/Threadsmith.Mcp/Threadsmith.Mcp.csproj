@@ -12,9 +12,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Threadsmith.App" />
-    <InternalsVisibleTo Include="Threadsmith.McpTransports.Tests" />
-    <InternalsVisibleTo Include="Threadsmith.McpOAuth.Tests" />
-    <InternalsVisibleTo Include="Threadsmith.McpLifecycle.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.ModelTooling.Tests" />
   </ItemGroup>
 
   <ItemGroup>

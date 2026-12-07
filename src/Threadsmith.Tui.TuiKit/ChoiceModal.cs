@@ -41,6 +41,7 @@ internal sealed class ChoiceModal : Modal
     private readonly Choice[] _options;
     private readonly int _contentWidth;
     private readonly bool _spaceBetweenOptions;
+    private readonly int _maximumPromptRows;
     private readonly SourceDocument? _scriptDocument;
     private Choice[] _matches;
     private string _filterHint = "Filter:  | F2 details; Esc cancels";
@@ -63,7 +64,8 @@ internal sealed class ChoiceModal : Modal
         TuiResourceLimits? limits = null,
         string? reviewDetails = null,
         ToolSourceDetail? sourceDetail = null,
-        bool spaceBetweenOptions = false)
+        bool spaceBetweenOptions = false,
+        int maximumPromptRows = 6)
     {
         _limits = limits ?? new();
         _limits.Validate();
@@ -76,6 +78,7 @@ internal sealed class ChoiceModal : Modal
         _options = [.. options];
         _matches = _options;
         _spaceBetweenOptions = spaceBetweenOptions;
+        _maximumPromptRows = Math.Max(1, maximumPromptRows);
         if (sourceDetail is { Availability: ToolSourceAvailability.Available, Source: { } source }
             && source.Length <= ToolSourceDetail.MaximumCharacters)
         {
@@ -314,7 +317,7 @@ internal sealed class ChoiceModal : Modal
             hintRows = [.. hintRows.Take(maximumHintRows - 1), "… F2 details; Esc cancels"];
         }
 
-        var promptHeight = _details ? 0 : Math.Min(Math.Max(0, area.Height - hintRows.Length - 2), Math.Min(6, ModalFrame.Wrap(_title, area.Width).Length));
+        var promptHeight = _details ? 0 : Math.Min(Math.Max(0, area.Height - hintRows.Length - 2), Math.Min(_maximumPromptRows, ModalFrame.Wrap(_title, area.Width).Length));
         if (promptHeight > 0)
         {
             _prompt.ResolveStyle = role => ResolveStyle(role == PresentationTextRole.OutputStreamPaneRole

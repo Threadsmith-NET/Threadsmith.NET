@@ -138,6 +138,63 @@ public static class ToolInvocationPipelineCommandApprovalTests
         Assert.Equal(exit is "success" or "waiting-cancel" ? 1 : 0, manager.Launches);
     }
 
+    /// <summary>Uncovered command prompts separate the heading, command and existing execution details.</summary>
+    [Fact]
+    public static async Task UncoveredCommandApprovalSeparatesHeadingCommandAndExecutionDetails()
+    {
+        // Arrange
+        var ct = TestContext.Current.CancellationToken;
+        var repository = Path.GetFullPath(".");
+        var shell = OperatingSystem.IsWindows() ? "pwsh" : "bash";
+        var policy = Policy(repository, shell);
+        policy = policy with
+        {
+            CommandPolicies = policy.CommandPolicies.SetItem(shell, policy.CommandPolicies[shell] with
+            {
+                Rules = [],
+                AlwaysAskForUncoveredCommands = true,
+            }),
+        };
+        var coordinator = new CommandPolicyCoordinator();
+        PolicyApprovalRequest? approval = null;
+        using var handler = coordinator.Attach((request, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            approval = request;
+            return Task.FromResult(new PolicyApprovalResponse(request.RequestId, PolicyApprovalChoice.Deny));
+        });
+        var manager = new StubProcessManager();
+        await using var events = new DomainEventStream();
+        var tool = new RunProcessTool(manager, TestPromptLoader.Instance, requireApproval: false, shellExecutable: shell);
+        var pipeline = new ToolInvocationPipeline(
+            new ToolRegistry([tool]),
+            new DefaultPolicyEngine(),
+            coordinator,
+            events,
+            new SecretOutputSanitizer(),
+            NullLogger<ToolInvocationPipeline>.Instance,
+            timeProvider: new FakeTimeProvider());
+        var invocation = new ToolInvocationRequest
+        {
+            SessionId = SessionId.New(),
+            RunId = RunId.New(),
+            ToolId = "run_process",
+            ArgumentsJson = JsonSerializer.Serialize(new RunProcessInput { Command = "dotnet --version", WorkingDirectory = repository }),
+            Context = Context(repository, policy),
+        };
+
+        // Act
+        var result = await pipeline.InvokeAsync(invocation, ct);
+
+        // Assert
+        Assert.NotNull(approval);
+        Assert.StartsWith("The Agent is Requesting Permission to Run a Command\n\ndotnet --version\n\nWorking directory: " + repository + "\nShell: ", approval.Summary, StringComparison.Ordinal);
+        Assert.Contains("\nTargets: ", approval.Summary, StringComparison.Ordinal);
+        Assert.Equal([PolicyApprovalChoice.Once, PolicyApprovalChoice.Session, PolicyApprovalChoice.Deny], approval.Choices);
+        Assert.False(result.Succeeded);
+        Assert.Equal(0, manager.Launches);
+    }
+
     private static EffectiveSessionPolicy Policy(string repository, string shell)
     {
         var platform = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux";

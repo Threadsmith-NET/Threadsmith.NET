@@ -651,7 +651,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         var options = request.Options
             .Select(option => new Choice(option.Id, option.Label) { Group = option.Group, Details = option.Details })
             .ToArray();
-        var modal = new ChoiceModal(request.Title, options, _limits, request.Details, spaceBetweenOptions: request.SpaceBetweenOptions)
+        var modal = new ChoiceModal(request.Title, options, _limits, request.Details, spaceBetweenOptions: request.SpaceBetweenOptions, maximumPromptRows: request.MaximumPromptRows)
         {
             ResolveStyle = ResolveStyle,
             SelectionMarker = _theme.Ui.SelectionMarker,

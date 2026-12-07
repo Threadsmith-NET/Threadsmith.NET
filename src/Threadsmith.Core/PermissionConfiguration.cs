@@ -130,6 +130,11 @@ public sealed record PermissionConfiguration
         [ConfigurationPermission(Shape = PermissionInputShape.Subtree, Sources = PermissionConfigurationSources.Machine | PermissionConfigurationSources.User)]
         public JsonElement? CommandPolicy { get; init; }
 
+        /// <summary>Gets whether uncovered commands request once/session approval; defaults to true in live policy.</summary>
+        [JsonPropertyName("alwaysAskForUncoveredCommands")]
+        [ConfigurationPermission(Shape = PermissionInputShape.Boolean, Sources = PermissionConfigurationSources.Machine | PermissionConfigurationSources.User)]
+        public bool? AlwaysAskForUncoveredCommands { get; init; }
+
         /// <summary>Gets the trusted launch shell; repository sources cannot select a dialect.</summary>
         [JsonPropertyName("shellExecutable")]
         [ConfigurationPermission(Shape = PermissionInputShape.Scalar, Sources = PermissionConfigurationSources.Machine | PermissionConfigurationSources.User, StartupBound = true)]

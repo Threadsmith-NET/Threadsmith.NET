@@ -300,6 +300,8 @@ internal static class SecurityPolicyConfigurationLoader
 
         // Load trusted execution preferences and mutation defaults before enforcing restrictions.
         var requireShellApproval = true;
+        var alwaysAskForUncoveredCommands = true;
+        const string uncoveredCommandsKey = "tools:runProcess:alwaysAskForUncoveredCommands";
         var parallelEnabled = true;
 
         var mutationCeiling = MutationApprovalPolicy.AlwaysTrustRepo;
@@ -316,6 +318,11 @@ internal static class SecurityPolicyConfigurationLoader
             if (source.Values.TryGetValue("tools:runProcess:requireApproval", out var approval))
             {
                 requireShellApproval = ReadBoolean(approval, source, "tools:runProcess:requireApproval");
+            }
+
+            if (source.Values.TryGetValue(uncoveredCommandsKey, out var uncovered))
+            {
+                alwaysAskForUncoveredCommands = ReadBoolean(uncovered, source, uncoveredCommandsKey);
             }
 
             if (source.Values.TryGetValue("mutation:approvalPolicy", out var mode))
@@ -365,6 +372,11 @@ internal static class SecurityPolicyConfigurationLoader
                 requireShellApproval |= ReadBoolean(approval, source, "tools:runProcess:requireApproval");
             }
 
+            if (source.Values.TryGetValue(uncoveredCommandsKey, out var uncovered))
+            {
+                alwaysAskForUncoveredCommands &= ReadBoolean(uncovered, source, uncoveredCommandsKey);
+            }
+
             threshold = Math.Min(threshold, ReadThreshold(source, threshold));
         }
 
@@ -398,10 +410,11 @@ internal static class SecurityPolicyConfigurationLoader
 
         // Compile command policy only from machine and user documents for the active platform.
         const string commandKey = "tools:runProcess:commandPolicy";
-        if (projectSources.Any(source => source.Values.ContainsKey(commandKey))
-            || trusted.Any(source => source.Kind is not ("Machine" or "User") && source.Values.ContainsKey(commandKey)))
+        if (projectSources.Any(source => source.Values.ContainsKey(commandKey) || source.Values.ContainsKey(uncoveredCommandsKey))
+            || trusted.Any(source => source.Kind is not ("Machine" or "User")
+                && (source.Values.ContainsKey(commandKey) || source.Values.ContainsKey(uncoveredCommandsKey))))
         {
-            throw new InvalidDataException("Command policy accepts machine and user sources only.");
+            throw new InvalidDataException("Command policy and uncovered-command approval accept machine and user sources only.");
         }
 
         var commandDefaults = Threadsmith.Policies.Commands.ShippedCommandPolicy.CreateDefaults();
@@ -410,7 +423,12 @@ internal static class SecurityPolicyConfigurationLoader
         var platform = OperatingSystem.IsWindows() ? Threadsmith.Policies.Contracts.CommandPolicyNames.Windows
             : OperatingSystem.IsMacOS() ? Threadsmith.Policies.Contracts.CommandPolicyNames.MacOS : Threadsmith.Policies.Contracts.CommandPolicyNames.Linux;
         var commandPolicies = Threadsmith.Policies.Evaluation.PolicyCompiler.CompileAll(commandDefaults, commandMachine, commandUser)
-            .Values.Where(snapshot => snapshot.Platform == platform).ToImmutableDictionary(snapshot => snapshot.Shell, StringComparer.Ordinal);
+            .Values.Where(snapshot => snapshot.Platform == platform)
+            .Select(snapshot => snapshot with
+            {
+                AlwaysAskForUncoveredCommands = alwaysAskForUncoveredCommands,
+                Fingerprint = Threadsmith.Policies.Configuration.PolicyJson.Fingerprint(new { snapshot.Fingerprint, alwaysAskForUncoveredCommands }),
+            }).ToImmutableDictionary(snapshot => snapshot.Shell, StringComparer.Ordinal);
 
         // Materialize a detached host-owned policy with its sources and protected control paths.
         var policy = new EffectiveSessionPolicy

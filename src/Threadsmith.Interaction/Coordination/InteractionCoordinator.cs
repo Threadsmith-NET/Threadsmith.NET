@@ -694,6 +694,7 @@ public sealed partial class InteractionCoordinator
                             ]));
                         }
 
+                        output.AddRange(transcript.ChecksBeforeEvent);
                         var eventSegments = new List<PresentationTextSegment>();
                         if (domainEvent is ModelReasoningObserved reasoning && streamThinking)
                         {
@@ -723,6 +724,7 @@ public sealed partial class InteractionCoordinator
                         {
                             output.Add(new PresentationTextItem(eventSegments)
                             {
+                                EditFeedback = transcript.EditFeedback,
                                 Notification = InteractionEventSegments.CreateNotification(domainEvent),
                                 Disclosure = InteractionEventSegments.CreateDisclosure(domainEvent, eventSegments, transcript.ToolMemorySummary),
                                 SourceDetail = InteractionEventSegments.GetSourceDetail(domainEvent),

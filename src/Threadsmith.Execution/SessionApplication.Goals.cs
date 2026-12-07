@@ -104,6 +104,12 @@ public sealed partial class SessionApplication
 
             if (outcome.PolicyBlocked || outcome.FinishReason != ModelFinishReason.Stop)
             {
+                // Preserve partial results before pausing, without committing goal completion.
+                if (!outcome.PolicyBlocked && outcome.FinishReason == ModelFinishReason.Length)
+                {
+                    await PublishDeferredAnswerAsync(outcome, cancellationToken);
+                }
+
                 var reason = outcome.PolicyBlocked ? "a tool was blocked by policy" : "the provider did not confirm a complete reply";
                 await ShowGoalResultAsync(round, $"Goal paused: {reason}.", cancellationToken);
                 return false;
@@ -160,8 +166,26 @@ public sealed partial class SessionApplication
                 continue;
             }
 
+            // Recheck feedback that arrived during a nonterminal assessment before releasing its reply.
+            if (moreWork is not false)
+            {
+                if (_sourceEdits?.IsGoalFeedbackClaimedByAnotherRun(sessionId, round.RunId) == true)
+                {
+                    await ShowGoalResultAsync(round, "Goal paused: another run is reviewing new edit diagnostics.", cancellationToken);
+                    return false;
+                }
+
+                if (_sourceEdits?.HasUnreviewedGoalFeedback(sessionId, round.RunId) == true)
+                {
+                    RetainAnswer();
+                    return true;
+                }
+            }
+
+            // Publish the worker's question before yielding the goal to the user.
             if (moreWork is null)
             {
+                await PublishDeferredAnswerAsync(outcome, cancellationToken);
                 await ShowGoalResultAsync(round, "Goal paused: completion could not be confirmed. The goal remains active.", cancellationToken);
                 return false;
             }
@@ -234,6 +258,8 @@ public sealed partial class SessionApplication
                 goalGate.Release();
             }
 
+            // The assessed response describes remaining work and may precede the continuation notice.
+            await PublishDeferredAnswerAsync(outcome, cancellationToken);
             if (_limits.MaxModelRounds > 0 && round.ModelRound >= _limits.MaxModelRounds)
             {
                 await ShowGoalResultAsync(round, "Goal paused: the model round limit was reached.", cancellationToken);

@@ -131,7 +131,7 @@ internal static partial class InteractionPresentationFormatter
         IReadOnlyList<PresentationTextSegment>? progress = null,
         int maximumInspectionCharacters = MaximumToolInspectionCharacters,
         TuiResourceLimits? limits = null)
-        => FormatToolCompletion(started, completed, showOperationDurations, out _, out _, inspectCodeExploreOutput, progress, maximumInspectionCharacters, limits);
+        => FormatToolCompletion(started, completed, showOperationDurations, out _, out _, out _, out _, inspectCodeExploreOutput, progress, maximumInspectionCharacters, limits);
 
     /// <summary>Formats one completed tool invocation as the compact interactive tools block.</summary>
     /// <param name="started">The matching invocation start event.</param>
@@ -139,6 +139,8 @@ internal static partial class InteractionPresentationFormatter
     /// <param name="showOperationDurations">Whether valid host-measured durations should be shown.</param>
     /// <param name="endsWithPlaceholder">Whether the final line is the generated empty detail.</param>
     /// <param name="memorySummary">Count-only disclosure summary when the block contains memory results.</param>
+    /// <param name="receiptRow">Position of the built-in edit receipt among its check results.</param>
+    /// <param name="reusedAnalysis">Verified committed evidence displayed before tool completion.</param>
     /// <param name="inspectCodeExploreOutput">Whether successful code_explore blocks include final model-visible output.</param>
     /// <param name="progress">Final host-owned progress entries collected for this invocation.</param>
     /// <param name="maximumInspectionCharacters">Configured expanded-output character limit.</param>
@@ -150,6 +152,8 @@ internal static partial class InteractionPresentationFormatter
         bool showOperationDurations,
         out bool endsWithPlaceholder,
         out string? memorySummary,
+        out EditFeedbackRow? receiptRow,
+        out SourceEditAnalysis? reusedAnalysis,
         bool inspectCodeExploreOutput = false,
         IReadOnlyList<PresentationTextSegment>? progress = null,
         int maximumInspectionCharacters = MaximumToolInspectionCharacters,
@@ -160,7 +164,10 @@ internal static partial class InteractionPresentationFormatter
 
         var source = completed.Source ?? started.Source;
         var buildLines = GetBuildDiagnosticLines(started, completed, source, limits ?? new());
-        var toolDetail = buildLines is { Count: > 0 } ? null : GetToolDetail(started, completed, source);
+
+        // Correlate the visible tool result with its authoritative edit receipt.
+        var editDetail = GetBuiltInEditResultDetail(started, completed, source, out receiptRow, out reusedAnalysis);
+        var toolDetail = buildLines is { Count: > 0 } ? null : GetToolDetail(started, completed, source, editDetail);
         var detail = buildLines is { Count: > 0 } ? buildLines[0] : new TuiBlockLine(TuiBlockLineKind.Item, toolDetail ?? NoToolDetail, PresentationTextRole.Muted);
         var lines = new List<TuiBlockLine>
         {
@@ -206,7 +213,7 @@ internal static partial class InteractionPresentationFormatter
             new TuiBlockHeader(
                 source?.Kind == ToolActivitySourceKind.Mcp ? "MCP" : "TOOLS",
                 GetToolHeadingIdentity(started, source),
-                GetOutcomeText(completed),
+                receiptRow is { Stage: EditFeedbackStage.Applied } ? "applied" : GetOutcomeText(completed),
                 GetElapsedText(completed.ElapsedMilliseconds, showOperationDurations),
                 PresentationTextRole.ToolSuccess,
                 GetToolOutcomeRole(completed)),
@@ -252,21 +259,58 @@ internal static partial class InteractionPresentationFormatter
         ArgumentNullException.ThrowIfNull(started);
         ArgumentNullException.ThrowIfNull(completed);
 
+        // Recover the producer name from the matching start when an older completion omitted it.
         var checkName = string.IsNullOrWhiteSpace(completed.CheckName)
             ? started.CheckName
             : completed.CheckName;
-        var block = new TuiBlockPresentation(
-            new TuiBlockHeader(
-                GetSemanticCheckCaption(checkName),
-                GetSemanticCheckTitle(completed.Phase, checkName),
-                GetSemanticOutcomeText(completed.Outcome),
-                GetElapsedText(completed.ElapsedMilliseconds, showOperationDurations),
-                GetSemanticFeedbackRole(completed.Analysis, completed.Outcome, checkName),
-                GetSemanticFeedbackRole(completed.Analysis, completed.Outcome, checkName)),
-            GetSemanticCheckLines(completed, limits ?? new()),
-            ChildIndent: "  ");
 
-        return FormatBlock(block);
+        // Use the recorded outcome, duration and producer-specific findings.
+        var role = GetSemanticFeedbackRole(completed.Analysis, completed.Outcome, checkName);
+        return FormatSemanticCheckBlock(
+            checkName,
+            completed.Phase,
+            GetSemanticOutcomeText(completed.Outcome),
+            GetElapsedText(completed.ElapsedMilliseconds, showOperationDurations),
+            role,
+            GetSemanticCheckLines(completed, limits ?? new()));
+    }
+
+    /// <summary>Projects verified candidate results as ordinary committed-source checks without recording another execution.</summary>
+    internal static IReadOnlyList<PresentationTextItem> GetPromotedChecks(SourceEditAnalysis? analysis, TuiResourceLimits limits)
+    {
+        // Only exact committed evidence can stand in for a fresh post-edit check.
+        if (analysis is not { CandidateReused: true, CommittedGeneration: not null, Pending: false, Obsolete: false })
+        {
+            return [];
+        }
+
+        // Project each enabled producer with its usual expandable findings and a stable identity.
+        var items = new List<PresentationTextItem>(2);
+        AddCheck("advisory edit analysis", EditFeedbackStage.PostCompiler, analysis.CompilerCompletedSuccessfully);
+        if (analysis.Analyzers.Status != "disabled")
+        {
+            AddCheck("advisory edit analyzers", EditFeedbackStage.PostAnalyzer, analysis.Analyzers.Status == "completed");
+        }
+
+        return items;
+
+        void AddCheck(string name, EditFeedbackStage stage, bool complete)
+        {
+            // Retain the same header, coverage and details as an independently executed check.
+            var role = GetSemanticFeedbackRole(analysis, complete ? SemanticCheckOutcome.Completed : SemanticCheckOutcome.Degraded, name);
+            var lines = GetEditAnalysisLines(analysis, SemanticCheckPhase.PostMutation, complete, limits, name);
+            var block = FormatSemanticCheckBlock(name, SemanticCheckPhase.PostMutation, "pre-edit result reused", null, role, lines);
+            var segments = new List<PresentationTextSegment>();
+            InteractionEventSegments.AppendLifecycleBlock(segments, block, role);
+
+            // Keep disclosure and row replacement scoped to this edit and producer.
+            var summary = GetSemanticFeedbackSummary(analysis, complete, name);
+            items.Add(new(segments)
+            {
+                Disclosure = InteractionEventSegments.CreateBlockDisclosure($"promoted:{analysis.EffectId}:{stage}", block, summary, role, false),
+                EditFeedback = new(analysis.EffectId, stage, Revision: analysis.Revision),
+            });
+        }
     }
 
     /// <summary>Displays delivered edit evidence without implying another compiler pass or duration.</summary>
@@ -1323,8 +1367,10 @@ internal static partial class InteractionPresentationFormatter
     private static string? GetToolDetail(
         ToolInvocationStarted started,
         ToolInvocationCompleted? completed,
-        ToolActivitySource? source)
+        ToolActivitySource? source,
+        string? editDetail = null)
     {
+        // Identify the tool before attaching its host-owned result.
         var detail = new StringBuilder();
         if (source is { Kind: not ToolActivitySourceKind.Unknown } && !string.IsNullOrWhiteSpace(source.DisplayName))
         {
@@ -1346,7 +1392,6 @@ internal static partial class InteractionPresentationFormatter
             activityDetail = readDetail;
         }
 
-        var editDetail = completed is null ? null : GetBuiltInEditResultDetail(started, completed, source);
         var resultDetail = editDetail ?? (completed is null ? null : GetBuiltInSearchResultDetail(started, completed, source));
         if (resultDetail is not null)
         {
@@ -1426,8 +1471,13 @@ internal static partial class InteractionPresentationFormatter
     private static string? GetBuiltInEditResultDetail(
         ToolInvocationStarted started,
         ToolInvocationCompleted completed,
-        ToolActivitySource? source)
+        ToolActivitySource? source,
+        out EditFeedbackRow? receiptRow,
+        out SourceEditAnalysis? reusedAnalysis)
     {
+        // Accept correlation only from successful built-in edit results.
+        receiptRow = null;
+        reusedAnalysis = null;
         if (!completed.Succeeded
             || string.IsNullOrWhiteSpace(completed.ResultJson)
             || !string.Equals(started.ToolName, "edit_source", StringComparison.Ordinal)
@@ -1451,6 +1501,38 @@ internal static partial class InteractionPresentationFormatter
                 return null;
             }
 
+            // A pending receipt acknowledges the write. Settled tool completions follow their checks.
+            var feedbackPending = root.TryGetProperty(nameof(SourceEditReceipt.PostEditFeedbackPending), out var pending)
+                && pending.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty(nameof(SourceEditReceipt.EffectId), out var effect)
+                && effect.ValueKind == JsonValueKind.String && effect.TryGetGuid(out var id) && id != Guid.Empty)
+            {
+                receiptRow = new(id, feedbackPending ? EditFeedbackStage.Applied : EditFeedbackStage.Completed);
+            }
+
+            // Promoted candidate evidence has no separate post-edit completion event.
+            var prefix = feedbackPending ? "Applied while post-edit checks were pending - " : string.Empty;
+            if (!feedbackPending && receiptRow is not null && root.TryGetProperty(nameof(SourceEditReceipt.Analysis), out var analysis)
+                && analysis.ValueKind == JsonValueKind.Object && analysis.TryGetProperty(nameof(SourceEditAnalysis.CandidateReused), out var reused)
+                && reused.ValueKind == JsonValueKind.True)
+            {
+                // Older or malformed optional evidence cannot invalidate the authoritative disk receipt.
+                try
+                {
+                    var evidence = analysis.Deserialize<SourceEditAnalysis>();
+                    if (evidence is { Obsolete: false, Pending: false, CommittedGeneration: not null, Analyzers.Omissions: not null, Omissions: not null, Diagnostics: not null }
+                        && evidence.EffectId == receiptRow.EffectId && evidence.Diagnostics.All(diagnostic => diagnostic is not null))
+                    {
+                        reusedAnalysis = evidence;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // The receipt still identifies the files even when its optional analysis cannot be read.
+                }
+            }
+
+            // Keep the check disposition ahead of the bounded list of changed paths.
             var count = files.GetArrayLength();
             var paths = new List<string>();
             foreach (var file in files.EnumerateArray().Take(3))
@@ -1467,7 +1549,7 @@ internal static partial class InteractionPresentationFormatter
             var summary = count == 0 ? "no files edited"
                 : count == 1 ? paths[0]
                 : $"{count} files: {string.Join(", ", paths)}" + (count > paths.Count ? $" (+{count - paths.Count} more)" : string.Empty);
-            return completed.IsTruncated ? summary + ", truncated" : summary;
+            return prefix + (completed.IsTruncated ? summary + ", truncated" : summary);
         }
         catch (JsonException)
         {
@@ -1623,6 +1705,12 @@ internal static partial class InteractionPresentationFormatter
             || analysis.Analyzers.ReportableFindings > analysis.Diagnostics.Count(item => item.Producer == "analyzer");
         return checkName is null ? compilerTruncated || analyzerTruncated
             : checkName == "advisory edit analyzers" ? analyzerTruncated : compilerTruncated;
+    }
+
+    private static string FormatSemanticCheckBlock(string name, SemanticCheckPhase phase, string outcome, string? elapsed, PresentationTextRole role, IReadOnlyList<TuiBlockLine> lines)
+    {
+        var header = new TuiBlockHeader(GetSemanticCheckCaption(name), GetSemanticCheckTitle(phase, name), outcome, elapsed, role, role);
+        return FormatBlock(new TuiBlockPresentation(header, lines, ChildIndent: "  "));
     }
 
     private static IReadOnlyList<TuiBlockLine> GetSemanticCheckLines(SemanticCheckCompleted completed, TuiResourceLimits limits)

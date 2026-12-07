@@ -24,7 +24,7 @@ internal sealed class ConversationTranscript
     private readonly Dictionary<MutationSetId, MutationApprovalLevel> _mutationApprovalLevels = [];
     private readonly Dictionary<MutationSetId, ApprovalId> _mutationSetApprovals = [];
     private readonly Dictionary<MutationSetId, Dictionary<string, (MutationApplied Event, int Count)>> _pendingAppliedMutations = [];
-    private readonly Dictionary<(RunId RunId, SemanticCheckId SemanticCheckId), SemanticCheckStarted> _pendingSemanticChecks = [];
+    private readonly SemanticCheckTranscript _checks = new();
     private readonly Dictionary<SemanticRefreshId, LinkedListNode<SemanticRefreshId>> _renderedSemanticRefreshStarts = [];
     private readonly LinkedList<SemanticRefreshId> _renderedSemanticRefreshStartOrder = [];
     private readonly Dictionary<ToolInvocationId, ToolInvocationStarted> _pendingTools = [];
@@ -64,6 +64,12 @@ internal sealed class ConversationTranscript
     /// <summary>Gets whether the last applied event ended a tool completion with generated empty detail.</summary>
     internal bool EndsWithToolDetailPlaceholder { get; private set; }
 
+    /// <summary>Gets the visual row owned by the last edit-related event.</summary>
+    internal EditFeedbackRow? EditFeedback { get; private set; }
+
+    /// <summary>Gets the check rows displayed before the current receipt, final feedback or run boundary.</summary>
+    internal IReadOnlyList<PresentationTextItem> ChecksBeforeEvent { get; private set; } = [];
+
     /// <summary>Gets the count-only memory summary owned by the last applied tool completion.</summary>
     internal string? ToolMemorySummary { get; private set; }
 
@@ -86,6 +92,8 @@ internal sealed class ConversationTranscript
     {
         EndsWithToolDetailPlaceholder = false;
         ToolMemorySummary = null;
+        EditFeedback = null;
+        ChecksBeforeEvent = [];
         ArgumentNullException.ThrowIfNull(domainEvent);
         switch (domainEvent)
         {
@@ -171,8 +179,12 @@ internal sealed class ConversationTranscript
                     elapsed));
                 _answerActive = false;
                 return true;
+            case DiagnosticObserved { Code: "AdvisorySemanticFeedback", IncompleteSemanticEffectId: { } incomplete }:
+                // Keep active check identities for late results after a bounded wait.
+                ChecksBeforeEvent = _checks.DescribeDeadline(incomplete);
+                return false;
             case DiagnosticObserved { Code: "AdvisorySemanticFeedback", PendingSemanticEffectId: { } waitingEffect } diagnostic:
-                if (!_pendingSemanticChecks.Values.Any(check => check.EffectId == waitingEffect))
+                if (!_checks.IsWaiting(waitingEffect))
                 {
                     return false;
                 }
@@ -181,21 +193,26 @@ internal sealed class ConversationTranscript
                 _answerActive = false;
                 return true;
             case DiagnosticObserved { Code: "AdvisorySemanticFeedback", EditAnalysis: { } analysis }:
+                ChecksBeforeEvent = InteractionPresentationFormatter.GetPromotedChecks(analysis, _limits);
                 AppendLifecycleBlock(InteractionPresentationFormatter.FormatFinalizedEditFeedback(analysis, _limits));
                 _answerActive = false;
                 return true;
-            case SemanticCheckStarted started:
-                _reasoningActive = false;
+            case SemanticCheckStarted or SemanticCheckCompleted:
+                // Preserve the pane's block spacing around the shared compiler and analyzer projection.
                 _answerActive = false;
-                _pendingSemanticChecks[CreateSemanticCheckKey(started)] = started;
-                return false;
-            case SemanticCheckCompleted completed:
-                var key = CreateSemanticCheckKey(completed);
-                var matchedStart = _pendingSemanticChecks.Remove(key, out var pending)
-                    ? pending
-                    : CreateSyntheticSemanticCheckStart(completed);
-                AppendSemanticCheckCompletion(matchedStart, completed);
-                _answerActive = false;
+                if (domainEvent is SemanticCheckStarted)
+                {
+                    _reasoningActive = false;
+                }
+
+                var check = _checks.Project(domainEvent, _showOperationDurations, _limits);
+                EditFeedback = check.Row;
+                if (check.Text is null)
+                {
+                    return false;
+                }
+
+                AppendLifecycleBlock(check.Text);
                 return true;
             case RunCompleted completed:
                 // A cancelled event publication may omit the normal approval boundary.
@@ -210,7 +227,8 @@ internal sealed class ConversationTranscript
                     _pendingSkills.Remove(id);
                 }
 
-                RemovePendingSemanticChecks(completed.RunId);
+                ChecksBeforeEvent = _checks.DescribeRunEnd(completed.RunId);
+                _checks.ForgetRun(completed.RunId);
                 RemoveRunCorrelationState(completed.RunId);
                 _answerActive = false;
                 _reasoningActive = false;
@@ -534,30 +552,26 @@ internal sealed class ConversationTranscript
         ToolInvocationCompleted completed,
         IReadOnlyList<PresentationTextSegment>? progress)
     {
+        // Read the authoritative disk receipt and any verified committed evidence.
         var text = InteractionPresentationFormatter.FormatToolCompletion(
             started,
             completed,
             _showOperationDurations,
             out var endsWithPlaceholder,
             out var memorySummary,
+            out var receiptRow,
+            out var reusedAnalysis,
             _inspectCodeExploreOutput(),
             progress,
             _limits.MaximumToolInspectionCharacters,
             _limits);
+
+        // Place verified checks after the mutation and before the completed tool block.
+        ChecksBeforeEvent = InteractionPresentationFormatter.GetPromotedChecks(reusedAnalysis, _limits);
+        EditFeedback = receiptRow;
         EndsWithToolDetailPlaceholder = endsWithPlaceholder;
         ToolMemorySummary = memorySummary;
         AppendLifecycleBlock(text);
-    }
-
-    private void AppendSemanticCheckCompletion(
-        SemanticCheckStarted started,
-        SemanticCheckCompleted completed)
-    {
-        AppendLifecycleBlock(InteractionPresentationFormatter.FormatSemanticCheckCompletion(
-            started,
-            completed,
-            _showOperationDurations,
-            _limits));
     }
 
     private bool AppendSemanticRefreshCompletion(SemanticRefreshCompleted completed)
@@ -682,40 +696,6 @@ internal sealed class ConversationTranscript
 
         _renderedSemanticRefreshStartOrder.Remove(node);
         return true;
-    }
-
-    private void RemovePendingSemanticChecks(RunId runId)
-    {
-        foreach ((var pendingRunId, var pendingCheckId) in _pendingSemanticChecks.Keys.ToArray())
-        {
-            if (pendingRunId == runId)
-            {
-                _pendingSemanticChecks.Remove((pendingRunId, pendingCheckId));
-            }
-        }
-    }
-
-    private static (RunId RunId, SemanticCheckId SemanticCheckId) CreateSemanticCheckKey(
-        SemanticCheckStarted started)
-    {
-        return (started.RunId, started.SemanticCheckId);
-    }
-
-    private static (RunId RunId, SemanticCheckId SemanticCheckId) CreateSemanticCheckKey(
-        SemanticCheckCompleted completed)
-    {
-        return (completed.RunId, completed.SemanticCheckId);
-    }
-
-    private static SemanticCheckStarted CreateSyntheticSemanticCheckStart(SemanticCheckCompleted completed)
-    {
-        return new SemanticCheckStarted(
-            completed.SessionId,
-            completed.OccurredAt,
-            completed.RunId,
-            completed.SemanticCheckId,
-            completed.Phase,
-            completed.CheckName);
     }
 
     private void EnsureEventPresentationBoundary()

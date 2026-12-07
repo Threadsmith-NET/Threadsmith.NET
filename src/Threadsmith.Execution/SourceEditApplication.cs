@@ -112,7 +112,16 @@ public sealed class SourceEditApplication :
         await using var lease = await _workspaces.AcquireEditLeaseAsync(command.WorkspaceId, cancellationToken);
         if (await _effects.ReplayEditAsync(command, cancellationToken) is { } previous)
         {
-            return previous with { Detail = "Previously recorded edit outcome; this invocation did not write again. " + previous.Detail };
+            // A retry reuses the journaled disk outcome and observes the current checks for that exact effect.
+            var pendingFeedback = previous.Status == SourceEditStatus.Applied
+                && _feedback.TryGetValue(command.SessionId, out var ownerFeedback)
+                && ownerFeedback.EffectId == previous.EffectId && ownerFeedback.WorkspaceId == command.WorkspaceId
+                && HasPendingFeedback(ownerFeedback, command.RunId);
+            return previous with
+            {
+                Detail = "Previously recorded edit outcome; this invocation did not write again. " + previous.Detail,
+                PostEditFeedbackPending = pendingFeedback,
+            };
         }
 
         var workspace = _workspaces.GetWorkspace(command.WorkspaceId);
@@ -225,7 +234,10 @@ public sealed class SourceEditApplication :
 
                 if (analysis is not null)
                 {
-                    _feedback[command.SessionId] = new(command.SessionId, command.RunId, command.WorkspaceId, command.EffectId, analysis.Revision, analysis);
+                    // Report the post-edit state at the time the disk receipt is handed to the caller.
+                    var delivery = new FeedbackDelivery(command.SessionId, command.RunId, command.WorkspaceId, command.EffectId, analysis.Revision, analysis);
+                    _feedback[command.SessionId] = delivery;
+                    receipt = receipt with { PostEditFeedbackPending = HasPendingFeedback(delivery, command.RunId) };
                 }
             }
 
@@ -767,6 +779,10 @@ public sealed class SourceEditApplication :
         }
     }
 
+    /// <summary>Identifies rounds whose closing answer must pass through the edit feedback decision.</summary>
+    internal bool HasFeedbackForRound(SessionId sessionId, RunId runId) =>
+        _feedback.TryGetValue(sessionId, out var delivery) && (delivery.RunId == runId || delivery.CarryForward);
+
     /// <summary>Reports whether another worker still owes delivery of this goal's edit diagnostics.</summary>
     internal bool IsGoalFeedbackClaimedByAnotherRun(SessionId sessionId, RunId runId) =>
         _feedback.TryGetValue(sessionId, out var delivery) && delivery.PausedGoalReview?.ClaimedBy is { } owner && owner != runId;
@@ -794,8 +810,12 @@ public sealed class SourceEditApplication :
             return RequireFinalFeedbackReview(sessionId, feedback);
         }
 
+        // Zero is an immediate final decision with the same visible incomplete outcome as an expired wait.
         if (_finalFeedbackWait == TimeSpan.Zero)
         {
+            await _events.PublishAsync(
+                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: post-edit feedback was still pending at the final-feedback boundary.") { IncompleteSemanticEffectId = delivery.EffectId },
+                cancellationToken);
             var available = TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback)
                 ?? (retainGoalFeedback ? feedback : GetLatestFeedbackDelivery(delivery) ?? feedback);
             return RequireFinalFeedbackReview(sessionId, available);
@@ -838,7 +858,7 @@ public sealed class SourceEditApplication :
             }
 
             await _events.PublishAsync(
-                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: semantic checks did not finish before the final-feedback deadline. Still-current results may reach a future turn."),
+                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: semantic checks did not finish before the final-feedback deadline. Still-current results may reach a future turn.") { IncompleteSemanticEffectId = delivery.EffectId },
                 cancellationToken);
             var available = TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback)
                 ?? (retainGoalFeedback ? feedback : GetLatestFeedbackDelivery(delivery) ?? feedback);

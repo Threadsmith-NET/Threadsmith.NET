@@ -17,7 +17,6 @@ internal sealed class ModelOutputCoalescer : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly StringBuilder _pending = new();
     private readonly Task _worker;
-    private bool _published;
     private ExceptionDispatchInfo? _publicationFailure;
 
     /// <summary>Joins timed delivery and drains accepted text, including on cancellation or provider failure.</summary>
@@ -72,12 +71,16 @@ internal sealed class ModelOutputCoalescer : IAsyncDisposable
         _worker = PublishOnTimerAsync();
     }
 
+    /// <summary>Gets the length of the display prefix delivered successfully, including any drained tail.</summary>
+    internal long PublishedCharacters { get; private set; }
+
     /// <summary>Stops provider consumption if timed publication fails.</summary>
     internal CancellationToken Token => _lifetime.Token;
 
     /// <summary>Appends already-sanitized text without changing raw response accounting.</summary>
     internal async Task AppendAsync(string text, CancellationToken cancellationToken)
     {
+        // Serialize provider fragments with timed and terminal flushes.
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -95,6 +98,7 @@ internal sealed class ModelOutputCoalescer : IAsyncDisposable
                     count--;
                 }
 
+                // Schedule the tail and publish the first or a full batch immediately.
                 if (_pending.Length == 0)
                 {
                     _timer.Period = _flushInterval;
@@ -102,7 +106,7 @@ internal sealed class ModelOutputCoalescer : IAsyncDisposable
 
                 _pending.Append(text, offset, count);
                 offset += count;
-                if (!_published || _pending.Length == _maximumCharacters || count == 0)
+                if (PublishedCharacters == 0 || _pending.Length == _maximumCharacters || count == 0)
                 {
                     await PublishPendingAsync();
                 }
@@ -168,7 +172,7 @@ internal sealed class ModelOutputCoalescer : IAsyncDisposable
                 [new ModelOutputObserved(_sessionId, _timeProvider.GetUtcNow(), text)],
                 static () => true,
                 admission.Token);
-            _published = true;
+            PublishedCharacters += text.Length;
         }
         catch (Exception exception)
         {

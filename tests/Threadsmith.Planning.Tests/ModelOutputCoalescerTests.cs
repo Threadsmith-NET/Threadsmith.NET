@@ -130,6 +130,32 @@ public static class ModelOutputCoalescerTests
         Assert.Equal(0, clock.ActiveTimers);
     }
 
+    /// <summary>Cancellation between display batches leaves an exact prefix for archival.</summary>
+    [Fact]
+    public static async Task CancellationDuringAppendTracksOnlyDeliveredPrefix()
+    {
+        // Cancel the run from the first committed delivery, before the next batch can be accepted.
+        var clock = new ManualClock();
+        await using var events = new DomainEventStream(timeProvider: clock);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var received = new List<string>();
+        await using var subscription = events.Subscribe(async (item, _) =>
+        {
+            received.Add(Assert.IsType<ModelOutputObserved>(item).Text);
+            await stop.CancelAsync();
+        });
+
+        // Disposal joins the publisher before conversation history reads the delivered length.
+        var output = new ModelOutputCoalescer(events, SessionId.New(), new() { MaxModelOutputBatchCharacters = 4 }, clock, stop.Token);
+        await using (output)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => output.AppendAsync("12345678", stop.Token));
+        }
+
+        Assert.Equal("1234", Assert.Single(received));
+        Assert.Equal(4, output.PublishedCharacters);
+    }
+
     /// <summary>Surfaces timer failures and stops upstream consumption.</summary>
     [Fact]
     public static async Task TimedPublicationFailure_CancelsStreamAndPropagatesWithoutRetry()

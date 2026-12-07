@@ -480,6 +480,10 @@ public sealed record DiagnosticObserved(
 
     /// <summary>Correlates a waiting notice with the existing semantic activity, so completed work does not display a stale wait.</summary>
     public Guid? PendingSemanticEffectId { get; init; }
+
+    /// <summary>Identifies the applied edit whose final-feedback wait ended with outstanding checks.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? IncompleteSemanticEffectId { get; init; }
 }
 
 /// <summary>A test run completed.</summary>

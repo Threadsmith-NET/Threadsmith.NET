@@ -96,7 +96,8 @@ public sealed class DotNetBuildTool : NativeValidationTargetTool<BuildToolReques
                 promptLoader,
                 PromptFileNames.ToolDotnetBuildDescription,
                 RepositoryTrustLevel.TrustedBuild,
-                executable: true),
+                executable: true,
+                timeout: TimeSpan.FromMinutes(15)),
             limits)
     {
     }
@@ -124,7 +125,8 @@ public sealed class DotNetAnalyzerTool : NativeValidationTargetTool<AnalyzerTool
                 promptLoader,
                 PromptFileNames.ToolDotnetAnalyzersDescription,
                 RepositoryTrustLevel.TrustedBuild,
-                executable: true),
+                executable: true,
+                timeout: TimeSpan.FromMinutes(15)),
             limits)
     {
     }
@@ -685,7 +687,8 @@ internal static class NativeValidationToolDefinitions
         IPromptLoader promptLoader,
         string promptFileName,
         RepositoryTrustLevel trust,
-        bool executable)
+        bool executable,
+        TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(promptLoader);
         return ToolDefinitionFactory.Create<TInput, TOutput>(
@@ -695,7 +698,7 @@ internal static class NativeValidationToolDefinitions
             trust,
             ApprovalLevel.None,
             executable ? ToolSideEffect.ExecutesCode : ToolSideEffect.ReadOnly,
-            executable ? TimeSpan.FromMilliseconds(new ValidationResourceLimits().TimeoutMilliseconds) : TimeSpan.FromSeconds(10),
+            timeout ?? (executable ? TimeSpan.FromMilliseconds(new ValidationResourceLimits().TimeoutMilliseconds) : TimeSpan.FromSeconds(10)),
             1024 * 1024);
     }
 }

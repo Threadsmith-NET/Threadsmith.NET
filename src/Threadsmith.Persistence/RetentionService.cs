@@ -6,11 +6,14 @@ using Threadsmith.Core;
 /// <summary>Configuration for the retention policy (strategy §19.6).</summary>
 public sealed record RetentionOptions
 {
+    /// <summary>Default number of days a session remains eligible for replay after its last event.</summary>
+    public const int DefaultSessionAgeDays = 14;
+
     /// <summary>Whether age-based retention cleanup is enabled.</summary>
     public bool Enabled { get; init; } = true;
 
     /// <summary>Minimum session age before retention cleanup may remove it.</summary>
-    public TimeSpan SessionAge { get; init; } = TimeSpan.FromDays(14);
+    public TimeSpan SessionAge { get; init; } = TimeSpan.FromDays(DefaultSessionAgeDays);
 
     /// <summary>Whether full prompt artifacts are retained.</summary>
     public bool RetainFullPrompts { get; init; } = true;

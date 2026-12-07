@@ -407,7 +407,7 @@ public sealed partial class SemanticEngine
     {
         // Both workers share the phase owner and may run concurrently within that phase.
         var compiler = AnalyzeEditCandidateAsync(candidate);
-        var analyzers = _editOptions.Analyzers.Enabled ? AnalyzeAutomaticEditAnalyzersAsync(candidate) : Task.CompletedTask;
+        var analyzers = _editOptions.Analyzers.Enabled ? AnalyzeAutomaticEditAnalyzersAsync(candidate, compiler) : Task.CompletedTask;
 
         // Publish a terminal revision only after both workers finish delivering their events.
         if (!await ObserveEditChecksAsync(compiler, analyzers, allowance, _analyzerTimeProvider, cancellationToken))

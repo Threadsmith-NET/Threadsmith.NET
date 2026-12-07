@@ -1009,7 +1009,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         var retentionOptions = new RetentionOptions
         {
             Enabled = configuration.GetValue("persistence:retention:enabled", true),
-            SessionAge = TimeSpan.FromDays(configuration.GetValue("persistence:retention:sessionAgeDays", 14)),
+            SessionAge = TimeSpan.FromDays(configuration.GetValue("persistence:retention:sessionAgeDays", RetentionOptions.DefaultSessionAgeDays)),
             MetadataOnly = configuration.GetValue("persistence:retention:metadataOnly", false),
             RetainFullPrompts = configuration.GetValue("persistence:retention:retainFullPrompts", true),
             RetainFullModelOutput = configuration.GetValue("persistence:retention:retainFullModelOutput", true),

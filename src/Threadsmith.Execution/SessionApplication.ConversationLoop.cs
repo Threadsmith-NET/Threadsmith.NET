@@ -330,6 +330,17 @@ public sealed partial class SessionApplication
                         await ShowGoalResultAsync(round, "Goal paused: new edit diagnostics need review before the goal can finish.", cancellationToken);
                         return;
                     }
+                    else
+                    {
+                        // A receiving run without its own edit has no journal outcome to report this failure.
+                        if (finalFeedbackDelivery?.RunId != runId)
+                        {
+                            throw new InvalidOperationException("The run ended before it could review new semantic feedback from an earlier edit.");
+                        }
+
+                        // The originating edit run records its review obligation during finalization.
+                        return;
+                    }
                 }
 
                 if (activeGoal is not null && _sourceEdits?.IsGoalFeedbackClaimedByAnotherRun(registration.SessionId, runId) == true)
@@ -367,6 +378,12 @@ public sealed partial class SessionApplication
                     continue;
                 }
 
+                // Goal assessment may itself discover newer diagnostics and require another round.
+                if (activeGoal is null || registration.GoalResultCommitted)
+                {
+                    await PublishDeferredAnswerAsync(outcome, cancellationToken);
+                }
+
                 return;
             }
 
@@ -378,6 +395,55 @@ public sealed partial class SessionApplication
         }
 
         throw new UnreachableException();
+    }
+
+    private async Task PublishDeferredAnswerAsync(ConversationRoundOutcome outcome, CancellationToken cancellationToken)
+    {
+        // Rounds without an outstanding edit owner streamed and archived their answer as usual.
+        if (outcome.DeferredDisplay is not { } answer)
+        {
+            return;
+        }
+
+        // Deliver bounded batches, allowing the run to cancel between them.
+        var round = outcome.DispatchedRound;
+        var sessionId = round.Registration.SessionId;
+        var output = new ModelOutputCoalescer(_events, sessionId, _limits, _outputClock, cancellationToken);
+        var completed = false;
+        try
+        {
+            await using (output)
+            {
+                await output.AppendAsync(answer, cancellationToken);
+            }
+
+            completed = true;
+        }
+        finally
+        {
+            // Disposal drains the accepted tail. Archive exactly the prefix that reached the display.
+            var visible = answer[..checked((int)output.PublishedCharacters)];
+            await ArchiveStreamOutputAsync(sessionId, round.RunId, visible, completed);
+        }
+    }
+
+    private async Task ArchiveStreamOutputAsync(SessionId sessionId, RunId runId, string? visible, bool completed)
+    {
+        // Only visible assistant text belongs in conversation history.
+        if (string.IsNullOrWhiteSpace(visible))
+        {
+            return;
+        }
+
+        // Once displayed, the message survives run cancellation. Preserve the original failure on interruption.
+        try
+        {
+            await ArchiveVisibleMessageAsync(sessionId, runId, ConversationRole.Assistant, visible, CancellationToken.None);
+        }
+        catch (Exception exception) when (!completed)
+        {
+            _logger.LogWarning(exception, "Could not archive interrupted assistant output for run {RunId}", runId.Value);
+        }
     }
 
     private async Task CommitRunSteeringAsync(
@@ -907,7 +973,12 @@ public sealed partial class SessionApplication
         CancellationToken cancellationToken)
     {
         loopState.BeginCurrentGroup(round.ModelRequest.ToolContinuationRound);
-        var streamState = new ModelRoundStreamState(loopState.MaximumOutputCharacters, _sanitizer);
+
+        // Hold a possible final answer while this run owns edit feedback that can still change.
+        var streamState = new ModelRoundStreamState(loopState.MaximumOutputCharacters, _sanitizer)
+        {
+            DeferredDisplay = _sourceEdits?.HasFeedbackForRound(round.Registration.SessionId, round.RunId) == true ? new() : null,
+        };
         ModelRequestHookBoundary? modelHookBoundary = null;
         var originalToolSnapshot = round.InvocationContext?.ModelVisibleToolSnapshotId;
         BudgetStatus? modelWallClockBudget = null;
@@ -965,11 +1036,14 @@ public sealed partial class SessionApplication
                 {
                     loopState.TransientState.ValidateHistory(round.ModelRequest);
                     streamState.BudgetUsage.Start(round.Registration.Budget, round.ModelRequest);
+
+                    // Keep the deferred source until disposal confirms how much reached the display.
+                    var deferred = streamState.DeferredDisplay;
                     var streamCompleted = false;
+                    var output = new ModelOutputCoalescer(_events, round.Registration.SessionId, _limits, _outputClock, cancellationToken);
                     try
                     {
-                        await using (var output = new ModelOutputCoalescer(
-                            _events, round.Registration.SessionId, _limits, _outputClock, cancellationToken))
+                        await using (output)
                         {
                             var streamExhausted = false;
                             try
@@ -1013,12 +1087,22 @@ public sealed partial class SessionApplication
                                         drainToken);
                                 }
 
-                                await output.AppendAsync(streamState.DisplayText.Complete(), drainToken);
+                                await streamState.AppendDisplayAsync(output, streamState.DisplayText.Complete(), drainToken);
                                 if (streamExhausted && round.Registration.RoundGoal is not null && streamState.FinishReason == ModelFinishReason.Length && streamState.HasAcceptedOutput && streamState.PendingToolCalls.Count == 0 && streamState.GeneratedImages.Count == 0)
                                 {
                                     const string marker = "\n[Incomplete: the provider reached its output limit.]";
                                     streamState.TextOutput.Append(marker);
-                                    await output.AppendAsync(marker, drainToken);
+                                    await streamState.AppendDisplayAsync(output, marker, drainToken);
+                                }
+
+                                // Interrupted text belongs to the failed stream. Only continuing responses have a preamble.
+                                var interrupted = !streamExhausted || cancellationToken.IsCancellationRequested;
+                                var continues = streamState.PendingToolCalls.Count > 0
+                                    || (streamState.GeneratedImages.Count > 0 && streamState.ImageContinuationRequested);
+                                if ((interrupted || continues) && streamState.DeferredDisplay is { } visible)
+                                {
+                                    await output.AppendAsync(visible.ToString(), drainToken);
+                                    streamState.DeferredDisplay = null;
                                 }
                             }
                         }
@@ -1027,23 +1111,13 @@ public sealed partial class SessionApplication
                     }
                     finally
                     {
-                        var visibleText = _conversationStore is null ? null : streamState.TextOutput.ToString();
-                        if (!string.IsNullOrWhiteSpace(visibleText))
+                        // A final answer still behind the feedback decision has no delivered prefix.
+                        if (_conversationStore is not null)
                         {
-                            try
-                            {
-                                // Accepted visible output survives cancellation and provider failure; it is not a success receipt.
-                                await ArchiveVisibleMessageAsync(
-                                    round.Registration.SessionId,
-                                    round.RunId,
-                                    ConversationRole.Assistant,
-                                    visibleText,
-                                    CancellationToken.None);
-                            }
-                            catch (Exception exception) when (!streamCompleted)
-                            {
-                                _logger.LogWarning(exception, "Could not archive interrupted assistant output for run {RunId}", round.RunId.Value);
-                            }
+                            var visible = deferred is null
+                                ? streamState.TextOutput.ToString()
+                                : deferred.ToString(0, checked((int)output.PublishedCharacters));
+                            await ArchiveStreamOutputAsync(round.Registration.SessionId, round.RunId, visible, streamCompleted);
                         }
                     }
                 }
@@ -1254,6 +1328,7 @@ public sealed partial class SessionApplication
         return new ConversationRoundOutcome(
             round,
             streamState.TextOutput.ToString(),
+            streamState.DeferredDisplay?.ToString(),
             streamState.ToolInvoked,
             preToolSteering,
             textRetainedInToolGroup,
@@ -1350,7 +1425,7 @@ public sealed partial class SessionApplication
             loopState.AddCurrentAssistantText(chunk.Text);
             foreach (var safe in streamState.DisplayText.Append(chunk.Text))
             {
-                await output.AppendAsync(safe, cancellationToken);
+                await streamState.AppendDisplayAsync(output, safe, cancellationToken);
             }
         }
 
@@ -3143,6 +3218,7 @@ public sealed partial class SessionApplication
     private sealed record ConversationRoundOutcome(
         ConversationRound DispatchedRound,
         string TextOutput,
+        string? DeferredDisplay,
         bool ToolInvoked,
         IReadOnlyList<RunSteeringMessage> PreToolSteering,
         bool TextRetainedInToolGroup,
@@ -4319,6 +4395,22 @@ public sealed partial class SessionApplication
         public bool PolicyBlocked { get; set; }
 
         public bool HasResponseEnvelope { get; set; }
+
+        public StringBuilder? DeferredDisplay { get; set; }
+
+        public Task AppendDisplayAsync(ModelOutputCoalescer output, string text, CancellationToken cancellationToken)
+        {
+            // Stream ordinary replies immediately through the existing sanitizer and coalescer.
+            if (DeferredDisplay is null)
+            {
+                return output.AppendAsync(text, cancellationToken);
+            }
+
+            // Keep already-sanitized fragments in provider order until the host accepts the reply.
+            cancellationToken.ThrowIfCancellationRequested();
+            DeferredDisplay.Append(text);
+            return Task.CompletedTask;
+        }
 
         public void MarkCorrectiveTurnRequested()
         {

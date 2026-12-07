@@ -58,7 +58,7 @@ public sealed partial class SemanticEngine
         return ([.. healthy], [.. failures]);
     }
 
-    private async Task AnalyzeAutomaticEditAnalyzersAsync(EditCandidate candidate)
+    private async Task AnalyzeAutomaticEditAnalyzersAsync(EditCandidate candidate, Task compiler)
     {
         // Publish the phase and coverage before checking eligibility.
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -140,6 +140,8 @@ public sealed partial class SemanticEngine
         }
         finally
         {
+            // Release the analyzer slot as soon as its computation ends.
+            var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             if (admitted)
             {
                 execution.ReleaseUnusedAdmission();
@@ -147,6 +149,10 @@ public sealed partial class SemanticEngine
 
             try
             {
+                // Publish the two concurrent computations in the order shown to the user.
+#pragma warning disable VSTHRD003 // Both producer tasks belong to this candidate and release their slots before publication.
+                await compiler;
+#pragma warning restore VSTHRD003
                 SourceEditAnalysis result;
                 lock (_gate)
                 {
@@ -162,7 +168,7 @@ public sealed partial class SemanticEngine
                         phase,
                         "advisory edit analyzers",
                         outcome,
-                        (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                        elapsed,
                         "Optional document analyzer work finished independently of compiler analysis; build and tests remain separate.")
                     { Analysis = result },
                     CancellationToken.None);

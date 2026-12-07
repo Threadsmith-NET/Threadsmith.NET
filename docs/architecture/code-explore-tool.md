@@ -42,7 +42,7 @@ Every numeric operational cap accepts a positive value or zero (disabled); negat
 | `maximumResultBytes`, `maximumMarkdownBytes` | Tool definition, structured fit, Markdown rendering and post-sanitization fitting, intersected with actual model capacity |
 | `maximumNaturalLanguageCandidateSummaries`, `maximumPresentation*`, `maximumFileRelevanceSummaries`, `maximumAmbiguityGroups`, `maximumMetadataReservationCharacters`, `markdownMaximum*` | Structured presentation details, source metadata reservation and Markdown category/detail/omission/cursor counts |
 | `maximumCursorCharacters`, `maximumCursorPayloadBytes`, `maximumEmbeddedQueryCharacters` | Both continuation creation and replay decoding |
-| `outerTimeoutMilliseconds` | Central tool pipeline lifetime; zero disables the local timer only |
+| `outerTimeoutMilliseconds` | Central tool pipeline lifetime; defaults to 135,000 ms, allowing 15 seconds beyond the default 120,000 ms semantic query budget; zero disables the local timer only |
 | `adaptiveSizingEnabled`, `tiny`, `small`, `medium`, `large`, `veryLarge` | Repository-tier default file/source/per-file/Markdown allowances plus advisory follow-up count and verbosity |
 
 The complete field/default inventory is in `.threadsmith/config.example`; each field is constructor-owned immutable data, not a model argument. Provider transport timeouts and the selected profile's capacity remain owned by their existing shared configuration. Ranking weights, edit-distance relevance, declaration clustering, source-visibility proof, protocol versions, digest structure, and the thresholds used to classify repository size are not operational output caps.

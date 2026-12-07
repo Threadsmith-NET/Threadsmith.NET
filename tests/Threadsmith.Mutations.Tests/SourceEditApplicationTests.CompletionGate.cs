@@ -1,6 +1,12 @@
 namespace Threadsmith.Mutations.Tests;
 
+using Microsoft.Extensions.Logging.Abstractions;
+using Threadsmith.Context;
 using Threadsmith.Core;
+using Threadsmith.Execution;
+using Threadsmith.Models;
+using Threadsmith.Telemetry;
+using Threadsmith.Tools;
 using Xunit;
 
 public sealed partial class SourceEditApplicationTests
@@ -128,10 +134,16 @@ public sealed partial class SourceEditApplicationTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
-        var analyzer = new AdvisoryAnalyzer([], pending: true);
+        var analyzer = new AdvisoryAnalyzer([], pending: true) { PendingAnalyzers = true };
         var edits = fixture.CreateApplication(analyzer: analyzer, editOptions: new() { FinalFeedbackWaitMilliseconds = 0 });
-        await edits.HandleAsync(fixture.Replace("Example", "Changed", false), ct);
 
+        // A successful disk receipt explicitly reports the outstanding committed-source checks.
+        var command = fixture.Replace("Example", "Changed", false);
+        var receipt = await edits.HandleAsync(command, ct);
+        Assert.True(receipt.PostEditFeedbackPending);
+        Assert.True((await edits.HandleAsync(command, ct)).PostEditFeedbackPending);
+
+        // An immediate feedback decision still leaves the run's review obligation outstanding.
         var pending = await edits.WaitForFinalFeedbackAsync(fixture.SessionId, fixture.RunId, ct);
         Assert.True(pending!.Pending);
         Assert.Null(await edits.WaitForFinalFeedbackAsync(fixture.SessionId, fixture.RunId, ct));
@@ -140,6 +152,154 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(ExecutionCheckpointPhase.Failed, outcome!.Status);
         Assert.Contains(outcome.ResidualRisks, risk => risk == "Validation incomplete: final semantic feedback was not reviewed before the run ended.");
         Assert.DoesNotContain(outcome.ResidualRisks, risk => risk.Contains("round budget", StringComparison.Ordinal));
+
+        // Pass the still-pending check to a receiving run with a single closing round.
+        edits.CompleteRun(fixture.RunId);
+        await VerifyCarriedReplyAsync(fixture, edits, analyzer, ct);
+
+        // The same retry observes settled feedback without executing a second write.
+        Assert.False((await edits.HandleAsync(command, ct)).PostEditFeedbackPending);
+        Assert.Equal(1, fixture.Commits.Count);
+    }
+
+    /// <summary>A provider-limit pause preserves deferred partial results without completing the edited goal.</summary>
+    [Fact]
+    public static async Task GoalPublishesDeferredPartialAnswerAtProviderLimit()
+    {
+        // Arrange an edited goal whose clean feedback settles before the partial response is returned.
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await EditFixture.CreateAsync(ct);
+        var analyzer = new AdvisoryAnalyzer([]);
+        var edits = fixture.CreateApplication(analyzer: analyzer);
+        var requests = 0;
+        var provider = new CompletionProvider(1)
+        {
+            FinalText = "The source edit is applied. Remaining work: update the caller.",
+            FinalFinishReason = ModelFinishReason.Length,
+            RequestObserved = _ =>
+            {
+                if (++requests == 2)
+                {
+                    analyzer.Publish(CreateCleanCompletionAnalysis(analyzer));
+                }
+            },
+        };
+        var prompts = TestPromptLoader.Instance;
+        var sanitizer = new SecretOutputSanitizer();
+        var clock = new FakeTimeProvider();
+        var registry = new ToolRegistry([new SourceEditTool(edits, prompts)]);
+        var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new UnexpectedApproval(), fixture.Events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, timeProvider: clock);
+        var evidence = new EvidenceStore(fixture.Events, sanitizer);
+        var assembler = new ContextAssembler(evidence, new TokenEstimator(), new ContextPolicy(), new PromptAppendLoader(sanitizer), sanitizer, fixture.Events, prompts);
+        var archive = new RecordingAnswerArchive();
+        var sessions = new SessionApplication(
+            fixture.Events,
+            provider,
+            UnboundedBudget.Instance,
+            sanitizer,
+            NullLogger<SessionApplication>.Instance,
+            pipeline,
+            (_, _) => Task.FromResult(new ToolInvocationContext { RepositoryPath = fixture.Repository, WorkspaceId = fixture.WorkspaceId, TrustLevel = RepositoryTrustLevel.TrustedMutation, RequestedBy = "model" }),
+            contextAssembler: assembler,
+            evidenceStore: evidence,
+            toolRegistry: registry,
+            limits: new ExecutionLimits { MaxModelRounds = 3 },
+            conversationStore: archive,
+            correctiveMessages: new CorrectiveMessageFactory(prompts),
+            prompts: prompts,
+            sourceEdits: edits,
+            outputClock: clock);
+        sessions.RegisterRestoredSession(fixture.SessionId);
+        const string goal = "Edit Example.cs and update its caller.";
+        await sessions.HandleAsync(new SessionGoalCommand(fixture.SessionId, SessionGoalAction.Set, goal), ct);
+        var events = new System.Collections.Concurrent.ConcurrentQueue<IDomainEvent>();
+        await using var subscription = fixture.Events.Subscribe((item, _) =>
+        {
+            events.Enqueue(item);
+            return Task.CompletedTask;
+        });
+
+        // Act through the normal edit tool, feedback reconciliation, and goal-pause path.
+        var run = await sessions.HandleAsync(new SubmitRequestCommand(fixture.SessionId, goal), ct);
+        await sessions.HandleAsync(new WaitForRunCommand(run), ct);
+
+        // Assert exact delivery and archival, with the answer before the pause notice.
+        const string marker = "\n[Incomplete: the provider reached its output limit.]";
+        const string pause = "Goal paused: the provider did not confirm a complete reply.";
+        var expected = provider.FinalText + marker;
+        var visible = string.Concat(events.OfType<ModelOutputObserved>().Select(item => item.Text));
+        Assert.Equal(expected + $"\n\n{pause}\n", visible);
+        var saved = Assert.Single(archive.Messages, entry => entry.Message.Content == expected);
+        Assert.Equal(ConversationRole.Assistant, saved.Message.Role);
+        Assert.Equal(run, saved.Message.RunId);
+        Assert.False(saved.Token.CanBeCanceled);
+        Assert.Collection(
+            archive.Messages.Where(entry => entry.Message.Role == ConversationRole.Assistant && entry.Message.Receipt is null),
+            entry => Assert.Equal(expected, entry.Message.Content),
+            entry => Assert.Equal(pause, entry.Message.Content));
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.Equal(1, fixture.Commits.Count);
+        Assert.Equal("class Changed { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
+        Assert.Equal(goal, (await sessions.HandleAsync(new SessionGoalCommand(fixture.SessionId, SessionGoalAction.Show), ct)).DisplayText);
+    }
+
+    private static async Task VerifyCarriedReplyAsync(EditFixture fixture, SourceEditApplication edits, AdvisoryAnalyzer analyzer, CancellationToken ct)
+    {
+        // Both attempts inherit the same edit. The first provider fails after delivering a text fragment.
+        var archive = new RecordingAnswerArchive();
+        var requests = 0;
+        var provider = new CompletionProvider(0)
+        {
+            FirstFinalText = "Partial answer.",
+            FinalText = "Premature closing answer.",
+            RequestObserved = _ =>
+            {
+                if (++requests == 2)
+                {
+                    analyzer.Publish(CreateCleanCompletionAnalysis(analyzer));
+                }
+            },
+            AfterReply = () =>
+            {
+                if (requests == 1)
+                {
+                    throw new IOException("Interrupted model response.");
+                }
+            },
+        };
+        var sessions = new SessionApplication(
+            fixture.Events,
+            provider,
+            UnboundedBudget.Instance,
+            new SecretOutputSanitizer(),
+            NullLogger<SessionApplication>.Instance,
+            limits: new ExecutionLimits { MaxModelRounds = 1 },
+            correctiveMessages: new CorrectiveMessageFactory(TestPromptLoader.Instance),
+            prompts: TestPromptLoader.Instance,
+            sourceEdits: edits,
+            conversationStore: archive,
+            outputClock: new FakeTimeProvider());
+        sessions.RegisterRestoredSession(fixture.SessionId);
+
+        // Observe publication before joining each run so failures cannot race the assertions.
+        var events = new System.Collections.Concurrent.ConcurrentQueue<IDomainEvent>();
+        await using var subscription = fixture.Events.Subscribe((item, _) =>
+        {
+            events.Enqueue(item);
+            return Task.CompletedTask;
+        });
+        var interrupted = await sessions.HandleAsync(new SubmitRequestCommand(fixture.SessionId, "Check the previous edit."), ct);
+        await Assert.ThrowsAsync<IOException>(() => sessions.HandleAsync(new WaitForRunCommand(interrupted), ct));
+        Assert.Contains(events.OfType<ModelOutputObserved>(), item => item.Text == provider.FirstFinalText);
+        Assert.Single(archive.Messages, entry => entry.Message.Content == provider.FirstFinalText && entry.Message.RunId == interrupted);
+
+        // Feedback settles during the last allowed round of the second run, which owns no disk receipt.
+        var receiving = await sessions.HandleAsync(new SubmitRequestCommand(fixture.SessionId, "Finish the review."), ct);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => sessions.HandleAsync(new WaitForRunCommand(receiving), ct));
+        Assert.Contains("feedback from an earlier edit", failure.Message, StringComparison.Ordinal);
+        Assert.Contains(events.OfType<RunCompleted>(), item => item.RunId == receiving && !item.Succeeded);
+        Assert.DoesNotContain(events.OfType<ModelOutputObserved>(), item => item.Text == provider.FinalText);
+        Assert.DoesNotContain(archive.Messages, entry => entry.Message.Content == provider.FinalText);
     }
 
     private static SourceEditAnalysis CreateCleanCompletionAnalysis(AdvisoryAnalyzer analyzer)

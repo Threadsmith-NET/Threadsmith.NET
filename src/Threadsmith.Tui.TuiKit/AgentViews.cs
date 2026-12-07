@@ -115,7 +115,9 @@ internal sealed class AgentViews
     internal void Present(PresentationBatch batch)
     {
         var view = batch.Target is null ? Main : _children.GetValueOrDefault(batch.Target);
-        if (view?.Snapshot?.IsTerminal != true)
+
+        // A retained stopped tab may still settle an edit check already owned by its run.
+        if (view?.Snapshot?.IsTerminal != true || (!batch.ReplaceOutput && batch.Items.Count > 0 && batch.Items.All(item => item is PresentationTextItem { EditFeedback.CheckId: not null, EditFeedback.Revision: not null })))
         {
             view?.Transcript.Present(batch);
         }

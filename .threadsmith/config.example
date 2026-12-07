@@ -494,7 +494,7 @@
         "maximumPerAssociatedArtifactCharacters": 4096,
         "maximumAssociatedArtifactBytes": 131072,
         "maximumAssociatedArtifactNameMatches": 8,
-        "timeoutMilliseconds": 60000
+        "timeoutMilliseconds": 120000
       },
       "maximumCurrentSourceFileBytes": 1048576,
       "maximumCodeExploreCatalogEntries": 50000,
@@ -542,7 +542,7 @@
       "maximumArtifactEnumerationEntries": 5000,
       "maximumGitInventoryOutputCharacters": 524288,
       "gitInventoryTimeoutMilliseconds": 10000,
-      "outerTimeoutMilliseconds": 75000,
+      "outerTimeoutMilliseconds": 135000,
       "maximumResultBytes": 1048576,
       "maximumCursorCharacters": 960,
       "maximumCursorPayloadBytes": 4096,

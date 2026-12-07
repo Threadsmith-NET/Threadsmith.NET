@@ -105,6 +105,7 @@ public static partial class AgentWorkspaceTests
     [Fact]
     public static async Task StoppedChildInstructionsRemainInspectableUntilBoundedEviction()
     {
+        // Keep one stopped pane and drive its events directly.
         var ct = TestContext.Current.CancellationToken;
         var session = SessionId.New();
         var target = Target(session);
@@ -119,11 +120,25 @@ public static partial class AgentWorkspaceTests
             await projection.ObserveAsync(new DelegationCheckpointWritten(session, DateTimeOffset.UtcNow, target.DelegationId, RunId.New(), DelegationCheckpointPhase.Accepted, 1, "run"), ct);
             var lifecycle = new AgentRunLifecycleObserved(session, DateTimeOffset.UtcNow, target.DelegationId, target.AssignmentId, target.RunId, AgentRole.Explorer, AgentRunStatus.Queued, 1, string.Empty);
             await projection.ObserveAsync(lifecycle, ct);
+
+            // Buffer a child edit check until the assignment instructions have been shown.
+            var effect = Guid.NewGuid();
+            var check = new SemanticCheckStarted(session, lifecycle.OccurredAt, target.RunId, SemanticCheckId.New(), SemanticCheckPhase.PostMutation, "advisory edit analysis") { EffectId = effect };
+            Assert.True(await projection.ObserveAsync(check, ct));
             await projection.ObserveAsync(Instructions(target) with { Source = AgentInstructionSource.AssignmentOnly, Sections = [new("Assignment", "unselected task\r\n界 context")] }, ct);
             await projection.ObserveAsync(lifecycle with { Status = AgentRunStatus.Failed, Revision = 2 }, ct);
             await projection.ObserveAsync(lifecycle with { Status = AgentRunStatus.Cancelled, Revision = 3 }, ct);
+
+            // A late check result updates only the stopped pane that received the pending row.
+            var completed = new SemanticCheckCompleted(session, lifecycle.OccurredAt, target.RunId, check.SemanticCheckId, check.Phase, check.CheckName, SemanticCheckOutcome.Completed);
+            Assert.True(await projection.ObserveAsync(completed, ct));
+            Assert.Equal(target, sink.Output[^1].Target);
+            Assert.Contains(views.Ordered[1].Transcript.Lines, line => line.Contains("Compiler Checks:", StringComparison.Ordinal) && line.Contains("completed", StringComparison.Ordinal));
+            Assert.DoesNotContain(views.Ordered[1].Transcript.Lines, line => line.Contains("outstanding", StringComparison.Ordinal));
+            Assert.DoesNotContain(views.Main.Transcript.Lines, line => line.Contains("Compiler Checks:", StringComparison.Ordinal));
         }
 
+        // Selection and reflow preserve the terminal pane until bounded eviction.
         Assert.Same(views.Main, views.Selected);
         var stopped = views.Ordered[1];
         Assert.True(stopped.Snapshot!.IsTerminal);

@@ -66,6 +66,10 @@ public sealed record SourceEditReceipt(
     /// <summary>Versioned advisory analysis; compiler findings never change the disk outcome.</summary>
     public SourceEditAnalysis? Analysis { get; init; }
 
+    /// <summary>Whether committed-source feedback was pending when the disk outcome was returned.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PostEditFeedbackPending { get; init; }
+
     /// <summary>Whether transport omitted details; never changes the disk outcome.</summary>
     public bool OutputTruncated { get; init; }
 

@@ -14,6 +14,7 @@ internal static class SourceEditAnalysisProjection
     /// <summary>Bounds model delivery without changing the semantic owner's retained evidence.</summary>
     public static SourceEditFeedbackPage Bound(SourceEditAnalysis analysis, bool prioritize = true)
     {
+        // Bound individual text fields before measuring the full projection.
         var textTruncated = false;
         string BoundText(string value, int maximum)
         {
@@ -50,6 +51,14 @@ internal static class SourceEditAnalysisProjection
         var bounded = analysis with
         {
             Diagnostics = selected,
+            ReferenceFailure = analysis.ReferenceFailure is { } failure ? failure with
+            {
+                Code = BoundText(failure.Code, 64),
+                Phase = BoundText(failure.Phase, 64),
+                Project = failure.Project is null ? null : BoundText(failure.Project, 64),
+                TargetFramework = failure.TargetFramework is null ? null : BoundText(failure.TargetFramework, 64),
+                Detail = BoundText(failure.Detail, 128),
+            } : null,
             Omissions = analysis.Omissions.Take(8).Select(item => BoundText(item, 512)).ToArray(),
             Analyzers = analysis.Analyzers with
             {
@@ -132,8 +141,10 @@ internal static class SourceEditAnalysisProjection
     /// <summary>Formats user-visible advisory status without exposing the internal analysis payload.</summary>
     public static string CreateDisplaySummary(SourceEditAnalysis analysis)
     {
+        // Describe compiler coverage and any load cause before reporting finding totals.
         var status = analysis.Obsolete ? "Earlier compiler analysis is obsolete; current validation is unknown."
             : analysis.Pending ? $"Compiler analysis is pending ({analysis.ProjectsAnalyzed} of {analysis.ProjectsInScope} projects analyzed); complete validation is not available."
+            : analysis.ReferenceFailure is { } failure ? $"Compiler checks unavailable for part of the scope ({analysis.ProjectsAnalyzed}/{analysis.ProjectsInScope} checked). {failure.Code}: {failure.Detail}"
             : analysis.ProjectsAnalyzed == 0 ? "Compiler analysis is unavailable; validation is unknown."
             : $"Advisory compiler analysis: {analysis.ProjectsAnalyzed} of {analysis.ProjectsInScope} projects analyzed; reportable findings: {analysis.CurrentErrors} current errors"
                 + (analysis.ErrorComparisonAvailable ? $", {analysis.NewErrors} new errors, {analysis.ResolvedErrors} resolved errors." : "; before/after comparison unavailable.")
@@ -148,6 +159,7 @@ internal static class SourceEditAnalysisProjection
             status += " Diagnostic exclusions filtered advisory output.";
         }
 
+        // Analyzer coverage has its own status and selected finding counts.
         if (analysis.Analyzers.Status != "disabled")
         {
             status += $" Analyzers: {(analysis.Obsolete ? "obsolete" : analysis.Analyzers.Status)}; {analysis.Analyzers.DocumentsAnalyzed}/{analysis.Analyzers.DocumentsInScope} owned document instances checked.";
@@ -167,6 +179,7 @@ internal static class SourceEditAnalysisProjection
     /// <summary>Separates finished checks from sufficient, actionable final-source evidence.</summary>
     public static string? GetCompletionIssue(SourceEditAnalysis? analysis, Guid effectId)
     {
+        // Require feedback from the exact committed edit.
         if (analysis is null)
         {
             return "Validation incomplete: final source analysis is unavailable.";
@@ -182,12 +195,22 @@ internal static class SourceEditAnalysisProjection
             return "Validation incomplete: compiler analysis is still pending.";
         }
 
+        // Verify project and reference coverage before interpreting diagnostic totals.
+        if (analysis.ReferenceClosureHealthy != true || !analysis.CompilerCompletedSuccessfully)
+        {
+            return analysis.ReferenceFailure is { } failure
+                ? $"Validation incomplete: {failure.Code} during {failure.Phase}. {failure.Detail}"
+                : "Validation incomplete: successful compiler coverage and reference health could not be verified.";
+        }
+
         if (analysis.ProjectsAnalyzed == 0 || analysis.ProjectsAnalyzed < analysis.ProjectsInScope || analysis.ProjectsOmitted > 0)
         {
             return $"Validation incomplete: {analysis.ProjectsAnalyzed}/{analysis.ProjectsInScope} project instances analyzed; {analysis.ProjectsOmitted} earlier project instances omitted.";
         }
 
-        if (analysis.CurrentWarnings is null || (!analysis.ErrorComparisonAvailable && (analysis.CurrentErrors > 0 || analysis.CurrentWarnings > 0)))
+        // Clean graph replacements need no historical origins when there are no findings to attribute.
+        if (analysis.CurrentWarnings is null
+            || (!analysis.ErrorComparisonAvailable && (analysis.CurrentErrors > 0 || analysis.CurrentWarnings > 0)))
         {
             return "Validation incomplete: compiler warning totals or diagnostic origin comparison are unavailable.";
         }
@@ -197,6 +220,7 @@ internal static class SourceEditAnalysisProjection
             return $"Validation incomplete: diagnostic evidence is truncated ({analysis.Diagnostics.Count} details retained in feedback; {analysis.CurrentErrors} compiler errors, {analysis.CurrentWarnings} compiler warnings, {analysis.Analyzers.ReportableFindings} analyzer findings). Check explicit diagnostic retention/reporting limits.";
         }
 
+        // Check optional analyzer coverage and finding origins.
         var analyzers = analysis.Analyzers;
         if (analyzers.Status != "disabled"
             && (analyzers.Status != "completed" || analyzers.DocumentsAnalyzed < analyzers.DocumentsInScope
@@ -275,13 +299,15 @@ internal static class SourceEditAnalysisProjection
     /// <summary>Keeps coverage and findings while omitting counts that cannot establish completed validation.</summary>
     public static JsonObject Create(SourceEditAnalysis analysis)
     {
+        // Project only measurements that the observed generation established.
         var result = JsonSerializer.SerializeToNode(analysis)?.AsObject()
             ?? throw new InvalidOperationException("Source edit analysis could not be serialized.");
         result["CountScope"] = "reportable";
         result["Status"] = analysis.Obsolete ? "obsolete"
             : analysis.Pending ? "pending"
             : analysis.ProjectsAnalyzed == 0 ? "unavailable"
-            : analysis.ProjectsAnalyzed < analysis.ProjectsInScope ? "partial" : "complete";
+            : analysis.ProjectsAnalyzed < analysis.ProjectsInScope || analysis.ProjectsOmitted > 0 ? "partial"
+            : analysis.ReferenceClosureHealthy == true && analysis.CompilerCompletedSuccessfully ? "complete" : "unverified";
         if (analysis.Pending || analysis.Obsolete || analysis.ProjectsAnalyzed == 0)
         {
             result.Remove(nameof(analysis.CurrentWarnings));
@@ -293,6 +319,7 @@ internal static class SourceEditAnalysisProjection
         if (analysis.Obsolete)
         {
             result.Remove(nameof(analysis.SyntaxErrors));
+            result.Remove(nameof(analysis.VerifiedSyntaxErrors));
         }
 
         if (analysis.Obsolete || ((analysis.Pending || analysis.ProjectsAnalyzed == 0) && analysis.Analyzers.Status is not ("completed" or "partial")))
@@ -305,8 +332,10 @@ internal static class SourceEditAnalysisProjection
             result.Remove(nameof(analysis.CurrentWarnings));
         }
 
-        if (!analysis.ErrorComparisonAvailable)
+        // A projected zero cannot establish origin without a complete comparison.
+        if (!analysis.ErrorComparisonAvailable || analysis.Pending || analysis.Obsolete)
         {
+            result.Remove(nameof(analysis.NewWarnings));
             result.Remove(nameof(analysis.NewErrors));
             result.Remove(nameof(analysis.ResolvedErrors));
         }

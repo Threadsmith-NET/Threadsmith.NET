@@ -42,8 +42,9 @@
       "maximumFallbackFiles": 10000,
       // Candidate checks and diagnostic output; restart after changing. Empty warnings means errors only.
       "editAnalysis": {
-        // Hold the edit for compiler checks; timeout retains existing asynchronous feedback. Zero disables rejection.
-        "preEditCheckWaitMilliseconds": 5000,
+        // Wait for compiler and enabled analyzer checks before writing; expiry leaves the edit unapplied.
+        // Zero requires checks to be already complete; it does not disable rejection.
+        "preEditCheckWaitMilliseconds": 60000,
         // Automatic analyzer feedback is enabled by default; diagnosticIds and budgets apply only to explicit measurements.
         "analyzers": { "enabled": true, "diagnosticIds": ["CA2016", "CA2012", "VSTHRD002", "VSTHRD100"], "budgetMilliseconds": 1000, "coldStartBudgetMilliseconds": 10000, "maximumConcurrentOperations": 1, "concurrentAnalysis": false },
         "compilerWarningIds": ["CS4014", "CS8602", "CS8604", "CS8618"],
@@ -380,11 +381,8 @@
     "runtime": {
       "defaults": {},
       // Trusted, startup-bound per-tool limits. Zero permits one exact call.
-      "byTool": [
-        { "toolId": "run_process", "NumberOfExactToolInvocationsPerTurn": 3 },
-        { "toolId": "list_files", "NumberOfExactToolInvocationsPerTurn": 2 },
-        { "toolId": "server:search", "NumberOfExactToolInvocationsPerTurn": 0 }
-      ]
+      // Defaults: 10 total exact calls for run_process, 3 for every other tool.
+      "byTool": []
     },
     // Plan-27 availability state. When enabled is present, non-essential tools must
     // be listed explicitly; disabled wins over enabled. Essential tools remain on.
@@ -496,7 +494,7 @@
         "maximumPerAssociatedArtifactCharacters": 4096,
         "maximumAssociatedArtifactBytes": 131072,
         "maximumAssociatedArtifactNameMatches": 8,
-        "timeoutMilliseconds": 60000
+        "timeoutMilliseconds": 120000
       },
       "maximumCurrentSourceFileBytes": 1048576,
       "maximumCodeExploreCatalogEntries": 50000,
@@ -544,7 +542,7 @@
       "maximumArtifactEnumerationEntries": 5000,
       "maximumGitInventoryOutputCharacters": 524288,
       "gitInventoryTimeoutMilliseconds": 10000,
-      "outerTimeoutMilliseconds": 75000,
+      "outerTimeoutMilliseconds": 135000,
       "maximumResultBytes": 1048576,
       "maximumCursorCharacters": 960,
       "maximumCursorPayloadBytes": 4096,
@@ -596,7 +594,7 @@
     "runProcess": {
       // Trusted, startup-bound total exact calls per turn. byTool takes precedence.
       // Zero permits one call. All values must be nonnegative Int32 integers.
-      "NumberOfExactToolInvocationsPerTurn": 3,
+      "NumberOfExactToolInvocationsPerTurn": 10,
       "defaultTimeoutSeconds": 30,
       // Maximum 4294967 seconds, imposed by the .NET cancellation timer range.
       "maxTimeoutSeconds": 60,

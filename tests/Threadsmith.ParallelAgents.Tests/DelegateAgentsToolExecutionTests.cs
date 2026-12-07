@@ -132,7 +132,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
         // Act
         var running = fixture.Tool.ExecuteAsync(input, fixture.Context, TestContext.Current.CancellationToken);
-        await runner.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await DelegationTestProgress.WaitAsync(runner.Entered, running, TestContext.Current.CancellationToken);
         runner.Release.TrySetResult();
         var execution = await running;
         var result = execution.Value;
@@ -282,7 +282,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
         // Act
         var executionTask = fixture.Tool.ExecuteAsync(CreateInput(1), fixture.Context);
-        await runner.Entered.WaitAsync(TestContext.Current.CancellationToken);
+        await DelegationTestProgress.WaitAsync(runner.Entered, executionTask, TestContext.Current.CancellationToken);
         var running = await checkpoints.ChildrenRunning.WaitAsync(TestContext.Current.CancellationToken);
         var inspected = await coordinator.GetAsync(running.DelegationId);
         runner.Release();
@@ -313,7 +313,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CreateInput(2),
             fixture.Context,
             cancellation.Token);
-        await runner.AllEntered.WaitAsync(TestContext.Current.CancellationToken);
+        await DelegationTestProgress.WaitAsync(runner.AllEntered, executionTask, TestContext.Current.CancellationToken);
         await cancellation.CancelAsync();
         var execution = await executionTask;
 
@@ -344,7 +344,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         var runId = fixture.Context.RunId;
         steering.RegisterRun(sessionId, runId);
         var executionTask = fixture.Tool.ExecuteAsync(CreateInput(2), fixture.Context, cancellationToken);
-        await runner.JoinEntered.WaitAsync(cancellationToken);
+        await DelegationTestProgress.WaitAsync(runner.JoinEntered, executionTask, cancellationToken);
         try
         {
             var pause = steering.RequestPause(sessionId, runId);
@@ -386,7 +386,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CreateInput(1),
             fixture.Context,
             cancellation.Token);
-        await runner.JoinEntered.WaitAsync(TestContext.Current.CancellationToken);
+        await DelegationTestProgress.WaitAsync(runner.JoinEntered, executionTask, TestContext.Current.CancellationToken);
         await cancellation.CancelAsync();
         runner.ReleaseJoin();
         var execution = await executionTask;
@@ -416,7 +416,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CreateInput(1),
             fixture.Context,
             cancellation.Token);
-        await runner.JoinEntered.WaitAsync(TestContext.Current.CancellationToken);
+        await DelegationTestProgress.WaitAsync(runner.JoinEntered, executionTask, TestContext.Current.CancellationToken);
         await cancellation.CancelAsync();
         runner.ReleaseJoin();
         var execution = await executionTask;
@@ -439,11 +439,11 @@ public sealed partial class DelegateAgentsToolExecutionTests
         var fixture = CreateTool(coordinator, new FixedRunnerFactory(runner));
         var plan = fixture.Plans.Create(CreateInput(1), fixture.Context);
         var executionTask = coordinator.StartAsync(plan, runner);
-        await scheduler.Entered.WaitAsync(TestContext.Current.CancellationToken);
+        await DelegationTestProgress.WaitAsync(scheduler.Entered, executionTask, TestContext.Current.CancellationToken);
 
         // Act
         var cancellationTask = Task.Run(() => coordinator.CancelAsync(plan.DelegationId));
-        await scheduler.CancellationEntered.WaitAsync(TestContext.Current.CancellationToken);
+        await DelegationTestProgress.WaitAsync(scheduler.CancellationEntered, cancellationTask, TestContext.Current.CancellationToken);
         DelegationCheckpoint checkpoint;
         try
         {
@@ -1024,7 +1024,9 @@ public sealed partial class DelegateAgentsToolExecutionTests
         Assert.Equal(eventCountAtTerminal, observed.Count);
     }
 
-    private static AgentRunScheduler CreateScheduler()
+    internal static IDelegationCheckpointStore CreateRecordingCheckpoints() => new RecordingCheckpointStore();
+
+    internal static AgentRunScheduler CreateScheduler()
     {
         return new AgentRunScheduler(
             new AgentSchedulerOptions
@@ -1038,24 +1040,32 @@ public sealed partial class DelegateAgentsToolExecutionTests
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
     }
 
-    private static ToolFixture CreateTool(
+    internal static ToolFixture CreateTool(
         IDelegationCoordinator coordinator,
         IExplorerAssignmentRunnerFactory runners,
         DelegateAgentsOptions? configuredOptions = null,
         IPromptLoader? prompts = null,
         DelegateAgentsProjectionLimits? projectionLimits = null,
-        RunSteeringCoordinator? steering = null)
+        RunSteeringCoordinator? steering = null,
+        IAgentCatalog? agents = null,
+        IReadOnlyList<ToolRegistration>? registrations = null,
+        IToolRegistry? registry = null,
+        ConversationToolSnapshotStore? toolSnapshots = null,
+        string? repositoryPath = null,
+        AgentModelSelector? models = null)
     {
+        // Capture the parent workspace and visible tool registrations.
         var workspaceId = WorkspaceId.New();
+        repositoryPath ??= Environment.CurrentDirectory;
         var baseline = new WorkspaceBaseline(
             workspaceId,
-            Environment.CurrentDirectory,
+            repositoryPath,
             DateTimeOffset.UtcNow,
             []);
-        var snapshots = new ConversationToolSnapshotStore();
+        var snapshots = toolSnapshots ?? new ConversationToolSnapshotStore();
         var sessionId = SessionId.New();
         var runId = RunId.New();
-        var snapshotId = snapshots.Capture(sessionId, runId, []);
+        var snapshotId = snapshots.Capture(sessionId, runId, registrations ?? []);
         var context = new ToolExecutionContext(
             ToolInvocationId.New(),
             sessionId,
@@ -1063,7 +1073,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             new ToolInvocationContext
             {
                 WorkspaceId = workspaceId,
-                RepositoryPath = Environment.CurrentDirectory,
+                RepositoryPath = repositoryPath,
                 TrustLevel = RepositoryTrustLevel.TrustedBuild,
                 ApprovedRoots = ["."],
                 ModelVisibleToolSnapshotId = snapshotId,
@@ -1079,8 +1089,11 @@ public sealed partial class DelegateAgentsToolExecutionTests
             new StubWorkspaceResolver(baseline),
             new SessionModelPreferences(),
             snapshots,
-            TestPromptLoader.Instance,
-            options);
+            prompts ?? TestPromptLoader.Instance,
+            options,
+            models: models ?? ModelExplorerAssignmentRunnerTests.CreateSelector(ModelExplorerAssignmentRunnerTests.CreatePackageProfile()),
+            agents: agents ?? new StubAgentCatalog(),
+            registry: registry);
         var promptLoader = prompts ?? TestPromptLoader.Instance;
         var tool = projectionLimits is null
             ? new DelegateAgentsTool(
@@ -1123,6 +1136,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             AssignmentId = assignment.AssignmentId,
             ChildRunId = assignment.ChildRunId,
             Role = assignment.Role,
+            AgentId = assignment.AgentId,
             Generation = plan.Provenance.Generation,
             Status = AgentRunStatus.Completed,
             Usage = new AgentResourceUsage { ModelTokens = 20 },
@@ -1187,7 +1201,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         };
     }
 
-    private sealed record ToolFixture(
+    internal sealed record ToolFixture(
         DelegateAgentsTool Tool,
         ToolExecutionContext Context,
         DelegateAgentsPlanFactory Plans);
@@ -1683,10 +1697,13 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
     private sealed class ConcurrentResponseRunner : IAgentAssignmentRunner
     {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _active;
         private int _maximumActive;
 
-        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+#pragma warning disable VSTHRD003 // This runner owns the signal; the test observes it alongside delegation completion.
+        public Task Entered => _entered.Task;
+#pragma warning restore VSTHRD003
 
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1703,7 +1720,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             {
                 if (active == 2)
                 {
-                    Entered.TrySetResult();
+                    _entered.TrySetResult();
                 }
 
                 await Release.Task.WaitAsync(cancellationToken);

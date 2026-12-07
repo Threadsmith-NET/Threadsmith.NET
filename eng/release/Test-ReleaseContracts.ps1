@@ -63,6 +63,9 @@ Test-Contract 'application prompt assets satisfy the real release catalog' {
         }
     }
 }
+Test-Contract 'shipped agent payload preserves source bytes and fails closed' {
+    & (Join-Path $PSScriptRoot 'Test-AgentPackageContracts.ps1')
+}
 Test-Contract 'packaged source documentation has a complete local link closure' {
     & (Join-Path $PSScriptRoot 'Test-SourceDocumentation.ps1') | Out-Null
 }

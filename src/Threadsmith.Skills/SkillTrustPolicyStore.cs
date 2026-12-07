@@ -83,17 +83,29 @@ public sealed class FileSkillTrustPolicyProvider : ISkillTrustPolicyProvider
     }
 
     /// <inheritdoc />
-    public async Task SetEnabledAsync(
+    public Task SetEnabledAsync(
         SkillCatalogCandidate candidate,
         bool enabled,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(candidate);
+        return SetExactEnabledAsync(
+            SkillPolicyIdentity.FormatSelector(candidate),
+            SkillPolicyIdentity.FormatAllowlistEntry(candidate),
+            enabled,
+            cancellationToken);
+    }
+
+    /// <summary>Persists exact package facts for an independently owned package-policy instance.</summary>
+    internal async Task SetExactEnabledAsync(
+        string selector,
+        string allowlistEntry,
+        bool enabled,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Derive exact package identifiers and the proposed update from a locked policy snapshot.
-        var selector = SkillPolicyIdentity.FormatSelector(candidate);
-        var allowlistEntry = SkillPolicyIdentity.FormatAllowlistEntry(candidate);
+        // Derive the proposed update from a locked policy snapshot.
         UserSkillPolicy next;
         lock (_gate)
         {

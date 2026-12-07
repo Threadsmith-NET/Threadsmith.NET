@@ -129,8 +129,9 @@ public sealed partial class SourceEditApplicationTests
         var resumed = producer == "resumed";
         var provider = new CompletionProvider(1)
         {
-            FinalText = duringAssessment ? "The edit is complete." : "All requested work is complete.",
-            FirstFinalText = continueAfterClean ? "Requested work remains." : null,
+            FinalText = duringAssessment ? "Which target should I validate?" : "All requested work is complete.",
+            FirstFinalImage = duringAssessment,
+            FirstFinalText = duringAssessment ? "The edit is complete." : continueAfterClean ? "Requested work remains." : null,
             UnconfirmedRound = producer == "unconfirmed-reply" ? 3 : null,
             RequestObserved = request =>
             {
@@ -156,7 +157,8 @@ public sealed partial class SourceEditApplicationTests
         };
         var assessor = new CompletionProvider(0)
         {
-            FinalText = "STOP",
+            FirstFinalText = "STOP",
+            FinalText = "WAIT",
             RequestObserved = _ =>
             {
                 if (calls == 2)
@@ -174,6 +176,7 @@ public sealed partial class SourceEditApplicationTests
         var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new UnexpectedApproval(), fixture.Events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, timeProvider: clock);
         var evidence = new EvidenceStore(fixture.Events, sanitizer);
         var assembler = new ContextAssembler(evidence, new TokenEstimator(), new ContextPolicy(), new PromptAppendLoader(sanitizer), sanitizer, fixture.Events, prompts);
+        var archive = new RecordingAnswerArchive();
         var sessions = new SessionApplication(
             fixture.Events,
             provider,
@@ -190,13 +193,17 @@ public sealed partial class SourceEditApplicationTests
             prompts: prompts,
             sourceEdits: edits,
             goalAssessmentProvider: duringAssessment ? assessor : null,
+            conversationStore: duringAssessment ? archive : null,
+            imageArtifacts: duringAssessment ? new GeneratedImageStore() : null,
             outputClock: clock);
         sessions.RegisterRestoredSession(fixture.SessionId);
         const string goal = "Edit Example.cs";
         await sessions.HandleAsync(new SessionGoalCommand(fixture.SessionId, SessionGoalAction.Set, goal), ct);
         var observations = new ConcurrentQueue<SourceEditAnalysis>();
+        var visibleEvents = new ConcurrentQueue<IDomainEvent>();
         await using var observe = fixture.Events.Subscribe((item, _) =>
         {
+            visibleEvents.Enqueue(item);
             if (item is DiagnosticObserved { EditAnalysis: { } analysis })
             {
                 observations.Enqueue(analysis);
@@ -221,6 +228,35 @@ public sealed partial class SourceEditApplicationTests
 
         var run = await sessions.HandleAsync(new SubmitRequestCommand(fixture.SessionId, goal), ct);
         var succeeded = await sessions.HandleAsync(new WaitForRunCommand(run), ct);
+
+        // A superseded closing statement must never appear in the visible model output.
+        if (producer is "compiler" or "assessment")
+        {
+            var events = visibleEvents.ToArray();
+            var feedback = Array.FindIndex(events, item => item is DiagnosticObserved { EditAnalysis.Diagnostics.Count: > 0 });
+            Assert.True(feedback >= 0);
+            var priorText = string.Concat(events.Take(feedback).OfType<ModelOutputObserved>().Select(item => item.Text));
+            Assert.DoesNotContain(provider.FinalText, priorText, StringComparison.Ordinal);
+            var answer = string.Concat(events.OfType<ModelOutputObserved>().Select(item => item.Text));
+            Assert.Equal(1, answer.Split(provider.FinalText, StringSplitOptions.None).Length - 1);
+        }
+
+        // The final image belongs to its own artifact record. Only the reviewed question precedes WAIT.
+        if (duringAssessment)
+        {
+            var text = string.Concat(visibleEvents.OfType<ModelOutputObserved>().Select(item => item.Text));
+            Assert.False(succeeded);
+            Assert.Equal(3, provider.Requests.Count);
+            Assert.DoesNotContain(provider.FirstFinalText!, text, StringComparison.Ordinal);
+            var pause = text.IndexOf("Goal paused", StringComparison.Ordinal);
+            Assert.True(pause > text.IndexOf(provider.FinalText, StringComparison.Ordinal));
+            Assert.DoesNotContain(archive.Messages, entry => entry.Message.Content == provider.FirstFinalText);
+            var question = Assert.Single(archive.Messages, entry => entry.Message.Content == provider.FinalText);
+            Assert.False(question.Token.CanBeCanceled);
+            Assert.Single(archive.Messages, entry => entry.Message.Images.Count > 0);
+            Assert.Equal(goal, (await sessions.HandleAsync(new SessionGoalCommand(fixture.SessionId, SessionGoalAction.Show), ct)).DisplayText);
+            return;
+        }
 
         if (producer == "unconfirmed-reply")
         {
@@ -347,6 +383,42 @@ public sealed partial class SourceEditApplicationTests
         Assert.DoesNotContain(observed, item => item is BuildStarted or TestRunCompleted);
     }
 
+    /// <summary>A clean committed-only graph replacement does not turn a completed run into a failure.</summary>
+    [Fact]
+    public async Task CleanGraphChangingEditRecordsCompletedOutcomeWithoutOriginComparison()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await EditFixture.CreateAsync(ct);
+        var analyzer = new AdvisoryAnalyzer([]);
+        var edits = fixture.CreateApplication(analyzer: analyzer);
+        var command = fixture.Replace(string.Empty, string.Empty, false) with
+        {
+            Instructions = new()
+            {
+                Rationale = "Add a source file to the graph.",
+                Mutations = [new CreateFileMutationProposal { RelativePath = "Added.cs", Content = new() { Text = "class Added { }" } }],
+            },
+        };
+
+        // Apply through the writer, then publish the clean replacement graph's committed-only evidence.
+        Assert.Equal(SourceEditStatus.Applied, (await edits.HandleAsync(command, ct)).Status);
+        analyzer.Publish(analyzer.Latest! with
+        {
+            Revision = analyzer.Latest!.Revision + 1,
+            CommittedGeneration = 2,
+            CandidateInputsComplete = false,
+            ErrorComparisonAvailable = false,
+            Omissions = ["Previous and initial error origins are unavailable across this graph replacement."],
+        });
+        var outcome = await edits.RecordRunOutcomeAsync(fixture.SessionId, fixture.RunId, ExecutionCheckpointPhase.Completed, ct);
+
+        Assert.NotNull(outcome);
+        Assert.Equal(ExecutionCheckpointPhase.Completed, outcome.Status);
+        Assert.Equal(["Added.cs"], outcome.ChangedFiles);
+        Assert.Equal("class Added { }", await File.ReadAllTextAsync(Path.Combine(fixture.Repository, "Added.cs"), ct));
+        Assert.Null(outcome.Validation);
+    }
+
     /// <summary>A temporary obsolete snapshot does not retire delivery before its graph replacement arrives.</summary>
     [Fact]
     public async Task PendingGraphReplacementRetainsFeedbackDelivery()
@@ -464,12 +536,14 @@ public sealed partial class SourceEditApplicationTests
         public Task<SourceEditAnalysis?> AnalyzeCandidateAsync(ApplySourceEditCommand command, string repositoryPath, MutationEffectSnapshot snapshot, TimeSpan immediateAllowance, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Admit a completed pre-check before simulating delayed committed feedback.
             _command = command;
             _analysis = new()
             {
                 EffectId = command.EffectId,
-                Pending = _pending,
-                Analyzers = PendingAnalyzers ? new() { Status = "pending", DocumentsInScope = 1 } : new(),
+                CompilerCompletedSuccessfully = true,
+                ReferenceClosureHealthy = true,
                 ProjectsAnalyzed = 1,
                 ProjectsInScope = 1,
                 ErrorComparisonAvailable = true,
@@ -478,6 +552,8 @@ public sealed partial class SourceEditApplicationTests
                 CurrentWarnings = 0,
                 Omissions = _omissions,
             };
+
+            // Return the evidence used for admission.
             return Task.FromResult<SourceEditAnalysis?>(_analysis);
         }
 
@@ -497,7 +573,12 @@ public sealed partial class SourceEditApplicationTests
 
         public void ConfirmApplied(WorkspaceId workspaceId, Guid effectId)
         {
-            _analysis = _analysis! with { CommittedGeneration = 1 };
+            _analysis = _analysis! with
+            {
+                CommittedGeneration = 1,
+                Pending = _pending,
+                Analyzers = PendingAnalyzers ? new() { Status = "pending", DocumentsInScope = 1 } : new(),
+            };
         }
 
         public void DiscardCandidate(WorkspaceId workspaceId, Guid effectId)
@@ -530,28 +611,41 @@ public sealed partial class SourceEditApplicationTests
 
         public string FinalText { get; init; } = "Done.";
 
+        public ModelFinishReason FinalFinishReason { get; init; } = ModelFinishReason.Stop;
+
         public string? FirstFinalText { get; init; }
+
+        public bool FirstFinalImage { get; init; }
+
+        public Action? AfterReply { get; init; }
 
         public int? UnconfirmedRound { get; init; }
 
         public async IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            // Notify the fixture at the same request boundary as the real provider.
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request);
             RequestObserved?.Invoke(request);
             await Task.Yield();
             _round++;
+
+            // Supply a scripted validation tool call in its configured round.
             if (ValidateAfterEdits && _round == (ValidateBeforeEdits ? 1 : _editCount + 1))
             {
                 yield return new() { Output = new ToolRequestModelOutput(Targeted ? "test_run_targeted" : Analyzer ? "dotnet_analyzers" : "dotnet_build", Targeted ? "{\"testId\":\"selected-test\"}" : "{\"targetPath\":\"Example.csproj\"}"), FinishReason = ModelFinishReason.ToolCalls };
                 yield break;
             }
 
+            // A final image may accompany the closing text without requesting a continuation.
             var editRound = _round - (ValidateBeforeEdits ? 1 : 0);
             if (editRound > _editCount)
             {
                 var reply = editRound == _editCount + 1 ? FirstFinalText ?? FinalText : FinalText;
-                yield return new() { Text = reply, FinishReason = _round == UnconfirmedRound ? ModelFinishReason.Other : ModelFinishReason.Stop };
+                var image = FirstFinalImage && editRound == _editCount + 1
+                    ? new GeneratedModelImage { ResponseItemId = "diagram", Bytes = new byte[] { 1 } } : null;
+                yield return new() { Text = reply, GeneratedImage = image, FinishReason = _round == UnconfirmedRound ? ModelFinishReason.Other : FinalFinishReason };
+                AfterReply?.Invoke();
                 yield break;
             }
 
@@ -563,6 +657,35 @@ public sealed partial class SourceEditApplicationTests
             });
             yield return new() { Output = new ToolRequestModelOutput("edit_source", arguments), FinishReason = ModelFinishReason.ToolCalls };
         }
+    }
+
+    private sealed class GeneratedImageStore : IImageArtifactStore
+    {
+        public Task<ImageArtifact> StoreImageAsync(Stream content, SessionId sessionId, string source, string? responseId = null, long maximumBytes = ImageArtifactLimits.MaximumBytes, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new ImageArtifact { Id = "diagram", MediaType = "image/png", ContentHash = "test", ByteLength = 1, Width = 1, Height = 1, Source = source, ResponseId = responseId });
+        }
+    }
+
+    private sealed class RecordingAnswerArchive : IConversationStore
+    {
+        public List<(ConversationMessage Message, CancellationToken Token)> Messages { get; } = [];
+
+        public Task<ConversationMessage> ArchiveMessageAsync(ConversationMessage message, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Messages.Add((message, cancellationToken));
+            return Task.FromResult(message);
+        }
+
+        public Task<ConversationStateSnapshot> GetSnapshotAsync(SessionId sessionId, bool includeBodies = true, ConversationHistoryWindow? historyWindow = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(new ConversationStateSnapshot { SessionId = sessionId });
+
+        public Task SetModeAsync(SessionId sessionId, ConversationContextMode mode, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<ConversationMessage>> GetMessagesAsync(SessionId sessionId, IReadOnlyCollection<ConversationMessageId> messageIds, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<int> RemoveMessageBodiesOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private sealed class ReceiptValidationService : INativeValidationToolService

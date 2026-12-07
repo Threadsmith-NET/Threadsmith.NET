@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Threadsmith.ModelTooling.Tests" />
+    <InternalsVisibleTo Include="Threadsmith.Mutations.Tests" />
   </ItemGroup>
 
 </Project>

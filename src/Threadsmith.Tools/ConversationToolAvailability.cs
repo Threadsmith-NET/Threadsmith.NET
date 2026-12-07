@@ -83,7 +83,8 @@ internal static class ConversationToolAvailability
             context.PolicyBinding?.Validate(captured);
         }
 
-        if (!RepositoryIntelligenceToolPolicy.IsAllowed(definition, context))
+        if (!AgentToolPolicy.IsAllowed(definition, context)
+            || !RepositoryIntelligenceToolPolicy.IsAllowed(definition, context))
         {
             return false;
         }

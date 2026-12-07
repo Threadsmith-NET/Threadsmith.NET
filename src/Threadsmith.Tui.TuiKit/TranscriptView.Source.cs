@@ -38,7 +38,7 @@ internal sealed partial class TranscriptView
             return ToggleDisclosure(id);
         }
 
-        var detail = _items.OfType<PresentationTextItem>().Select(item => item.SourceDetail)
+        var detail = _items.Select(entry => entry.Item).OfType<PresentationTextItem>().Select(item => item.SourceDetail)
             .FirstOrDefault(source => source is { Availability: ToolSourceAvailability.Available, Source: not null }
                 && id == "view-" + ScriptControlId(source));
         if (detail is null)

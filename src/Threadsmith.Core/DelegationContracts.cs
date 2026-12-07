@@ -362,8 +362,14 @@ public sealed record AgentAssignment
     /// <summary>Stable child-run identity.</summary>
     public required RunId ChildRunId { get; init; }
 
-    /// <summary>Child role.</summary>
+    /// <summary>Host execution classification, independent of the selected package.</summary>
     public AgentRole Role { get; init; } = AgentRole.Explorer;
+
+    /// <summary>Exact selected package ID; absent in legacy and direct host assignments.</summary>
+    public AgentId? AgentId { get; init; }
+
+    /// <summary>Verified package bytes frozen before scheduling; never replaced during execution.</summary>
+    public AgentVerifiedSnapshot? Package { get; init; }
 
     /// <summary>Repository authority mode.</summary>
     public required AgentRunMode Mode { get; init; }
@@ -696,6 +702,9 @@ public sealed record AgentRunOutcome
 
     /// <summary>Frozen child role.</summary>
     public required AgentRole Role { get; init; }
+
+    /// <summary>Exact package selector; absent in legacy records.</summary>
+    public AgentId? AgentId { get; init; }
 
     /// <summary>Attempt generation.</summary>
     public required int Generation { get; init; }

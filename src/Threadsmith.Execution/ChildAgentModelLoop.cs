@@ -35,6 +35,8 @@ internal sealed class ChildAgentModelLoop
     private readonly IConversationToolSnapshotStore _snapshots;
     private readonly AgentDisplayStream? _display;
     private readonly ExecutionLimits _executionLimits;
+    private readonly IAgentCatalog? _agents;
+    private readonly PreparedDelegationExecution? _prepared;
 
     /// <summary>Initializes a new instance of the <see cref="ChildAgentModelLoop"/> class.</summary>
     public ChildAgentModelLoop(
@@ -51,7 +53,9 @@ internal sealed class ChildAgentModelLoop
         ActiveTurnCompactionCandidateProfile? compactionProfile = null,
         AgentDisplayStream? display = null,
         IConversationToolSnapshotStore? snapshots = null,
-        ExecutionLimits? executionLimits = null)
+        ExecutionLimits? executionLimits = null,
+        IAgentCatalog? agents = null,
+        PreparedDelegationExecution? prepared = null)
     {
         ArgumentNullException.ThrowIfNull(models);
         ArgumentNullException.ThrowIfNull(tools);
@@ -80,6 +84,8 @@ internal sealed class ChildAgentModelLoop
 
         _options = options;
         _executionLimits = executionLimits ?? new ExecutionLimits();
+        _agents = agents;
+        _prepared = prepared;
     }
 
     /// <summary>Runs advertised tools until the model returns its response, without imposing an answer format.</summary>
@@ -93,9 +99,11 @@ internal sealed class ChildAgentModelLoop
         CancellationToken cancellationToken)
     {
         using var promptScope = _prompts.BeginModelScope(model.ProfileId);
+        var capture = _prepared?.GetTools(plan, assignment);
         childToolContext = childToolContext with
         {
             AdmittedImageIds = context.Evidence.SelectMany(item => item.Images).Select(image => image.Id).ToHashSet(StringComparer.Ordinal),
+            RequiredSkillToolIds = capture is null ? [] : capture.RequiredNativeToolIds,
         };
         _sessionUsage?.RegisterChild(plan.Provenance.SessionId, assignment.ChildRunId);
         var capturedRegistry = childToolContext.OperationScope?
@@ -110,7 +118,9 @@ internal sealed class ChildAgentModelLoop
             .Concat(capturedById.Keys).ToHashSet();
 
         // Derive the child tool surface from captured registrations and current feature availability.
-        var registrations = ResolveRegistrations(assignment)
+        capture?.Revalidate(assignment, childToolContext);
+        var registrations = (capture is null ? ResolveRegistrations(assignment) : capture.Registrations)
+            .Where(registration => ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, childToolContext))
             .Where(registration => registration.Implementation is not IRepositoryFeatureTool feature
                 || feature.CaptureAvailability(childToolContext.RepositoryPath).Ready).ToList();
         if (!childToolContext.DenyAllTools
@@ -131,7 +141,7 @@ internal sealed class ChildAgentModelLoop
         var registrationById = registrations.ToDictionary(
             registration => registration.Tool.Definition.Id,
             StringComparer.OrdinalIgnoreCase);
-        var prompt = new ChildAgentPrompt(_prompts, assignment.Role);
+        var prompt = new ChildAgentPrompt(_prompts, assignment.Role, assignment.Package);
         var handoff = capturedPullRequests.Count == 0
             ? context
             : context with
@@ -169,6 +179,18 @@ internal sealed class ChildAgentModelLoop
         var toolCalls = new ToolCallHistory();
         var correctiveTurns = new CorrectiveTurnState(Math.Max(0, _executionLimits.MaxCorrectiveTurns));
         var ledger = new AgentBudgetLedger(assignment.Budget);
+        childToolContext = childToolContext with
+        {
+            ChildBudget = ledger,
+            ScriptCaller = new ScriptCaller(
+                _snapshots,
+                toolCalls,
+                Reserve: () => ledger.Charge(new AgentResourceUsage { ToolCalls = 1 }),
+                Charge: result => ChargeDelivery(ledger, result, result.ResultJson ?? result.Error ?? string.Empty, 0),
+                ReadSources: result => ToolEvidenceAdmission.GetScriptReadSources(result, childToolContext.RepositoryPath)),
+            ChildToolResult = (result, token) => StoreToolEvidenceAsync(
+                plan, assignment, model.ProfileId, result, childToolContext.RepositoryPath, ledger, evidenceProgress, token),
+        };
         var stopwatch = Stopwatch.StartNew();
         using var transientState = new ModelRequestTransientState();
         try
@@ -184,7 +206,9 @@ internal sealed class ChildAgentModelLoop
             ModelStreamRequest? previousRequest = null;
             for (var round = 0; round < maximumRounds; round++)
             {
+                await RevalidatePackageAsync(assignment, cancellationToken);
                 childToolContext = childToolContext.OperationScope?.RefreshCommandPolicy(childToolContext) ?? childToolContext;
+                capture?.Revalidate(assignment, childToolContext);
 
                 using var roundPromptScope = _prompts.BeginModelScope(model.ProfileId);
                 toolDefinitions = BindPrompts(model.ProfileId);
@@ -251,6 +275,7 @@ internal sealed class ChildAgentModelLoop
                 childToolContext = childToolContext with { ModelVisibleToolSnapshotId = snapshotId };
                 try
                 {
+                    ledger.ReserveModelTurn();
                     var response = await StreamAsync(
                         plan.Provenance.SessionId,
                         assignment,
@@ -275,6 +300,8 @@ internal sealed class ChildAgentModelLoop
                         IReadOnlyList<EvidenceId> exchangeEvidence = [];
                         try
                         {
+                            await RevalidatePackageAsync(assignment, cancellationToken);
+                            capture?.Revalidate(assignment, childToolContext);
                             var continuation = await InvokeToolsAsync(
                                 plan,
                                 assignment,
@@ -452,6 +479,15 @@ internal sealed class ChildAgentModelLoop
         }
 
         return (selected, request);
+    }
+
+    private async Task RevalidatePackageAsync(AgentAssignment assignment, CancellationToken cancellationToken)
+    {
+        if (assignment.Package is { } package)
+        {
+            var catalog = _agents ?? throw new UnauthorizedAccessException("Agent catalog authority is unavailable.");
+            await catalog.RevalidateAsync(package, cancellationToken);
+        }
     }
 
     private async Task<ModelRoundResponse> StreamAsync(
@@ -664,15 +700,6 @@ internal sealed class ChildAgentModelLoop
             Processes = processCalls,
         });
         var repositoryPath = childContext.RepositoryPath;
-        childContext = childContext with
-        {
-            ScriptCaller = new ScriptCaller(
-                _snapshots,
-                toolCalls,
-                Reserve: () => ledger.Charge(new AgentResourceUsage { ToolCalls = 1 }),
-                Charge: result => ChargeDelivery(ledger, result, result.ResultJson ?? result.Error ?? string.Empty, 0),
-                ReadSources: result => ToolEvidenceAdmission.GetScriptReadSources(result, repositoryPath)),
-        };
         ToolBatchRequest[] batch =
         [
             .. requests.Select((request, ordinal) =>
@@ -841,7 +868,11 @@ internal sealed class ChildAgentModelLoop
                 ?? result.Error
                 ?? _prompts.Get(PromptFileNames.ToolChildAgentToolInvocationCompleted),
             _sanitizer);
-        evidenceProgress.Observe(result, content);
+        lock (evidenceProgress)
+        {
+            evidenceProgress.Observe(result, content);
+        }
+
         ChargeDelivery(ledger, result, content, 1);
         var evidenceId = EvidenceId.New();
         var source = result.Sources.Count > 0 ? result.Sources[0] : default;

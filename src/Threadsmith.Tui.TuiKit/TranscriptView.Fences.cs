@@ -35,7 +35,7 @@ internal sealed partial class TranscriptView
     internal void RetireBlockActions()
     {
         InvalidateBlockActions();
-        foreach (var item in _items.OfType<PresentationMarkdownItem>())
+        foreach (var item in _items.Select(entry => entry.Item).OfType<PresentationMarkdownItem>())
         {
             _retiredFencedItems.Add(item);
         }

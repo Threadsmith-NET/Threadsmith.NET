@@ -43,14 +43,14 @@ public sealed partial class SecurityPolicyConfigurationTests
     [Fact]
     public void ExactInvocationLimits_RepositoryCannotRaiseTrustedLimit()
     {
-        File.WriteAllText(_paths.RepositoryConfiguration, """{"tools":{"runProcess":{"NumberOfExactToolInvocationsPerTurn":9},"runtime":{"byTool":[{"toolId":"run_process","NumberOfExactToolInvocationsPerTurn":9}]}}}""");
-        Assert.Equal(3, Load().ResourceLimits["tools:runtime:byTool:run_process:NumberOfExactToolInvocationsPerTurn"]);
+        File.WriteAllText(_paths.RepositoryConfiguration, """{"tools":{"runProcess":{"NumberOfExactToolInvocationsPerTurn":99},"runtime":{"byTool":[{"toolId":"run_process","NumberOfExactToolInvocationsPerTurn":99}]}}}""");
+        Assert.Equal(10, Load().ResourceLimits["tools:runtime:byTool:run_process:NumberOfExactToolInvocationsPerTurn"]);
         Assert.True(ConfigurationPermissionCatalog.Properties.Single(property => property.Path.Equals("tools:runProcess:NumberOfExactToolInvocationsPerTurn", StringComparison.OrdinalIgnoreCase)).StartupBound);
     }
 
     /// <summary>Machine ceilings cannot create repeat authority or erase ordinary per-tool preferences during binding.</summary>
     [Theory]
-    [InlineData(null, "list_files", 5, 0)]
+    [InlineData(null, "list_files", 5, 3)]
     [InlineData(2, "other:tool", 5, 2)]
     [InlineData(2, "list_files", 5, 2)]
     [InlineData(2, "list_files", 1, 1)]

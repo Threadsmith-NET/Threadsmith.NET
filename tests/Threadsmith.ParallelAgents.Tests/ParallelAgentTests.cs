@@ -9,7 +9,7 @@ using Threadsmith.Tools;
 using Xunit;
 
 /// <summary>Verifies bounded in-process delegation, partitioning, persistence, policy, and worktree isolation.</summary>
-public sealed class ParallelAgentTests
+public sealed partial class ParallelAgentTests
 {
     /// <summary>Verifies bounded scheduling executes children concurrently without creating an agent process.</summary>
     [Fact]

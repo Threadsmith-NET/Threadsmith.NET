@@ -16,6 +16,8 @@ public sealed class DelegateAgentsPlanFactory
     private readonly IConversationToolSnapshotStore _toolSnapshots;
     private readonly ITransactionalWorkspaceResolver _workspaces;
     private readonly AgentModelSelector? _models;
+    private readonly IAgentCatalog? _agents;
+    private readonly IToolRegistry? _registry;
 
     /// <summary>Initializes a new instance of the <see cref="DelegateAgentsPlanFactory"/> class.</summary>
     public DelegateAgentsPlanFactory(
@@ -24,7 +26,9 @@ public sealed class DelegateAgentsPlanFactory
         IConversationToolSnapshotStore toolSnapshots,
         IPromptLoader prompts,
         DelegateAgentsOptions? options = null,
-        AgentModelSelector? models = null)
+        AgentModelSelector? models = null,
+        IAgentCatalog? agents = null,
+        IToolRegistry? registry = null)
     {
         ArgumentNullException.ThrowIfNull(workspaces);
         ArgumentNullException.ThrowIfNull(preferences);
@@ -37,10 +41,62 @@ public sealed class DelegateAgentsPlanFactory
         _prompts = prompts;
         _toolSnapshots = toolSnapshots;
         _models = models;
+        _agents = agents;
+        _registry = registry;
+    }
+
+    /// <summary>Metadata-only catalog view for synchronous request advertisement.</summary>
+    internal IReadOnlyList<AgentCatalogCandidate> AgentSnapshot => _agents?.Snapshot ?? [];
+
+    /// <summary>Resolves every ordinary model selection before admitting any child to the scheduler.</summary>
+    public async Task<DelegationPlan> CreateResolvedAsync(
+        DelegateAgentsInput input,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken = default)
+    {
+        return (await PrepareResolvedAsync(input, context, cancellationToken)).Plan;
+    }
+
+    /// <summary>Captures executable registrations outside the durable scheduler plan.</summary>
+    public async Task<PreparedDelegationExecution> PrepareResolvedAsync(
+        DelegateAgentsInput input,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateRequest(input, context);
+        var catalog = _agents ?? throw new InvalidOperationException("Agent package catalog is unavailable.");
+        var packages = new Dictionary<string, AgentVerifiedSnapshot>(StringComparer.Ordinal);
+        foreach (var request in input.Agents)
+        {
+            if (!packages.ContainsKey(request.AgentId))
+            {
+                packages.Add(request.AgentId, await catalog.ResolveAsync(new AgentId(request.AgentId), cancellationToken));
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var captures = new Dictionary<AgentAssignmentId, CapturedAgentTools>();
+        var plan = CreateCore(input, context, packages, captures);
+        return new PreparedDelegationExecution(plan, captures);
     }
 
     /// <summary>Freezes a fork/join plan with baseline or read-only live-workspace provenance.</summary>
     public DelegationPlan Create(DelegateAgentsInput input, ToolExecutionContext context)
+    {
+        ValidateRequest(input, context);
+        if (input.Agents.Any(request => !AgentRoleNames.TryParse(request.AgentId, out _)))
+        {
+            throw new InvalidOperationException("Host-owned assignments require a known host role.");
+        }
+
+        return CreateCore(input, context, null);
+    }
+
+    private DelegationPlan CreateCore(
+        DelegateAgentsInput input,
+        ToolExecutionContext context,
+        IReadOnlyDictionary<string, AgentVerifiedSnapshot>? packages,
+        IDictionary<AgentAssignmentId, CapturedAgentTools>? captures = null)
     {
         var workspaceId = ValidateRequest(input, context);
         WorkspaceBaseline? baseline;
@@ -62,7 +118,7 @@ public sealed class DelegateAgentsPlanFactory
             baseline = null;
         }
 
-        return CreatePlan(input, context, workspaceId, baseline);
+        return CreatePlan(input, context, workspaceId, baseline, packages, captures);
     }
 
     private WorkspaceId ValidateRequest(DelegateAgentsInput input, ToolExecutionContext context)
@@ -86,7 +142,7 @@ public sealed class DelegateAgentsPlanFactory
             }
 
             if (input.Agents.Count > 2 || input.Agents.Any(request =>
-                request.Role != AgentRole.Explorer || request.ToolAccess != DelegateAgentToolAccess.ReadOnly))
+                request.AgentId != "explorer" || request.ToolAccess != DelegateAgentToolAccess.ReadOnly))
             {
                 throw new ArgumentException("Onboarding accepts at most two read-only Explorer investigators per call.", nameof(input));
             }
@@ -101,7 +157,13 @@ public sealed class DelegateAgentsPlanFactory
             ?? throw new InvalidOperationException("Agent delegation requires an opened workspace.");
     }
 
-    private DelegationPlan CreatePlan(DelegateAgentsInput input, ToolExecutionContext context, WorkspaceId workspaceId, WorkspaceBaseline? baseline)
+    private DelegationPlan CreatePlan(
+        DelegateAgentsInput input,
+        ToolExecutionContext context,
+        WorkspaceId workspaceId,
+        WorkspaceBaseline? baseline,
+        IReadOnlyDictionary<string, AgentVerifiedSnapshot>? packages,
+        IDictionary<AgentAssignmentId, CapturedAgentTools>? captures)
     {
         if (baseline is not null && (baseline.WorkspaceId != workspaceId
             || !PathsEqual(baseline.RepositoryPath, context.Invocation.RepositoryPath)))
@@ -117,7 +179,9 @@ public sealed class DelegateAgentsPlanFactory
             input.SharedContext,
             context,
             preference,
-            acceptedAt))];
+            acceptedAt,
+            packages?.GetValueOrDefault(request.AgentId),
+            captures))];
         var plan = new DelegationPlan
         {
             DelegationId = DelegationId.New(),
@@ -144,9 +208,12 @@ public sealed class DelegateAgentsPlanFactory
         string? sharedContext,
         ToolExecutionContext context,
         SessionModelPreferenceSnapshot preference,
-        DateTimeOffset acceptedAt)
+        DateTimeOffset acceptedAt,
+        AgentVerifiedSnapshot? package,
+        IDictionary<AgentAssignmentId, CapturedAgentTools>? captures)
     {
-        var definitions = ResolveDefinitions(request.ToolAccess, context);
+        var captured = ResolveRegistrations(request.ToolAccess, context, package);
+        var definitions = captured.Registrations.Select(item => item.Tool.Definition).ToArray();
         var inherit = request.ToolAccess == DelegateAgentToolAccess.Inherit;
         var allowedNetworkToolIds = definitions
             .Where(definition => inherit || definition.ReadOnlySubagentNetworkAvailable)
@@ -157,6 +224,8 @@ public sealed class DelegateAgentsPlanFactory
             AssignmentId = AgentAssignmentId.New(),
             ChildRunId = RunId.New(),
             Role = request.Role,
+            AgentId = package?.Identity.AgentId,
+            Package = package,
             Mode = inherit ? AgentRunMode.SharedWorkspace
                 : request.Role is AgentRole.Explorer or AgentRole.Implementer
                     ? AgentRunMode.ReadOnlyBaseline
@@ -198,11 +267,24 @@ public sealed class DelegateAgentsPlanFactory
             Budget = _options.EffectiveChildBudget,
         };
 
+        captures?.Add(assignment.AssignmentId, captured);
+
         // Freeze model routing only after the assignment's tool and trust ceilings are established.
-        return _models is null ? assignment : assignment with
+        if (_models is null)
+        {
+            if (package is not null)
+            {
+                throw new InvalidOperationException("Agent package compatibility requires a host model selector.");
+            }
+
+            return assignment;
+        }
+
+        assignment = assignment with
         {
             Policy = _models.FreezePolicy(assignment, inheritTrustedModelCatalog: context.Invocation.ModelUsesTrustedCatalog),
         };
+        return assignment;
     }
 
     private static string CombineContext(string? sharedContext, string? context)
@@ -214,33 +296,72 @@ public sealed class DelegateAgentsPlanFactory
             : $"{shared}\n\n{individual}";
     }
 
-    private ToolDefinition[] ResolveDefinitions(
+    private CapturedAgentTools ResolveRegistrations(
         DelegateAgentToolAccess access,
-        ToolExecutionContext context)
+        ToolExecutionContext context,
+        AgentVerifiedSnapshot? package)
     {
         var snapshotId = context.Invocation.ModelVisibleToolSnapshotId
             ?? throw new InvalidOperationException(
                 "Agent delegation requires the exact parent model-visible tool snapshot.");
-        var registrations = _toolSnapshots.Resolve(snapshotId, context.SessionId, context.RunId);
-        return
+        var registrations = _toolSnapshots.Resolve(snapshotId, context.SessionId, context.RunId).ToList();
+        var requiredNativeIds = new List<string>();
+        var childContext = context.Invocation with
+        {
+            IsChildAgent = true,
+            ChildAssignmentMode = access == DelegateAgentToolAccess.Inherit ? AgentRunMode.SharedWorkspace : AgentRunMode.ReadOnlyBaseline,
+            ChildDeclaredToolIds = package is null ? [] : package.Requirements.RequiredTools.Concat(package.Requirements.OptionalTools).ToArray(),
+            RequiredSkillToolIds = [],
+            TrustLevel = access == DelegateAgentToolAccess.ReadOnly && context.Invocation.TrustLevel > RepositoryTrustLevel.TrustedBuild
+                ? RepositoryTrustLevel.TrustedBuild : context.Invocation.TrustLevel,
+        };
+        if (package is not null && (childContext.TrustLevel < package.Requirements.MinimumTrust
+            || (context.Invocation.SecurityPolicy is { } security && security.MaximumTrust < package.Requirements.MinimumTrust)))
+        {
+            throw new UnauthorizedAccessException($"Agent '{package.Identity.AgentId.Value}' requires {package.Requirements.MinimumTrust} repository trust.");
+        }
+
+        // Only absent, explicitly required native helpers can bypass ordinary catalog enablement.
+        foreach (var toolId in package?.Requirements.RequiredTools ?? [])
+        {
+            if (registrations.Any(item => item.Tool.Definition.Id.Equals(toolId, StringComparison.OrdinalIgnoreCase))
+                || AgentToolPolicy.IsPrivilegedTool(toolId)
+                || _registry is null)
+            {
+                continue;
+            }
+
+            if (RequiredNativeToolResolver.TryResolve(_registry, toolId, childContext) is { } registration)
+            {
+                registrations.Add(registration);
+                requiredNativeIds.Add(toolId);
+            }
+        }
+
+        ToolRegistration[] admitted =
         [
             .. registrations
 
                 // Each child gets its own evidence reader bound to its evidence ownership.
                 .Where(registration => registration.Implementation is not ChildAgentEvidenceTool)
-                .Select(registration => registration.Tool.Definition)
-                .Where(definition => definition.SubagentAvailable
-                    && ConversationToolAvailability.IsAdvertised(definition, context.Invocation)
-                    && (access == DelegateAgentToolAccess.Inherit
-                    || (definition.Category is not ToolCategory.Workflow
-                        and not ToolCategory.ProcessExecution
-                        and not ToolCategory.CodeExecution
-                        && (definition.Category is not (ToolCategory.ExternalSearch or ToolCategory.ExternalService)
-                            || definition.ReadOnlySubagentNetworkAvailable)
-                        && definition.SideEffect == ToolSideEffect.ReadOnly
-                        && definition.RequiredApproval == ApprovalLevel.None)))
-                .OrderBy(definition => definition.Id, StringComparer.Ordinal),
+                .Where(registration => AgentToolPolicy.IsDeclared(registration.Tool.Definition.Id, package?.Requirements)
+                    && ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, childContext)
+                    && (registration.Implementation is not IRepositoryFeatureTool feature || feature.CaptureAvailability(childContext.RepositoryPath).Ready)
+                    && (package is null
+                        || !package.Requirements.ToolContractVersions.TryGetValue(registration.Tool.Definition.Id, out var minimumVersion)
+                        || SemanticVersionComparer.Instance.Compare(registration.Tool.Definition.Version, minimumVersion) >= 0))
+                .OrderBy(registration => registration.Tool.Definition.Id, StringComparer.Ordinal),
         ];
+        if (package is not null)
+        {
+            var unmet = package.Requirements.RequiredTools.Except(admitted.Select(item => item.Tool.Definition.Id), StringComparer.OrdinalIgnoreCase).ToArray();
+            if (unmet.Length > 0)
+            {
+                throw new UnauthorizedAccessException($"Agent '{package.Identity.AgentId.Value}' has unavailable required tools: {string.Join(", ", unmet)}.");
+            }
+        }
+
+        return new CapturedAgentTools([.. admitted], [.. requiredNativeIds], _registry);
     }
 
     private static AgentAssignmentScope CreateScope(ToolInvocationContext context)

@@ -66,7 +66,14 @@ public sealed record SemanticProjectInfo(
     IReadOnlyList<string> TargetFrameworks,
     SemanticConfidenceLevel Confidence,
     IReadOnlyList<string> ProjectReferences,
-    IReadOnlyList<string> PackageReferences);
+    IReadOnlyList<string> PackageReferences)
+{
+    /// <summary>Generation-local root cause when this instance or a required dependency failed to load.</summary>
+    public SemanticReferenceFailure? ReferenceFailure { get; init; }
+}
+
+/// <summary>Bounded loader or restore evidence identifying the phase, failing owner and evaluated framework.</summary>
+public sealed record SemanticReferenceFailure(string Code, string Phase, string? Project, string? TargetFramework, string Detail);
 
 /// <summary>Parameters required to load a compiler-aware workspace.</summary>
 public sealed record SemanticLoadRequest(

@@ -26,6 +26,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Worker restore failed.' }
 dotnet publish (Join-Path $root 'src/Threadsmith.App/Threadsmith.App.csproj') -c Release -r $RuntimeIdentifier --self-contained true --no-restore -p:Version=$Version "-p:RuntimeFrameworkVersion=$runtimeVersion" -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishAot=false -o $appPublish
 if ($LASTEXITCODE -ne 0) { throw 'Application publish failed.' }
 Assert-ReleasePromptPayload -PayloadDirectory $appPublish -RuntimeIdentifier $RuntimeIdentifier -SourceRoot $root
+Assert-ReleaseAgentPayload -PayloadDirectory $appPublish -SourceRoot $root
 & (Join-Path $PSScriptRoot 'Test-EmbeddingPayload.ps1') -StageDirectory $appPublish -RuntimeIdentifier $RuntimeIdentifier
 & (Join-Path $PSScriptRoot 'Test-RerankerPayload.ps1') -StageDirectory $appPublish -RuntimeIdentifier $RuntimeIdentifier
 dotnet publish (Join-Path $root 'src/Threadsmith.Scripting.Worker/Threadsmith.Scripting.Worker.csproj') -c Release -r $RuntimeIdentifier --self-contained true --no-restore -p:Version=$Version "-p:RuntimeFrameworkVersion=$runtimeVersion" -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishAot=false -o $workerPublish

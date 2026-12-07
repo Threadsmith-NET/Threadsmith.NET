@@ -328,8 +328,8 @@ public sealed partial class SemanticEngine
         foreach (var element in declaration.DescendantsAndSelf())
         {
             // Property functions and item transforms can turn filesystem state into settings.
-            if ((!element.HasElements && HasOpaqueExpression(element.Value))
-                || element.Attributes().Any(attribute => HasOpaqueExpression(attribute.Value)))
+            if ((!element.HasElements && MSBuildSourceExpression.HasOpaqueDependency(element.Value))
+                || element.Attributes().Any(attribute => MSBuildSourceExpression.HasOpaqueDependency(attribute.Value)))
             {
                 opaque = true;
             }
@@ -384,34 +384,6 @@ public sealed partial class SemanticEngine
         }
 
         return new(paths.ToImmutable(), opaque);
-
-        static bool HasOpaqueExpression(string expression)
-        {
-            if (expression.Contains("@(", StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            for (var remaining = expression.AsSpan(); !remaining.IsEmpty;)
-            {
-                var start = remaining.IndexOf("$(", StringComparison.Ordinal);
-                if (start < 0)
-                {
-                    break;
-                }
-
-                remaining = remaining[(start + 2)..];
-                var end = remaining.IndexOf(')');
-                if (end < 0 || remaining[..end].IndexOfAny('[', '(') >= 0)
-                {
-                    return true;
-                }
-
-                remaining = remaining[(end + 1)..];
-            }
-
-            return false;
-        }
     }
 
     private static bool TouchesAddition(string candidate, IEnumerable<string> addedPaths)

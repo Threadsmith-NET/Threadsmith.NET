@@ -41,6 +41,7 @@ public static class AgentToolPolicy
             : [.. parent.AllowedToolIds.Intersect(
                 frozenAssignment.Policy.AllowedToolIds,
                 StringComparer.OrdinalIgnoreCase)];
+        parentAllowed = [.. parentAllowed.Where(id => IsDeclared(id, frozenAssignment.Package?.Requirements))];
         var denyAllTools = parent.DenyAllTools
             || frozenAssignment.Policy.AllowedToolIds.Count == 0
             || parentAllowed.Length == 0;
@@ -86,6 +87,11 @@ public static class AgentToolPolicy
         {
             SecurityPolicy = DerivePolicy(),
             IsChildAgent = true,
+            ChildAssignmentMode = frozenAssignment.Mode,
+            ChildDeclaredToolIds = frozenAssignment.Package is { } package
+                ? package.Requirements.RequiredTools.Concat(package.Requirements.OptionalTools).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+                : [],
+            ChildMutationRoots = mutationRoots,
             AllowDirectWrites = parent.AllowDirectWrites && frozenAssignment.Mode == AgentRunMode.SharedWorkspace,
             RepositoryPath = Path.GetFullPath(repositoryPath),
             TrustLevel = trust,
@@ -101,6 +107,7 @@ public static class AgentToolPolicy
             AllowedExecutables = parent.AllowedExecutables,
             AllowedNetworkHosts = frozenAssignment.Policy.AllowNetwork ? parent.AllowedNetworkHosts : [],
             AllowedNetworkToolIds = allowedNetworkToolIds,
+            RequiredSkillToolIds = [],
             ModelVisibleToolSnapshotId = null,
             ModelContextWindowTokens = null,
             ModelRequestOutputReserveTokens = null,
@@ -152,6 +159,75 @@ public static class AgentToolPolicy
         }
     }
 
+    /// <summary>Applies child restrictions equally to tool exposure and direct dispatch.</summary>
+    internal static bool IsAllowed(ToolDefinition definition, ToolInvocationContext context)
+    {
+        if (!context.IsChildAgent)
+        {
+            return true;
+        }
+
+        if (!definition.SubagentAvailable
+            || definition.Id.Equals("delegate_agents", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var sharedWorkspace = context.ChildAssignmentMode == AgentRunMode.SharedWorkspace;
+        if (IsPrivilegedTool(definition.Id)
+            && (!sharedWorkspace || !context.ChildDeclaredToolIds.Contains(definition.Id, StringComparer.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        if (definition.Category == ToolCategory.Workflow
+            && (definition.Id.Equals("inspect_skill", StringComparison.OrdinalIgnoreCase)
+                || definition.Id.Equals("invoke_skill", StringComparison.OrdinalIgnoreCase)))
+        {
+            return definition.SideEffect == ToolSideEffect.ReadOnly && definition.RequiredApproval == ApprovalLevel.None;
+        }
+
+        return sharedWorkspace
+            || (definition.Category is not ToolCategory.Workflow
+                and not ToolCategory.ProcessExecution
+                and not ToolCategory.CodeExecution
+                && (definition.Category is not (ToolCategory.ExternalSearch or ToolCategory.ExternalService)
+                    || definition.ReadOnlySubagentNetworkAvailable)
+                && definition.SideEffect == ToolSideEffect.ReadOnly
+                && definition.RequiredApproval == ApprovalLevel.None);
+    }
+
+    /// <summary>Package declarations narrow the caller surface without supplying absent tools.</summary>
+    internal static bool IsDeclared(string toolId, SkillRequirementSet? requirements)
+    {
+        return requirements is null
+            || (!IsPrivilegedTool(toolId) && requirements.InheritAvailableTools)
+            || requirements.RequiredTools.Contains(toolId, StringComparer.OrdinalIgnoreCase)
+            || requirements.OptionalTools.Contains(toolId, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Named declarations are required even when ordinary tools are inherited.</summary>
+    internal static bool IsPrivilegedTool(string toolId)
+    {
+        return toolId.Equals("write_file", StringComparison.OrdinalIgnoreCase)
+            || toolId.Equals("edit_source", StringComparison.OrdinalIgnoreCase)
+            || toolId.Equals("run_process", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Checks mutation endpoints without narrowing the child's inspection authority.</summary>
+    internal static void ValidateMutationPath(string path, ToolInvocationContext context)
+    {
+        if (!context.IsChildAgent)
+        {
+            return;
+        }
+
+        var scope = new MutationPathScope(
+            context.RepositoryPath,
+            context.ChildAssignmentMode == AgentRunMode.SharedWorkspace ? [.. context.ChildMutationRoots] : []);
+        MutationPathScopePolicy.ValidatePaths(scope, context.RepositoryPath, [path]);
+    }
+
     private static string[] IntersectApprovedRoots(
         IReadOnlyList<string> parentRoots,
         IEnumerable<string> childRoots,
@@ -185,6 +261,7 @@ public sealed class AgentBudgetLedger
     private readonly AgentResourceBudget _budget;
     private readonly Lock _gate = new();
     private AgentResourceUsage _usage = new();
+    private int _modelTurns;
 
     /// <summary>Initializes a new instance of the <see cref="AgentBudgetLedger"/> class.</summary>
     public AgentBudgetLedger(AgentResourceBudget budget)
@@ -202,6 +279,20 @@ public sealed class AgentBudgetLedger
             {
                 return _usage;
             }
+        }
+    }
+
+    /// <summary>Reserves a model turn shared by the child loop and its inline procedures.</summary>
+    public void ReserveModelTurn()
+    {
+        lock (_gate)
+        {
+            if (_budget.EnforceLimits && _budget.ModelTurns > 0 && _modelTurns >= _budget.ModelTurns)
+            {
+                throw new InvalidOperationException("The child model-turn budget is exhausted.");
+            }
+
+            _modelTurns = checked(_modelTurns + 1);
         }
     }
 

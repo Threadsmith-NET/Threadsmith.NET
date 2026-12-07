@@ -16,6 +16,3 @@ Avoid generic code, file, class, method, implementation, change or work. Concept
 
 ## Handling Uncertainty
 For routine, reversible choices, make a reasonable assumption and state it in the final report. Ask when missing information materially blocks safe or correct work, using ask_user when available. Missing required information or authorization remains unresolved after silence or cancellation; do not invent an answer or proceed with dependent work. Continue independent authorized work when useful.
-
-## Work Summarization
-At completion, summarize work performed, assumptions, decisions, validation, and unresolved issues.

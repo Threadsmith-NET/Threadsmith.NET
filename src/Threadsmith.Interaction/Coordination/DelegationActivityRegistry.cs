@@ -84,7 +84,7 @@ internal sealed class DelegationActivityRegistry
                 output.Append("    ")
                     .Append(child.AssignmentId.Value.ToString("D"))
                     .Append(' ')
-                    .Append(child.Role)
+                    .Append(child.AgentId?.Value ?? AgentRoleNames.GetName(child.Role))
                     .Append(' ')
                     .Append(child.Status)
                     .Append('\n');
@@ -116,7 +116,7 @@ internal sealed class DelegationActivityRegistry
     {
         var children = state.ChildOrder
             .Select(assignmentId => state.Children[assignmentId])
-            .Select(child => new ChildSnapshot(child.AssignmentId, child.Role, child.Status))
+            .Select(child => new ChildSnapshot(child.AssignmentId, child.Role, child.Status, child.AgentId))
             .ToArray();
         return new DelegationSnapshot(
             state.DelegationId,
@@ -173,7 +173,8 @@ internal sealed class DelegationActivityRegistry
             lifecycle.AssignmentId,
             lifecycle.Role,
             lifecycle.Status,
-            lifecycle.Revision);
+            lifecycle.Revision,
+            lifecycle.AgentId ?? existing?.AgentId);
         state.Generation = Math.Max(state.Generation, lifecycle.Generation);
         state.UpdatedAt = lifecycle.OccurredAt;
     }
@@ -220,7 +221,8 @@ internal sealed class DelegationActivityRegistry
         AgentAssignmentId AssignmentId,
         AgentRole Role,
         AgentRunStatus Status,
-        long Revision);
+        long Revision,
+        AgentId? AgentId);
 
     private sealed record DelegationSnapshot(
         DelegationId DelegationId,
@@ -232,5 +234,6 @@ internal sealed class DelegationActivityRegistry
     private sealed record ChildSnapshot(
         AgentAssignmentId AssignmentId,
         AgentRole Role,
-        AgentRunStatus Status);
+        AgentRunStatus Status,
+        AgentId? AgentId);
 }

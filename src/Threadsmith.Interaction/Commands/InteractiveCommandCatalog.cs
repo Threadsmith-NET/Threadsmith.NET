@@ -21,7 +21,7 @@ public static class InteractiveCommandCatalog
 
     private static readonly InteractiveCommandDescriptor[] Entries =
     [
-        new("/agents", "/agents [<id> [cancel|cancel-child <id>]]", "List, inspect, or cancel delegation trees"),
+        new("/agents", "/agents [<delegationId> [cancel|cancel-child <assignmentId>]] | manage | {verify|enable|disable} <agentId>", "Manage agent packages or inspect/cancel delegation trees"),
         new("/auth", "/auth openai-codex [login|status|logout]", "Manage Codex authentication"),
         new("/clone", "/clone", "Clone governed context into an independent session"),
         new("/code_explore_inspect", "/code_explore_inspect {on|off}", "Show future code_explore outputs in the tool block for this session"),

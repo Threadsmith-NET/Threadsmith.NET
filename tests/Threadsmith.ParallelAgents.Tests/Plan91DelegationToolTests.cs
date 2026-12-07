@@ -216,7 +216,7 @@ public sealed partial class Plan91DelegationToolTests
 
     /// <summary>Verifies read-only and inherited children receive explicitly narrowed and fully inherited tool surfaces.</summary>
     [Fact]
-    public void PlanFactory_FreezesContextSensitivityAndNarrowedTools()
+    public async Task PlanFactory_FreezesContextSensitivityAndNarrowedTools()
     {
         // Arrange
         var workspaceId = WorkspaceId.New();
@@ -257,11 +257,19 @@ public sealed partial class Plan91DelegationToolTests
         var toolSnapshots = new ConversationToolSnapshotStore();
         var profileId = ModelProfileId.New();
         var preferences = new SessionModelPreferences(profileId, ReasoningLevel.Medium);
+        var agents = new StubAgentCatalog();
+        var explorer = agents.Packages["explorer"];
+        agents.Packages["explorer"] = explorer with
+        {
+            Requirements = explorer.Requirements with { OptionalTools = ["run_process"] },
+        };
         var factory = new DelegateAgentsPlanFactory(
             new StubWorkspaceResolver(baseline),
             preferences,
             toolSnapshots,
-            TestPromptLoader.Instance);
+            TestPromptLoader.Instance,
+            models: ModelExplorerAssignmentRunnerTests.CreateSelector(ModelExplorerAssignmentRunnerTests.CreatePackageProfile() with { Id = profileId }),
+            agents: agents);
         var context = CreateExecutionContext(
             workspaceId,
             ConversationSensitivity.Sensitive,
@@ -302,7 +310,7 @@ public sealed partial class Plan91DelegationToolTests
         };
 
         // Act
-        var plan = factory.Create(input, context);
+        var plan = await factory.CreateResolvedAsync(input, context, TestContext.Current.CancellationToken);
 
         // Assert
         Assert.Equal(context.ToolInvocationId, plan.Provenance.ToolInvocationId);

@@ -37,7 +37,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
     private readonly CachedTextRun _activityHeader = new();
     private readonly CachedTextRun _activityDetail = new();
     private readonly Dictionary<InteractionActivity, ActivityIndicator> _toolIndicators = new(ReferenceEqualityComparer.Instance);
-    private readonly Queue<PresentationItem> _items = [];
+    private readonly LinkedList<RetainedItem> _items = [];
     private readonly List<Line> _lines = [];
     private readonly List<Row> _rows = [];
     private readonly Dictionary<RowKey, DisplayGlyph[]> _rowGlyphs = [];
@@ -85,7 +85,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         if (_width != surface.Size.Width)
         {
             _width = surface.Size.Width;
-            ReprojectForWidth(topId);
+            ReprojectRetainedItems(topId);
         }
 
         // Reserve notice and transient activity space before positioning the retained transcript.
@@ -372,10 +372,27 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             NewCount = 0;
         }
 
+        // Capture selection before placement changes invalidate the retained item coordinates.
+        var top = TopId;
+        var anchor = CaptureSelectionPoint(_anchor);
+        var end = CaptureSelectionPoint(_end);
+        List<(PresentationItem Item, LinkedListNode<RetainedItem>? Node)>? trailingAppends = null;
+
         // Admit each item's retained metadata before projecting its visible content and controls.
         foreach (var incoming in batch.Items)
         {
             var item = PrepareRetentionItem(incoming);
+            if (!_clearPending && item is PresentationTextItem { EditFeedback: { } row } edit && PlaceEditFeedback(edit, row, out var changed))
+            {
+                if (changed)
+                {
+                    trailingAppends ??= [];
+                    trailingAppends.Clear();
+                }
+
+                continue;
+            }
+
             if (_clearPending)
             {
                 _clearFirstItem = item;
@@ -383,16 +400,34 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             }
 
             var retained = Retain(item);
-            if (!retained && item is PresentationTextItem { Disclosure: not null } or PresentationTextItem { SourceDetail: not null })
-            {
-                continue;
-            }
+            AppendRetainedItem(item, retained);
+            trailingAppends?.Add((item, retained));
+        }
 
-            AppendItem(item);
-            if (!retained && item is PresentationMarkdownItem markdown)
-            {
-                RemoveFencedSource(markdown);
-            }
+        if (trailingAppends is null)
+        {
+            return;
+        }
+
+        // Rebuild once, then replay the suffix after the last placement. A nonretained streaming
+        // item can still have a visible tail, so it must not disappear from this batch's projection.
+        var unseen = NewCount;
+        var evicted = Evicted;
+        var firstTrailing = trailingAppends.Select(entry => entry.Node).FirstOrDefault(node => node?.List == _items);
+        ReprojectRetainedItems(top, firstTrailing);
+        foreach (var entry in trailingAppends)
+        {
+            AppendRetainedItem(entry.Item, entry.Node?.List == _items ? entry.Node : null);
+        }
+
+        NewCount = unseen;
+        Evicted = evicted;
+
+        // Restore selection only if both original selected items survived replacement and eviction.
+        if (RestoreSelectionPoint(anchor) is { } first && RestoreSelectionPoint(end) is { } last)
+        {
+            _anchor = first;
+            _end = last;
         }
     }
 
@@ -553,31 +588,158 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         InvalidateBlockActions();
         _byteBudget = Math.Clamp(bytes, 0, _limits.MaximumTranscriptBytes);
         _lineBudget = Math.Clamp(lines, 0, _limits.MaximumTranscriptLines);
-        while (_items.Count > _lineBudget || _itemBytes > _byteBudget)
-        {
-            var removed = _items.Dequeue();
-            _itemBytes -= PresentationBytes(removed);
-            RemoveDisclosure(removed);
-        }
+        TrimRetainedItems();
 
         Trim();
         _rowGlyphs.Clear();
     }
 
-    private bool Retain(PresentationItem item)
+    private bool PlaceEditFeedback(PresentationTextItem item, EditFeedbackRow row, out bool changed)
+    {
+        // Search backwards through the visible retained items for an existing row or insertion point.
+        changed = false;
+        var replaced = false;
+        var insertionFound = false;
+        LinkedListNode<RetainedItem>? before = null;
+        for (var node = _items.Last; node is not null; node = node.Previous)
+        {
+            var previous = node.Value.Item;
+            if (previous is PresentationTextItem { EditFeedback: { } sibling } && sibling.EffectId == row.EffectId)
+            {
+                // A matching phase takes precedence over any insertion point, including a later retry receipt.
+                if (sibling.Stage == row.Stage)
+                {
+                    if (row.Stage is EditFeedbackStage.Applied or EditFeedbackStage.Completed)
+                    {
+                        return false;
+                    }
+
+                    // Replaying the same promoted result must preserve its expanded findings.
+                    if (row.CheckId is null && sibling.CheckId is null && sibling.Revision >= row.Revision)
+                    {
+                        return true;
+                    }
+
+                    if (sibling.CheckId != row.CheckId && !row.StartsCheck
+                        && (sibling.Revision is null || row.Revision is null || sibling.Revision >= row.Revision))
+                    {
+                        return true;
+                    }
+
+                    // Replace the established row and retire its previous disclosure.
+                    if (ReferenceEquals(previous, _clearFirstItem))
+                    {
+                        _clearFirstItem = item;
+                    }
+
+                    RemoveDisclosure(previous);
+                    _itemBytes -= PresentationBytes(previous);
+                    node.Value = new(item, default);
+                    before = null;
+                    replaced = true;
+                    break;
+                }
+
+                // Remember a fallback position while continuing the search for an existing check.
+                if (!insertionFound)
+                {
+                    if (sibling.Stage < row.Stage)
+                    {
+                        insertionFound = true;
+                        if (row.Stage != EditFeedbackStage.Applied && (sibling.Stage >= EditFeedbackStage.Applied || row.Stage < EditFeedbackStage.Applied))
+                        {
+                            before ??= node.Next;
+                        }
+                    }
+                    else
+                    {
+                        before = node;
+                    }
+                }
+            }
+
+            if (ReferenceEquals(previous, _clearFirstItem))
+            {
+                break;
+            }
+        }
+
+        // The tail uses the ordinary append path. An interior update reuses the reflow projection.
+        if (before is not null)
+        {
+            if (ReferenceEquals(before.Value.Item, _clearFirstItem))
+            {
+                _clearFirstItem = item;
+            }
+
+            _items.AddBefore(before, new RetainedItem(item, default));
+        }
+        else if (!replaced)
+        {
+            return false;
+        }
+
+        _itemBytes += PresentationBytes(item);
+        TrimRetainedItems();
+        changed = true;
+        return true;
+    }
+
+    private SelectionBookmark? CaptureSelectionPoint(Point? point)
+    {
+        // Selection endpoints are relative to the retained item, including items sharing a logical line.
+        if (point is { } cursor)
+        {
+            for (var node = _items.Last; node is not null; node = node.Previous)
+            {
+                var start = node.Value.Start;
+                if (start.Line < cursor.Line || (start.Line == cursor.Line && start.Offset <= cursor.Offset))
+                {
+                    var offset = cursor.Line == start.Line ? cursor.Offset - start.Offset : cursor.Offset;
+                    return new(node, node.Value.Item, cursor.Line - start.Line, offset);
+                }
+            }
+        }
+
+        // A missing or already evicted endpoint cannot be mapped to the new projection.
+        return null;
+    }
+
+    private Point? RestoreSelectionPoint(SelectionBookmark? bookmark)
+    {
+        // Discard the bookmark if eviction or replacement removed its original item.
+        if (bookmark is not { } saved || saved.Node.List != _items || !ReferenceEquals(saved.Item, saved.Node.Value.Item))
+        {
+            return null;
+        }
+
+        // Rebase the cursor on the new line ids and check rendered-line retention independently.
+        var start = saved.Node.Value.Start;
+        var lineId = start.Line + saved.LineOffset;
+        var offset = saved.LineOffset == 0 ? start.Offset + saved.CharacterOffset : saved.CharacterOffset;
+        return _lines.Any(line => line.Id == lineId && offset <= line.Text.Length) ? new Point(lineId, offset) : null;
+    }
+
+    private LinkedListNode<RetainedItem>? Retain(PresentationItem item)
     {
         var bytes = PresentationBytes(item);
-        _items.Enqueue(item);
+        var node = _items.AddLast(new RetainedItem(item, default));
         _itemBytes += bytes;
+        TrimRetainedItems();
+
+        // The newest item survives unless eviction empties the retained history.
+        return node.List is null ? null : node;
+    }
+
+    private void TrimRetainedItems()
+    {
         while (_items.Count > _lineBudget || _itemBytes > _byteBudget)
         {
-            var removed = _items.Dequeue();
+            var removed = _items.First?.Value.Item ?? throw new InvalidOperationException("Missing retained transcript item.");
+            _items.RemoveFirst();
             _itemBytes -= PresentationBytes(removed);
             RemoveDisclosure(removed);
         }
-
-        // The new item was enqueued last, so it survives unless eviction empties the queue.
-        return _items.Count > 0;
     }
 
     private static int PresentationBytes(PresentationItem item)
@@ -599,7 +761,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         };
     }
 
-    private void ReprojectForWidth(long? previousTopId)
+    private void ReprojectRetainedItems(long? previousTopId, LinkedListNode<RetainedItem>? stopBefore = null)
     {
         InvalidateBlockActions();
         _fencedRows.Clear();
@@ -622,14 +784,15 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         RetainedBytes = 0;
         _nextId = 0;
         AtBottom = true;
-        foreach (var item in _items)
+        for (var node = _items.First; node is not null && node != stopBefore; node = node.Next)
         {
+            var item = node.Value.Item;
             if (cleared && ReferenceEquals(item, _clearFirstItem))
             {
                 _clearBeforeId = _nextId;
             }
 
-            AppendItem(item);
+            AppendItem(item, node);
         }
 
         if (cleared && _clearPending)
@@ -907,8 +1070,23 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
         _rows.Add(new Row(line, start, end));
     }
 
-    private void AppendItem(PresentationItem item)
+    private void AppendRetainedItem(PresentationItem item, LinkedListNode<RetainedItem>? node)
     {
+        if (node is null && item is PresentationTextItem { Disclosure: not null } or PresentationTextItem { SourceDetail: not null })
+        {
+            return;
+        }
+
+        AppendItem(item, node);
+        if (node is null && item is PresentationMarkdownItem markdown)
+        {
+            RemoveFencedSource(markdown);
+        }
+    }
+
+    private void AppendItem(PresentationItem item, LinkedListNode<RetainedItem>? node)
+    {
+        // Source views render their document directly. Normalize spacing for ordinary input echoes.
         if (_sourceDocument is { } sourceDocument)
         {
             AppendSourceDocument(sourceDocument);
@@ -920,6 +1098,14 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             NormalizeInputBoundary();
         }
 
+        // Record the actual start after input spacing, before segments can share or create lines.
+        if (node is not null)
+        {
+            var start = _lines.Count > 0 ? new Point(_lines[^1].Id, _lines[^1].Text.Length) : new Point(_nextId, 0);
+            node.Value = new(item, start);
+        }
+
+        // Project the segments and associate interactive headers and fenced blocks with their rows.
         var frames = new Dictionary<PresentationTextSegment, FencedRow>(ReferenceEqualityComparer.Instance);
         var blocks = new Dictionary<MarkdownFencedBody, FencedBlock>(ReferenceEqualityComparer.Instance);
         var firstId = _nextId;
@@ -953,6 +1139,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             AppendContent(display, frames.GetValueOrDefault(segment), controlId);
         }
 
+        // Register the rendered detail rows after line identities have been assigned.
         if (item is PresentationTextItem { Disclosure: { } disclosure })
         {
             var lines = _lines.Where(line => line.Id >= firstId && !string.IsNullOrEmpty(line.Text)).ToArray();
@@ -1065,7 +1252,8 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             .. ProjectDisclosurePrefix(text, expanded: true),
             new(disclosure.Summary + "\n", disclosure.Role),
             new("   └ Details omitted by transcript retention limits.\n", PresentationTextRole.Warning),
-        ]);
+        ])
+        { EditFeedback = text.EditFeedback };
     }
 
     private bool FitsDisclosure(PresentationTextItem item)
@@ -1143,7 +1331,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
 
     private bool ToggleDisclosure(string id)
     {
-        if (!_items.OfType<PresentationTextItem>().Any(item => item.Disclosure?.Id == id || ScriptControlId(item.SourceDetail) == id))
+        if (!_items.Select(entry => entry.Item).OfType<PresentationTextItem>().Any(item => item.Disclosure?.Id == id || ScriptControlId(item.SourceDetail) == id))
         {
             return false;
         }
@@ -1155,7 +1343,7 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             _expandedDisclosures.Remove(id);
         }
 
-        ReprojectForWidth(TopId);
+        ReprojectRetainedItems(TopId);
         var newHeader = _disclosureHeaders.FirstOrDefault(pair => pair.Value.Id == id).Key;
         _top = Math.Max(0, FindFirstRow(newHeader) - offset);
         AtBottom = false;
@@ -1414,6 +1602,10 @@ internal sealed partial class TranscriptView : IWidget, IFocusable, IMouseAware
             Evicted++;
         }
     }
+
+    private readonly record struct RetainedItem(PresentationItem Item, Point Start);
+
+    private readonly record struct SelectionBookmark(LinkedListNode<RetainedItem> Node, PresentationItem Item, long LineOffset, int CharacterOffset);
 
     private sealed record Line(long Id, string Text, CellStyle Style, int Bytes, bool Continued);
 

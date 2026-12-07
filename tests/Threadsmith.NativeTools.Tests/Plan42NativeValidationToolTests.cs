@@ -369,6 +369,50 @@ public sealed class Plan42NativeValidationToolTests
         _ = JsonDocument.Parse(tools[0].Definition.InputSchema.JsonSchema);
     }
 
+    /// <summary>Build and analyzer defaults reach the subprocess through the governed invocation path.</summary>
+    [Theory]
+    [InlineData("dotnet_build")]
+    [InlineData("dotnet_analyzers")]
+    public async Task BuildAndAnalyzer_DefaultBudget_ReachesProcess(string toolId)
+    {
+        // Arrange a successful subprocess without launching the SDK or waiting on a real deadline.
+        using var repository = new TemporaryRepository();
+        repository.Write("App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        var process = new RecordingProcessManager();
+        var service = new NativeValidationToolService(process);
+        ITool tool = toolId == "dotnet_build"
+            ? new DotNetBuildTool(service, TestPromptLoader.Instance)
+            : new DotNetAnalyzerTool(service, TestPromptLoader.Instance);
+        Assert.Equal(TimeSpan.FromMinutes(15), tool.Definition.Timeout);
+        var registry = new ToolRegistry([tool]);
+        await using var events = new DomainEventStream();
+        var pipeline = new ToolInvocationPipeline(
+            registry,
+            new DefaultPolicyEngine(),
+            new AllowApprovalPolicy(),
+            events,
+            new SecretOutputSanitizer(),
+            NullLogger<ToolInvocationPipeline>.Instance,
+            timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var context = CreateToolExecutionContext(repository.Path);
+
+        // Act through the pipeline so the declared budget is forwarded to the validation service.
+        var result = await pipeline.InvokeAsync(
+            new ToolInvocationRequest
+            {
+                SessionId = context.SessionId,
+                RunId = context.RunId,
+                ToolId = toolId,
+                ArgumentsJson = "{\"targetPath\":\"App.csproj\"}",
+                Context = context.Invocation,
+            },
+            TestContext.Current.CancellationToken);
+
+        // Assert the process receives the full default budget rather than the standalone fallback.
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(TimeSpan.FromMinutes(15), Assert.Single(process.Requests).Timeout);
+    }
+
     /// <summary>Native subprocesses receive the host budget while standalone services retain their configured fallback.</summary>
     [Theory]
     [InlineData(null, 120000)]

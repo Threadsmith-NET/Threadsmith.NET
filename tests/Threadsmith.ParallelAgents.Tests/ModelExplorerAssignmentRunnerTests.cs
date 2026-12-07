@@ -74,7 +74,11 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         string[] ids = [tool.Definition.Id, read.Definition.Id, script.Definition.Id];
         var profile = CreateProfile();
         var assignment = CreateAssignment(profile.Id, ids);
-        assignment = assignment with { Policy = assignment.Policy with { TrustCeiling = RepositoryTrustLevel.FullyTrustedAutomation } };
+        assignment = assignment with
+        {
+            Mode = AgentRunMode.SharedWorkspace,
+            Policy = assignment.Policy with { TrustCeiling = RepositoryTrustLevel.FullyTrustedAutomation },
+        };
         var plan = CreatePlan(assignment);
         var parent = CreateParentContext(plan, ids);
         parent = parent with
@@ -1039,7 +1043,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         IModelProvider? trustedModels = null,
         ActiveTurnCompactionCandidateProfile? compactionProfile = null,
         ExecutionLimits? executionLimits = null,
-        IConversationToolSnapshotStore? snapshots = null)
+        IConversationToolSnapshotStore? snapshots = null,
+        IAgentCatalog? agents = null)
     {
         return CreateRunner(
             provider,
@@ -1054,7 +1059,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             trustedModels,
             compactionProfile,
             executionLimits,
-            snapshots);
+            snapshots,
+            agents);
     }
 
     private static ModelExplorerAssignmentRunner CreateRunner(
@@ -1070,7 +1076,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         IModelProvider? trustedModels = null,
         ActiveTurnCompactionCandidateProfile? compactionProfile = null,
         ExecutionLimits? executionLimits = null,
-        IConversationToolSnapshotStore? snapshots = null)
+        IConversationToolSnapshotStore? snapshots = null,
+        IAgentCatalog? agents = null)
     {
         var catalog = new ConfiguredModelCatalog(profiles);
         return new ModelExplorerAssignmentRunner(
@@ -1090,7 +1097,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             trustedModels: trustedModels,
             compactionProfile: compactionProfile,
             snapshots: snapshots,
-            executionLimits: executionLimits);
+            executionLimits: executionLimits,
+            agents: agents);
     }
 
     private static ToolInvocationPipeline CreatePipeline(
@@ -1107,12 +1115,6 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             NullLogger<ToolInvocationPipeline>.Instance,
             UnboundedBudget.Instance,
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
-    }
-
-    private static AgentModelSelector CreateSelector(ModelProfile profile)
-    {
-        var catalog = new ConfiguredModelCatalog([profile]);
-        return new AgentModelSelector(catalog, new DefaultModelSelectionPolicy(catalog));
     }
 
     private static DelegateAgentsOptions CreateOptions()

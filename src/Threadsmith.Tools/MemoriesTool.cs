@@ -150,9 +150,6 @@ public sealed class MemoriesTool : Tool<MemoriesInput, MemoriesOutput>, ITransie
         _definition = definition with
         {
             DisplayName = "Memories",
-
-            // Lists must observe intervening writes; repeated mutations retain service-owned fences.
-            NumberOfExactToolInvocationsPerTurn = int.MaxValue,
             InputSchema = definition.InputSchema with
             {
                 JsonSchema = """

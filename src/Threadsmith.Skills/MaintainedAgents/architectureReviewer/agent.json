@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "agentId": { "value": "architectureReviewer" },
+  "packageId": "threadsmith.agent.architectureReviewer",
+  "version": "1.0.0",
+  "displayName": "Architecture Reviewer",
+  "description": "Review architectural fit, ownership, dependency direction, and reuse.",
+  "publisher": "Threadsmith.NET",
+  "license": "Apache-2.0",
+  "assets": [{ "path": "persona.md", "bytes": 3594, "sha256": "9634a152423fa8bfe49e3d1823981da2300da2bdcbbaba83a60ee29dc0151da1", "required": true, "kind": "instructions" }],
+  "requirements": {
+    "requiredTools": [],
+    "optionalTools": ["write_file", "run_process"],
+    "inheritAvailableTools": true,
+    "minimumHostVersion": "1.0.0",
+    "maximumHostVersion": "1.999.999",
+    "model": { "requiresToolCalls": true, "requiresStructuredOutput": false }
+  },
+  "workflow": {
+    "workflowId": "assignment",
+    "steps": [{ "stepId": "assignment", "kind": "invokeProcedure", "instructionAsset": "persona.md" }]
+  }
+}

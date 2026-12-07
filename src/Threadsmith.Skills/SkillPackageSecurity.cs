@@ -9,11 +9,6 @@ using Threadsmith.Telemetry;
 /// <summary>Verifies package asset hashes, undeclared files, signatures, exact allowlists, and revocation.</summary>
 public sealed class SkillPackageVerifier : ISkillPackageVerifier
 {
-    private static readonly HashSet<string> MetadataFiles = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "skill.json",
-    };
-
     private readonly SkillCatalogOptions _catalogOptions;
     private readonly ISkillTrustPolicyProvider _policyProvider;
 
@@ -138,9 +133,6 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
         CancellationToken cancellationToken)
     {
         // Verify each declared asset's confined path, exact length, and content hash.
-        var declared = candidate.Metadata.Assets
-            .Select(item => item.Path.Replace('\\', '/'))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var asset in candidate.Metadata.Assets)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -171,68 +163,19 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
             }
         }
 
-        // Reject undeclared files and reparse points reported by the package inventory walk.
-        foreach (var file in Directory.EnumerateFiles(
-            candidate.Provenance.PackageRoot,
-            "*",
-            SearchOption.AllDirectories))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
-            {
-                throw new UnauthorizedAccessException("Skill package contains a link or reparse point.");
-            }
-
-            var relative = Path.GetRelativePath(candidate.Provenance.PackageRoot, file).Replace('\\', '/');
-            if (!declared.Contains(relative) && !MetadataFiles.Contains(relative))
-            {
-                throw new InvalidDataException($"Skill package contains undeclared file '{relative}'.");
-            }
-        }
+        PackageAssetInventory.Validate(candidate.Provenance.PackageRoot, candidate.Metadata.Assets, "skill.json", cancellationToken);
     }
 
     private static (SkillVerificationState State, string Reason) VerifyTrust(
         SkillCatalogCandidate candidate,
         SkillTrustPolicySnapshot policy)
     {
-        // Classify host-shipped provenance first; external packages need an exact policy trust route.
-        var digest = candidate.Identity.Digest.Value;
-        if (candidate.Provenance.Scope == SkillScope.Maintained)
-        {
-            return (SkillVerificationState.Maintained, "immutable host-shipped package integrity verified");
-        }
-
-        // Accept an exact digest/publisher/source tuple before considering detached signatures.
-        var allowlistEntry = SkillPolicyIdentity.FormatAllowlistEntry(candidate);
-        if (policy.AllowlistedDigests.Contains(allowlistEntry))
-        {
-            return (SkillVerificationState.DigestAllowlisted, "exact digest/publisher/source tuple allowlisted");
-        }
-
-        // Require a detached signature whose signer is trusted by external policy.
-        var signature = candidate.Metadata.Signature;
-        if (signature is null)
-        {
-            return (SkillVerificationState.Unverified, "no trusted signature or exact external allowlist");
-        }
-
-        if (!policy.TrustedSignerPublicKeys.TryGetValue(signature.SignerId, out var publicKeyPem))
-        {
-            return (SkillVerificationState.Unverified, "signature signer is not trusted by external policy");
-        }
-
-        // Verify the declared digest with the trusted key and explicit DER signature format.
-        using var key = ECDsa.Create();
-        key.ImportFromPem(publicKeyPem);
-        var digestBytes = Convert.FromHexString(digest);
-        var signatureBytes = Convert.FromBase64String(signature.Signature);
-        var valid = key.VerifyHash(
-            digestBytes,
-            signatureBytes,
-            DSASignatureFormat.Rfc3279DerSequence);
-        return valid
-            ? (SkillVerificationState.SignedTrusted, "detached signature matched trusted signer")
-            : (SkillVerificationState.Invalid, "detached signature is invalid");
+        return PackageTrustEvaluator.VerifyPackageTrust(
+            candidate.Identity.Digest.Value,
+            candidate.Provenance.Scope,
+            SkillPolicyIdentity.FormatAllowlistEntry(candidate),
+            candidate.Metadata.Signature,
+            policy);
     }
 }
 

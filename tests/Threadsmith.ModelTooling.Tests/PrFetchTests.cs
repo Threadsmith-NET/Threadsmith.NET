@@ -55,7 +55,7 @@ public sealed class PrFetchTests
         Assert.True(schema.RootElement.GetProperty("required").EnumerateArray().Select(item => item.GetString()).ToHashSet(StringComparer.Ordinal).SetEquals(["kind", "url"]));
         var kindSchema = schema.RootElement.GetProperty("properties").GetProperty("kind");
         Assert.Equal(["inventory", "diff"], kindSchema.GetProperty("enum").EnumerateArray().Select(item => item.GetString()));
-        Assert.Equal(0, tool.Definition.NumberOfExactToolInvocationsPerTurn);
+        Assert.Equal(3, tool.Definition.NumberOfExactToolInvocationsPerTurn);
         Assert.False(tool.Definition.SubagentAvailable);
         using var outputSchema = JsonDocument.Parse(tool.Definition.OutputSchema.JsonSchema);
         var outputProperties = outputSchema.RootElement.GetProperty("properties");
@@ -577,7 +577,11 @@ public sealed class PrFetchTests
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         var definition = CreateTool(http, new TestSecrets(), Options(false), false).Definition;
         var history = new ToolCallHistory();
-        Assert.True(history.TryAdd(definition, "{}"));
+        for (var index = 0; index < 3; index++)
+        {
+            Assert.True(history.TryAdd(definition, "{}"));
+        }
+
         Assert.False(history.TryAdd(definition, "{}"));
         Assert.True(history.ContainsTool("pr_fetch"));
         var responseBatch = new ToolCallHistory(history);
@@ -593,7 +597,7 @@ public sealed class PrFetchTests
         Assert.True(optedInBatch.TryAdd(optedIn, "{}"));
         Assert.False(optedInBatch.TryAdd(optedIn, "{}"));
 
-        Assert.Equal(0, new DateTimeTool(TestPromptLoader.Instance).Definition.NumberOfExactToolInvocationsPerTurn);
+        Assert.Equal(3, new DateTimeTool(TestPromptLoader.Instance).Definition.NumberOfExactToolInvocationsPerTurn);
         var ordinaryHistory = new ToolCallHistory();
         Assert.True(ordinaryHistory.TryAdd("PR_FETCH", "{}"));
         Assert.False(ordinaryHistory.TryAdd(definition with { NumberOfExactToolInvocationsPerTurn = 0 }, "{}"));
@@ -601,7 +605,7 @@ public sealed class PrFetchTests
         {
             Defaults = new ToolRuntimeOverride { MaximumOutputBytes = 65536 },
         });
-        Assert.Equal(0, wrapped.Get("pr_fetch").Definition.NumberOfExactToolInvocationsPerTurn);
+        Assert.Equal(3, wrapped.Get("pr_fetch").Definition.NumberOfExactToolInvocationsPerTurn);
     }
 
     private static PrFetchTool CreateTool(HttpClient http, ISecretResolver secrets, PrFetchOptions options, bool bitbucket)

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "agentId": { "value": "implementer" },
+  "packageId": "threadsmith.agent.implementer",
+  "version": "1.0.0",
+  "displayName": "Implementation Planner",
+  "description": "Inspect existing patterns and dependencies and produce an implementation plan.",
+  "publisher": "Threadsmith.NET",
+  "license": "Apache-2.0",
+  "assets": [{ "path": "persona.md", "bytes": 1007, "sha256": "db563f16f7243ce26968a63c1f4e45cc277f6a5c2203e8ddf8ee8cefb9a10829", "required": true, "kind": "instructions" }],
+  "requirements": {
+    "requiredTools": [],
+    "optionalTools": ["write_file", "edit_source", "run_process"],
+    "inheritAvailableTools": true,
+    "minimumHostVersion": "1.0.0",
+    "maximumHostVersion": "1.999.999",
+    "model": { "requiresToolCalls": true, "requiresStructuredOutput": false }
+  },
+  "workflow": {
+    "workflowId": "assignment",
+    "steps": [{ "stepId": "assignment", "kind": "invokeProcedure", "instructionAsset": "persona.md" }]
+  }
+}

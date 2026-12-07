@@ -31,7 +31,8 @@ public static class NativeConceptTransportTests
     [Fact]
     public static void Hint_changes_do_not_bypass_duplicate_call_admission()
     {
-        var native = new ListFilesTool(TestPromptLoader.Instance).Definition;
+        // Use the explicit one-call boundary to exercise hint normalization.
+        var native = new ListFilesTool(TestPromptLoader.Instance).Definition with { NumberOfExactToolInvocationsPerTurn = 1 };
         var history = new ToolCallHistory();
         Assert.True(history.TryAdd(native, "{\"path\":\".\",\"concepts\":[\"cancellation\"]}"));
         Assert.False(history.TryAdd(native, "{\"path\":\".\",\"concepts\":[\"logging\"]}"));
@@ -41,6 +42,8 @@ public static class NativeConceptTransportTests
         var external = native with { Id = "mcp_external", ConceptsAreHints = false };
         Assert.True(history.TryAdd(external, "{\"concepts\":[\"cancellation\"]}"));
         Assert.True(history.TryAdd(external, "{\"concepts\":[\"logging\"]}"));
+
+        // Identical siblings are rejected even with a higher per-turn allowance.
         var repeated = native with { NumberOfExactToolInvocationsPerTurn = int.MaxValue };
         var batch = new ToolCallHistory(history);
         Assert.True(batch.TryAdd(repeated, "{\"path\":\".\"}"));

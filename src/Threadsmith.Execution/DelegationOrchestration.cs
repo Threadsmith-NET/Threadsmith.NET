@@ -805,6 +805,7 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
             AssignmentId = assignment.AssignmentId,
             ChildRunId = assignment.ChildRunId,
             Role = assignment.Role,
+            AgentId = assignment.AgentId,
             Generation = plan.Provenance.Generation,
             Status = status,
             Usage = new AgentResourceUsage(),
@@ -1366,6 +1367,7 @@ public sealed class DelegationCoordinator :
                 outcome.Reason,
                 checkpoint.Revision)
             {
+                AgentId = outcome.AgentId,
                 TerminalRequest = terminalRequest,
             };
             await _events.PublishAsync(lifecycle, cancellationToken);
@@ -1529,6 +1531,7 @@ public sealed class DelegationCoordinator :
             AssignmentId = assignment.AssignmentId,
             ChildRunId = assignment.ChildRunId,
             Role = assignment.Role,
+            AgentId = assignment.AgentId,
             Generation = plan.Provenance.Generation,
             Status = status,
             Usage = new AgentResourceUsage(),

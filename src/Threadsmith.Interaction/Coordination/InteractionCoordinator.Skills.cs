@@ -1,6 +1,5 @@
 namespace Threadsmith.Interaction.Coordination;
 
-using System.Globalization;
 using Threadsmith.Core;
 using Threadsmith.Interaction.Contracts;
 using Threadsmith.Interaction.Presentation;
@@ -82,99 +81,16 @@ public sealed partial class InteractionCoordinator
             .ThenBy(candidate => candidate.Provenance.Scope == SkillScope.Maintained ? -1 : (int)candidate.Provenance.Scope)
             .ThenBy(candidate => candidate.Metadata.DisplayName, StringComparer.Ordinal)
             .ThenBy(candidate => candidate.Metadata.Version, StringComparer.Ordinal)
-            .ThenBy(candidate => candidate.Provenance.Source, StringComparer.Ordinal)
-            .Select((candidate, index) => (Id: index.ToString(CultureInfo.InvariantCulture), Candidate: candidate))
-            .ToDictionary(item => item.Id, item => item.Candidate, StringComparer.Ordinal);
-        var request = new InteractionToggleRequest(
-            "Skills - checked means enabled",
-            candidates.Select(item => SkillToggleOption(item.Key, item.Value)).ToArray())
-        {
-            AllowGroupActions = true,
-        };
-        if (_surface.Surface is IInteractionActionToggleSurface actions)
-        {
-            await actions.SelectActionTogglesAsync(
-                request,
-                (id, enabled, token) => ApplyAsync(id, enabled, token),
-                (id, action, token) => action == "verify"
-                    ? ApplyAsync(id, null, token)
-                    : Task.FromResult(new InteractionToggleResult(candidates[id].Enabled, "Unknown skill action.")),
-                cancellationToken);
-            return;
-        }
-
-        // Fall back to sequential package and action selection when action toggles are unavailable.
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            var entries = candidates.ToArray();
-            var selected = await _surface.SelectAsync(
-                "Skills - choose a package:",
-                [.. entries.Select(item => $"{SkillFormat(item.Value)} / {item.Value.Provenance.Scope}: {SkillToggleOption(item.Key, item.Value).Label}"), "Back"],
-                cancellationToken);
-            if (selected < 0 || selected >= entries.Length)
-            {
-                return;
-            }
-
-            var entry = entries[selected];
-            var action = await _surface.SelectAsync(
-                SkillToggleOption(entry.Key, entry.Value).Label,
-                ["Verify", entry.Value.Enabled ? "Disable" : "Enable", "Back"],
-                cancellationToken);
-            if (action is 0 or 1)
-            {
-                var result = await ApplyAsync(entry.Key, action == 0 ? null : !entry.Value.Enabled, cancellationToken);
-                await _surface.WriteAsync(result.Reason + Environment.NewLine, PresentationTextRole.Status, cancellationToken);
-            }
-        }
-
-        async Task<InteractionToggleResult> ApplyAsync(string id, bool? enabled, CancellationToken token)
-        {
-            var expected = candidates[id];
-            var current = expected;
-            string? failure = null;
-            try
-            {
-                current = await FindCurrentAsync(expected, token);
-                if (current is null)
-                {
-                    return ChangedCatalog(id, expected);
-                }
-
-                var selector = SkillActionSelector(current);
-                current = enabled is { } desired
-                    ? await controller.SetSkillEnabledAsync(selector, desired, token)
-                    : await controller.VerifySkillAsync(selector, token);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-            {
-                failure = "Skill action cancelled; showing current state.";
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                failure = "Skill action failed; showing current state. Use /skills inspect for details.";
-            }
-
-            // Refresh actual state after failure using the selector lifetime rather than the action token.
-            if (failure is not null)
-            {
-                using var refresh = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                refresh.CancelAfter(TimeSpan.FromSeconds(5));
-                current = await FindCurrentAsync(expected, refresh.Token);
-            }
-
-            if (current is null)
-            {
-                return ChangedCatalog(id, expected);
-            }
-
-            candidates[id] = current;
-            var reason = failure ?? $"{current.Metadata.DisplayName}: [{current.Verification}] {(current.Enabled ? "enabled" : "disabled")}. {current.VerificationReason}";
-            return new InteractionToggleResult(current.Enabled, reason)
-            {
-                UpdatedOption = SkillToggleOption(id, current),
-            };
-        }
+            .ThenBy(candidate => candidate.Provenance.Source, StringComparer.Ordinal);
+        await ManagePackagesAsync(
+            "Skills",
+            candidates,
+            SkillToggleOption,
+            FindCurrentAsync,
+            (candidate, enabled, token) => enabled is { } desired
+                ? controller.SetSkillEnabledAsync(SkillActionSelector(candidate), desired, token)
+                : controller.VerifySkillAsync(SkillActionSelector(candidate), token),
+            cancellationToken);
 
         async Task<SkillCatalogCandidate?> FindCurrentAsync(SkillCatalogCandidate expected, CancellationToken token)
         {
@@ -184,22 +100,6 @@ public sealed partial class InteractionCoordinator
                 && candidate.Provenance.Source == expected.Provenance.Source
                 && candidate.Provenance.PackageRoot == expected.Provenance.PackageRoot);
         }
-    }
-
-    private static InteractionToggleResult ChangedCatalog(string id, SkillCatalogCandidate candidate)
-    {
-        const string reason = "The skill catalog changed; close and reopen Skills.";
-        return new InteractionToggleResult(false, reason)
-        {
-            UpdatedOption = SkillToggleOption(id, candidate) with
-            {
-                Label = candidate.Metadata.DisplayName + " [catalog changed]",
-                Enabled = false,
-                Locked = true,
-                Reason = reason,
-                Actions = [],
-            },
-        };
     }
 
     private static InteractionToggleOption SkillToggleOption(string id, SkillCatalogCandidate candidate)

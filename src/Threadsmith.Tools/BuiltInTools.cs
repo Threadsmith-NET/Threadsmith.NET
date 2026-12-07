@@ -327,9 +327,6 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
             (int)Math.Min(int.MaxValue, outputBytes)) with
         {
             VisibleToScriptingHost = true,
-
-            // The same range can contain new source after a host or external edit.
-            NumberOfExactToolInvocationsPerTurn = int.MaxValue,
         };
         ArgumentOutOfRangeException.ThrowIfLessThan(_limits.ReadFileMaximumBytes, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(_limits.ReadFileDefaultLines, 1);

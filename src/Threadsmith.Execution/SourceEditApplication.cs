@@ -112,7 +112,16 @@ public sealed class SourceEditApplication :
         await using var lease = await _workspaces.AcquireEditLeaseAsync(command.WorkspaceId, cancellationToken);
         if (await _effects.ReplayEditAsync(command, cancellationToken) is { } previous)
         {
-            return previous with { Detail = "Previously recorded edit outcome; this invocation did not write again. " + previous.Detail };
+            // A retry reuses the journaled disk outcome and observes the current checks for that exact effect.
+            var pendingFeedback = previous.Status == SourceEditStatus.Applied
+                && _feedback.TryGetValue(command.SessionId, out var ownerFeedback)
+                && ownerFeedback.EffectId == previous.EffectId && ownerFeedback.WorkspaceId == command.WorkspaceId
+                && HasPendingFeedback(ownerFeedback, command.RunId);
+            return previous with
+            {
+                Detail = "Previously recorded edit outcome; this invocation did not write again. " + previous.Detail,
+                PostEditFeedbackPending = pendingFeedback,
+            };
         }
 
         var workspace = _workspaces.GetWorkspace(command.WorkspaceId);
@@ -121,16 +130,22 @@ public sealed class SourceEditApplication :
             throw new UnauthorizedAccessException("Source editing requires mutation trust.");
         }
 
-        await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, cancellationToken);
+        await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, command.MutationScope, cancellationToken);
         var paths = command.Instructions.Mutations
             .SelectMany(change => change is MoveFileMutationProposal move
                 ? new[] { change.RelativePath, move.DestinationRelativePath } : [change.RelativePath])
             .Distinct(RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath))
             .ToArray();
+        MutationPathScopePolicy.ValidatePaths(command.MutationScope, workspace.Isolation.RepositoryPath, paths);
         workspace.ValidateEditPaths(paths);
         await _workspaces.PromoteBaselineAsync(command.WorkspaceId, paths, cancellationToken);
         workspace = _workspaces.GetWorkspace(command.WorkspaceId);
         var mutations = await _materializer.MaterializeAsync(command.Instructions, command.SessionId, command.RunId, workspace, cancellationToken);
+        MutationPathScopePolicy.ValidatePaths(
+            command.MutationScope,
+            workspace.Isolation.RepositoryPath,
+            mutations.Mutations.SelectMany(mutation => mutation.DestinationRelativePath is null
+                ? [mutation.RelativePath] : new[] { mutation.RelativePath, mutation.DestinationRelativePath }));
         mutations = mutations with { RequireExplicitReview = command.RequireReview };
         var pending = new PendingEdit(command.SessionId);
         if (!_pending.TryAdd(mutations.MutationSetId, pending))
@@ -141,6 +156,7 @@ public sealed class SourceEditApplication :
         var applied = false;
         try
         {
+            // Stage once and reject conflicting source preconditions.
             var staged = await _workspaces.StageAsync(mutations, cancellationToken);
             if (staged.Conflicts.HasConflicts)
             {
@@ -168,12 +184,13 @@ public sealed class SourceEditApplication :
                 return await _effects.RecordRejectionAsync(command, new(command.EffectId, mutations.MutationSetId, SourceEditStatus.Denied, [], "The exact change was declined."), CancellationToken.None);
             }
 
+            // Bind the admission decision to the exact authorized endpoints.
             var snapshot = await workspace.CaptureEffectAsync(mutations.MutationSetId, approval, cancellationToken);
+            MutationPathScopePolicy.ValidatePaths(command.MutationScope, workspace.Isolation.RepositoryPath, snapshot.Endpoints.Select(endpoint => endpoint.RelativePath));
             var analysis = await AnalyzeCandidateAsync(command, workspace.Isolation.RepositoryPath, snapshot, cancellationToken);
-            if (_preEditCheckWait > TimeSpan.Zero && analysis is { Pending: false, CandidateInputsComplete: true, CompilerCompletedSuccessfully: true }
-                && SourceEditAnalysisPolicy.GetCompilerFindingSeverity(analysis) is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
+            if (analysis is not null && SourceEditAnalysisPolicy.GetAdmissionIssue(analysis) is { } detail)
             {
-                const string detail = "The edit was not applied because completed pre-edit compiler checks found errors or warnings. Revise the candidate using the attached diagnostics and submit a new edit.";
+                // Persist rejection before write intent and retire the candidate in finally.
                 var rejected = await _effects.RecordRejectionAsync(
                     command,
                     new(command.EffectId, mutations.MutationSetId, SourceEditStatus.NotApplied, [], detail) { Analysis = analysis },
@@ -217,7 +234,10 @@ public sealed class SourceEditApplication :
 
                 if (analysis is not null)
                 {
-                    _feedback[command.SessionId] = new(command.SessionId, command.RunId, command.WorkspaceId, command.EffectId, analysis.Revision, analysis);
+                    // Report the post-edit state at the time the disk receipt is handed to the caller.
+                    var delivery = new FeedbackDelivery(command.SessionId, command.RunId, command.WorkspaceId, command.EffectId, analysis.Revision, analysis);
+                    _feedback[command.SessionId] = delivery;
+                    receipt = receipt with { PostEditFeedbackPending = HasPendingFeedback(delivery, command.RunId) };
                 }
             }
 
@@ -559,7 +579,7 @@ public sealed class SourceEditApplication :
             }
 
             var workspace = _workspaces.GetWorkspace(owned.Key);
-            await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, cancellationToken);
+            await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, null, cancellationToken);
             var original = await _effectStore.GetEffectAsync(current.EffectId, cancellationToken)
                 ?? throw new InvalidDataException("The applied edit has no durable effect record.");
             var reference = original.SnapshotArtifact ?? throw new InvalidDataException("The applied edit has no exact snapshot.");
@@ -759,6 +779,10 @@ public sealed class SourceEditApplication :
         }
     }
 
+    /// <summary>Identifies rounds whose closing answer must pass through the edit feedback decision.</summary>
+    internal bool HasFeedbackForRound(SessionId sessionId, RunId runId) =>
+        _feedback.TryGetValue(sessionId, out var delivery) && (delivery.RunId == runId || delivery.CarryForward);
+
     /// <summary>Reports whether another worker still owes delivery of this goal's edit diagnostics.</summary>
     internal bool IsGoalFeedbackClaimedByAnotherRun(SessionId sessionId, RunId runId) =>
         _feedback.TryGetValue(sessionId, out var delivery) && delivery.PausedGoalReview?.ClaimedBy is { } owner && owner != runId;
@@ -786,8 +810,12 @@ public sealed class SourceEditApplication :
             return RequireFinalFeedbackReview(sessionId, feedback);
         }
 
+        // Zero is an immediate final decision with the same visible incomplete outcome as an expired wait.
         if (_finalFeedbackWait == TimeSpan.Zero)
         {
+            await _events.PublishAsync(
+                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: post-edit feedback was still pending at the final-feedback boundary.") { IncompleteSemanticEffectId = delivery.EffectId },
+                cancellationToken);
             var available = TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback)
                 ?? (retainGoalFeedback ? feedback : GetLatestFeedbackDelivery(delivery) ?? feedback);
             return RequireFinalFeedbackReview(sessionId, available);
@@ -830,7 +858,7 @@ public sealed class SourceEditApplication :
             }
 
             await _events.PublishAsync(
-                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: semantic checks did not finish before the final-feedback deadline. Still-current results may reach a future turn."),
+                new DiagnosticObserved(sessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", "Validation incomplete: semantic checks did not finish before the final-feedback deadline. Still-current results may reach a future turn.") { IncompleteSemanticEffectId = delivery.EffectId },
                 cancellationToken);
             var available = TakeFeedbackDelivery(sessionId, runId, retainGoalFeedback)
                 ?? (retainGoalFeedback ? feedback : GetLatestFeedbackDelivery(delivery) ?? feedback);
@@ -1009,6 +1037,7 @@ public sealed class SourceEditApplication :
 
     private async Task<SourceEditAnalysis?> AnalyzeCandidateAsync(ApplySourceEditCommand command, string repositoryPath, MutationEffectSnapshot snapshot, CancellationToken cancellationToken)
     {
+        // Skip analysis when no semantic owner is configured.
         if (_analyzer is null)
         {
             return null;
@@ -1016,6 +1045,7 @@ public sealed class SourceEditApplication :
 
         try
         {
+            // Establish current inputs before admitting the exact candidate.
             if (!_analyzer.HasSemanticInputs(command.WorkspaceId, repositoryPath, snapshot))
             {
                 return null;
@@ -1023,11 +1053,15 @@ public sealed class SourceEditApplication :
 
             if (!await RefreshSemanticsAsync(command.SessionId, cancellationToken))
             {
-                return new SourceEditAnalysis { EffectId = command.EffectId, Omissions = ["Semantic publication is pending or unavailable; the authorized write remains independent."] };
+                return new SourceEditAnalysis { EffectId = command.EffectId, Pending = true, Omissions = ["Pre-edit checks could not establish the current semantic generation."] };
             }
 
-            var observation = _preEditCheckWait > TimeSpan.Zero ? _preEditCheckWait : _immediateAllowance;
-            return await _analyzer.AnalyzeCandidateAsync(command, repositoryPath, snapshot, observation, cancellationToken);
+            // Zero observes only work that has already completed.
+            var observation = _preEditCheckWait;
+            var analysis = await _analyzer.AnalyzeCandidateAsync(command, repositoryPath, snapshot, observation, cancellationToken);
+            return analysis is not null && analysis.EffectId != command.EffectId
+                ? new SourceEditAnalysis { EffectId = command.EffectId, Obsolete = true, Omissions = ["The pre-edit result belongs to a different candidate."] }
+                : analysis;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1035,7 +1069,7 @@ public sealed class SourceEditApplication :
         }
         catch (Exception)
         {
-            return new SourceEditAnalysis { EffectId = command.EffectId, Omissions = ["Candidate analysis is unavailable; compiler findings do not gate this edit."] };
+            return new SourceEditAnalysis { EffectId = command.EffectId, Obsolete = true, Omissions = ["The pre-edit observation failed before its completion could be verified."] };
         }
     }
 

@@ -8,6 +8,58 @@ using Xunit;
 /// <summary>Checks bounded delivery using immutable in-memory analysis snapshots.</summary>
 public static class SourceEditFeedbackProjectionTests
 {
+    /// <summary>Checks the admission decision independently from feedback projection.</summary>
+    [Fact]
+    public static void Admission_requires_current_evidence_and_compares_selected_findings_before_projection()
+    {
+        // The candidate contains only baseline findings with a complete comparison.
+        var candidate = new SourceEditAnalysis
+        {
+            EffectId = Guid.NewGuid(),
+            CandidateInputsComplete = true,
+            CompilerCompletedSuccessfully = true,
+            ReferenceClosureHealthy = true,
+            ErrorComparisonAvailable = true,
+            NewWarnings = 0,
+            CurrentErrors = 3,
+            CurrentWarnings = 2,
+            ProjectsAnalyzed = 1,
+            ProjectsInScope = 1,
+        };
+        Assert.Null(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate));
+
+        // Even omitted details cannot hide newly introduced errors, warnings, or exact syntax failures.
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { NewErrors = 1 }));
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { NewWarnings = 1 }));
+        Assert.Null(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { SyntaxErrors = 1, VerifiedSyntaxErrors = 0, CandidateInputsComplete = false }));
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { SyntaxErrors = 2, VerifiedSyntaxErrors = 1, CandidateInputsComplete = false }));
+
+        // An unknown origin or outstanding phase can never use the baseline-only exemption.
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { ErrorComparisonAvailable = false }));
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { Pending = true }));
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { Analyzers = new() { Status = "pending" } }));
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { Obsolete = true }));
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { CompilerCancelled = true }));
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { Analyzers = new() { Status = "cancelled" } }));
+    }
+
+    /// <summary>Requires current reference evidence for both live and replayed completion feedback.</summary>
+    [Fact]
+    public static void Final_feedback_requires_current_reference_health_including_after_replay()
+    {
+        // Restore historical analysis without a persisted reference-health field.
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<SourceEditAnalysis>(
+            """{"EffectId":"c745caca-1968-4458-a404-d4a784367a40","CommittedGeneration":1,"ProjectsAnalyzed":1,"ProjectsInScope":1,"CompilerCompletedSuccessfully":true,"ErrorComparisonAvailable":true,"CurrentWarnings":0}""")!;
+        Assert.NotNull(SourceEditAnalysisProjection.GetCompletionIssue(legacy, legacy.EffectId));
+        Assert.Equal("unverified", SourceEditAnalysisProjection.Create(legacy)["Status"]!.GetValue<string>());
+
+        // The same complete evidence is sufficient only once current health is established.
+        var healthy = legacy with { ReferenceClosureHealthy = true };
+        Assert.Null(SourceEditAnalysisProjection.GetCompletionIssue(healthy, healthy.EffectId));
+        var failed = healthy with { ReferenceClosureHealthy = false, ReferenceFailure = new("ProjectLoadFailed", "load", "Example", "net11.0", "MSBL001") };
+        Assert.Contains("MSBL001", SourceEditAnalysisProjection.GetCompletionIssue(failed, failed.EffectId), StringComparison.Ordinal);
+    }
+
     /// <summary>A diagnostic flood cannot change totals, validation or the semantic owner's evidence.</summary>
     [Fact]
     public static void DiagnosticFloodKeepsCountsAndPrioritizesRepresentativeErrorsWithoutChangingEvidence()

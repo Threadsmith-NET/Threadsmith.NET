@@ -12,6 +12,7 @@
     "docs/user-guide.md",
     "docs/code-review.md",
     "docs/prompt-file-reference.md",
+    "docs/agent-authoring.md",
     "docs/skill-authoring.md",
     "docs/skill-compatibility-spec-v1.md",
     "docs/hook-authoring.md"
@@ -31,6 +32,7 @@
     "docs/index.md",
     "docs/user-guide.md",
     "docs/code-review.md",
+    "docs/agent-authoring.md",
     "docs/skill-authoring.md",
     "docs/skill-compatibility-spec-v1.md",
     "docs/hook-authoring.md",
@@ -48,6 +50,7 @@
   "excludedPrefixes": [
     "docs/implementation-plans/",
     "docs/features/",
+    ".inbox/",
     ".threadsmith/"
   ]
 }

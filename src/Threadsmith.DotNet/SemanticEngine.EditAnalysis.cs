@@ -92,6 +92,7 @@ public sealed partial class SemanticEngine
         TimeSpan immediateAllowance,
         CancellationToken cancellationToken)
     {
+        // Establish the current workspace and candidate identity.
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfLessThan(immediateAllowance, TimeSpan.Zero);
         EditCandidate candidate;
@@ -107,7 +108,17 @@ public sealed partial class SemanticEngine
             var source = _solution;
             if (source is null)
             {
-                return new SourceEditAnalysis { EffectId = command.EffectId, Omissions = ["No compiler-aware workspace is available."] };
+                // Preserve the loader cause for metadata-only workspaces and their skipped analyzer coverage.
+                var failure = _projects.Select(project => project.ReferenceFailure).FirstOrDefault(item => item is not null);
+                var reason = failure?.Detail ?? "No compiler-aware workspace is available.";
+                return new SourceEditAnalysis
+                {
+                    EffectId = command.EffectId,
+                    ReferenceFailure = failure,
+                    ReferenceClosureHealthy = failure is null ? null : false,
+                    Analyzers = _editOptions.Analyzers.Enabled ? new() { Status = "unavailable", FailureReason = reason } : new(),
+                    Omissions = [reason],
+                };
             }
 
             var replacement = source;
@@ -216,52 +227,48 @@ public sealed partial class SemanticEngine
 
         // Start compiler and optional analyzer work after publishing candidate ownership and leaving the lock.
         previous?.Cancel();
-        candidate.Work = AnalyzeEditCandidateAsync(candidate);
-        if (_editOptions.Analyzers.Enabled)
-        {
-            candidate.AnalyzerWork = AnalyzeAutomaticEditAnalyzersAsync(candidate);
-        }
+        var observedCompletion = await RunEditChecksAsync(candidate, immediateAllowance, cancellationToken);
 
         lock (_gate)
         {
-            // Omitted membership or graph inputs cannot reject admission. Keep the same
-            // background work for committed feedback without occupying the edit lease.
-            if (!candidate.Result.CandidateInputsComplete)
-            {
-                return candidate.Work.IsCompleted ? candidate.Result : candidate.Result with { Pending = true };
-            }
+            // Close admission on the observed deadline or a generation change.
+            return !IsEditCandidateCurrent(candidate)
+                ? candidate.Result with { Obsolete = true }
+                : observedCompletion ? candidate.Result : candidate.Result with { Pending = true };
         }
+    }
 
-        var observedCompletion = false;
+    /// <summary>Observes the entire admitted phase against one deadline, including the zero-wait case.</summary>
+    internal static async Task<bool> ObserveEditChecksAsync(Task compiler, Task analyzers, TimeSpan allowance, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        // Join the actual phase tasks, including publication of their terminal events.
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-#pragma warning disable VSTHRD003 // The candidate owns its single continuation; this caller observes only the immediate allowance.
-            await candidate.Work.WaitAsync(immediateAllowance, _analyzerTimeProvider, cancellationToken);
+#pragma warning disable VSTHRD003 // The caller owns both candidate tasks and supplies the observation deadline.
+            await Task.WhenAll(compiler, analyzers).WaitAsync(allowance, clock, cancellationToken);
 #pragma warning restore VSTHRD003
-            observedCompletion = true;
+            return true;
         }
         catch (TimeoutException)
         {
-        }
-
-        lock (_gate)
-        {
-            // A completion racing the observation deadline belongs to later feedback, not admission.
-            // Keep the candidate alive and return the pending state observed at the deadline.
-            return observedCompletion ? candidate.Result : candidate.Result with { Pending = true };
+            // The attempt is closed at expiry even if a worker finishes before the receipt is recorded.
+            return false;
         }
     }
 
     /// <summary>Returns only the exact applied edit owner's latest bounded feedback.</summary>
     internal SourceEditAnalysis? GetLatestEditAnalysis(SessionId sessionId, RunId runId, Guid effectId)
     {
+        // Match the committed owner before projecting any phase or generation state.
         lock (_gate)
         {
             return _editCandidate is { Applied: true } candidate && candidate.Command.SessionId == sessionId
                 && candidate.Command.RunId == runId && candidate.Command.EffectId == effectId
                 ? candidate.Result with
                 {
-                    Pending = candidate.Result.Pending,
+                    // Final feedback must also wait for terminal event publication by both workers.
+                    Pending = candidate.Result.Pending || !candidate.ChecksFinished,
                     Obsolete = candidate.Result.Obsolete || (!ReferenceEquals(_solution, candidate.Base) && !ReferenceEquals(_solution, candidate.Solution)),
                 } : null;
         }
@@ -355,7 +362,7 @@ public sealed partial class SemanticEngine
             var projectScoped = scoped?.Generation == _solutionGeneration;
             var omissions = GraphReplacementOmissions.Skip(projectScoped ? 1 : 0).ToList();
             var (projects, projectsOmitted) = scoped is not null && projectScoped
-                ? GetEditProjectScope(_solution, documents.Select(id => id.ProjectId).Concat(scoped.ChangedOptions), omissions)
+                ? GetEditProjectScope(_solution, documents.Select(id => id.ProjectId).Concat(scoped.ChangedProjects), omissions)
                 : (_solution.ProjectIds.ToArray(), 0);
             documents.UnionWith(_editedDocumentPaths.SelectMany(path => _solution.GetDocumentIdsWithFilePath(path))
                 .Where(id => projects.Contains(id.ProjectId)));
@@ -393,11 +400,28 @@ public sealed partial class SemanticEngine
             RememberAppliedAnalyzerDocuments(replacement);
         }
 
-        replacement.Work = AnalyzeEditCandidateAsync(replacement);
-        if (_editOptions.Analyzers.Enabled)
+        _ = RunEditChecksAsync(replacement, Timeout.InfiniteTimeSpan, CancellationToken.None);
+    }
+
+    private async Task<bool> RunEditChecksAsync(EditCandidate candidate, TimeSpan allowance, CancellationToken cancellationToken)
+    {
+        // Both workers share the phase owner and may run concurrently within that phase.
+        var compiler = AnalyzeEditCandidateAsync(candidate);
+        var analyzers = _editOptions.Analyzers.Enabled ? AnalyzeAutomaticEditAnalyzersAsync(candidate, compiler) : Task.CompletedTask;
+
+        // Publish a terminal revision only after both workers finish delivering their events.
+        if (!await ObserveEditChecksAsync(compiler, analyzers, allowance, _analyzerTimeProvider, cancellationToken))
         {
-            replacement.AnalyzerWork = AnalyzeAutomaticEditAnalyzersAsync(replacement);
+            return false;
         }
+
+        lock (_gate)
+        {
+            candidate.ChecksFinished = true;
+            candidate.Result = candidate.Result with { Revision = candidate.Result.Revision + 1 };
+        }
+
+        return true;
     }
 
     private (ProjectId[] Scope, int Omitted) GetEditProjectScope(Solution source, IEnumerable<ProjectId> owners, List<string> omissions)
@@ -472,6 +496,7 @@ public sealed partial class SemanticEngine
             {
                 SyntaxDocumentsAnalyzed = candidate.CommittedOnly ? null : syntax.DocumentsAnalyzed,
                 SyntaxErrors = candidate.CommittedOnly ? null : syntax.Errors,
+                VerifiedSyntaxErrors = candidate.CommittedOnly ? null : syntax.Errors - syntax.UnassignedErrors,
                 Diagnostics = MergeEditDiagnostics(syntax.Findings.Select(item => item.Diagnostic), result.Diagnostics.Where(item => item.Producer == "analyzer")),
                 CurrentErrors = syntax.Errors,
                 OutputFiltered = syntax.Filtered,
@@ -485,8 +510,16 @@ public sealed partial class SemanticEngine
             var syntaxOnlyFindings = syntax.Findings.Where(item => item.Unassigned).ToArray();
             var compilerBases = new Queue<(ProjectId ProjectId, EditDiagnosticBasis Basis)>();
             var compilerOrigins = new Queue<(ProjectId ProjectId, Dictionary<string, int> Initial)>();
+            var referenceFailures = new HashSet<SemanticReferenceFailure>();
             foreach (var projectId in candidate.Projects)
             {
+                // Retain syntax evidence while omitting projects whose dependency closure failed.
+                if (GetReferenceFailure(candidate.Solution, projectId) is { } failure)
+                {
+                    referenceFailures.Add(failure);
+                    continue;
+                }
+
                 var result = await RunEditCompilerOperationAsync(candidate, async token =>
                 {
                     var computed = await AnalyzeEditProjectAsync(candidate, projectId, token);
@@ -555,6 +588,7 @@ public sealed partial class SemanticEngine
                         FindingRetentionTruncated = results.Any(item => item.Truncated)
                             || syntax.UnassignedErrors + results.Sum(item => item.Count + item.Warnings) > syntaxOnlyFindings.Length + results.Sum(item => item.Current.Length),
                         NewErrors = results.Sum(item => item.New),
+                        NewWarnings = results.Sum(item => item.NewWarnings),
                         ResolvedErrors = results.Sum(item => item.Resolved),
                         ErrorComparisonAvailable = candidate.SyntaxOnly.Count == 0 && results.Length == candidate.Projects.Length && results.All(item => item.ComparisonAvailable),
                         Diagnostics = MergeEditDiagnostics(OrderEditFindings(syntaxOnlyFindings.Concat(results.SelectMany(item => item.Current))).Select(item => item.Diagnostic), candidate.Result.Diagnostics.Where(item => item.Producer == "analyzer")),
@@ -634,18 +668,26 @@ public sealed partial class SemanticEngine
 
                 ObserveEditCompilerOriginRetention([]);
                 ObserveEditCompilerRetention([]);
+                if (referenceFailures.Count != 0)
+                {
+                    outcome = SemanticCheckOutcome.Degraded;
+                }
+
                 candidate.Result = candidate.Result with
                 {
                     Revision = candidate.Result.Revision + 1,
                     Pending = false,
-                    CompilerCompletedSuccessfully = true,
+                    CompilerCompletedSuccessfully = referenceFailures.Count == 0,
+                    ReferenceClosureHealthy = referenceFailures.Count == 0,
+                    ReferenceFailure = referenceFailures.FirstOrDefault(),
+                    Omissions = [.. referenceFailures.Select(item => item.Detail).Concat(candidate.Result.Omissions).Take(_editOptions.MaximumOmissions)],
                 };
             }
         }
         catch (OperationCanceledException)
         {
             outcome = SemanticCheckOutcome.Cancelled;
-            UpdateEditResult(candidate, result => result with { Pending = false, Omissions = [.. result.Omissions, "Remaining advisory analysis was cancelled or exceeded its bounded lifetime."] }, terminal: true);
+            UpdateEditResult(candidate, result => result with { Pending = false, CompilerCancelled = true, Omissions = [.. result.Omissions, "Remaining advisory analysis was cancelled or exceeded its bounded lifetime."] }, terminal: true);
         }
         catch (Exception)
         {
@@ -746,6 +788,7 @@ public sealed partial class SemanticEngine
 
     private async Task<EditProjectResult> AnalyzeEditProjectAsync(EditCandidate candidate, ProjectId id, CancellationToken token)
     {
+        // Resolve the paired project instances or collect committed-only evidence.
         var baselineProject = candidate.Base.GetProject(id) ?? throw new InvalidOperationException("The baseline project is unavailable.");
         var project = candidate.Solution.GetProject(id) ?? throw new InvalidOperationException("The candidate project is unavailable.");
         if (candidate.CommittedOnly)
@@ -754,6 +797,7 @@ public sealed partial class SemanticEngine
             return new(current.Findings, current.Errors, current.Warnings, 0, 0, false, current.Filtered, current.Truncated, current.Truncated ? ["Reportable diagnostic retention is bounded; before/after comparison is unavailable."] : []);
         }
 
+        // Retrieve versioned evidence for this project instance.
         var baselineVersion = await baselineProject.GetDependentVersionAsync(token);
         EditDiagnosticBasis? basis;
         Dictionary<string, int>? initial;
@@ -777,6 +821,7 @@ public sealed partial class SemanticEngine
         var afterCounts = CountEditFindings(after.Findings.Where(item => item.Diagnostic.Severity == Core.DiagnosticSeverity.Error));
         initial ??= !candidate.PreviouslyEdited.Contains(id) && !before.Truncated ? CountEditFindings(before.Findings) : null;
 
+        // Compare occurrence counts against both the initial and preceding snapshots.
         var remainingInitial = initial is null ? null : new Dictionary<string, int>(initial, StringComparer.Ordinal);
         var preceding = CountEditFindings(before.Findings);
         var projected = after.Findings.Select(finding =>
@@ -799,6 +844,8 @@ public sealed partial class SemanticEngine
                 Diagnostic = finding.Diagnostic with { Origin = initial is null ? "unknown" : knownInitial ? "initial" : "introduced" },
             };
         }).ToArray();
+
+        // Record evidence limits alongside the full counts used for admission.
         var omissions = new List<string>();
         if (after.Truncated || before.Truncated)
         {
@@ -821,7 +868,7 @@ public sealed partial class SemanticEngine
             after.Truncated,
             omissions,
             new(new(baselineVersion, before), new(version, after)),
-            initial);
+            initial) { NewWarnings = projected.Count(item => item.New && item.Diagnostic.Severity == Core.DiagnosticSeverity.Warning) };
     }
 
     private async Task<EditDiagnosticEvidence> GetEditProjectFindingsAsync(Project project, string repositoryPath, EditDiagnosticEvidence? before, CancellationToken token)
@@ -1089,7 +1136,10 @@ public sealed partial class SemanticEngine
         bool Truncated,
         IReadOnlyList<string> Omissions,
         EditDiagnosticBasis? Basis = null,
-        Dictionary<string, int>? Initial = null);
+        Dictionary<string, int>? Initial = null)
+    {
+        public int NewWarnings { get; init; }
+    }
 
     private sealed class EditCandidate
     {
@@ -1161,9 +1211,7 @@ public sealed partial class SemanticEngine
 
         public CancellationToken Token { get; }
 
-        public Task Work { get; set; } = Task.CompletedTask;
-
-        public Task AnalyzerWork { get; set; } = Task.CompletedTask;
+        public bool ChecksFinished { get; set; }
 
         public TaskCompletionSource Promotion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

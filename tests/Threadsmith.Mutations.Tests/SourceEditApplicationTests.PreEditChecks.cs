@@ -15,12 +15,14 @@ public sealed partial class SourceEditApplicationTests
     [InlineData(DiagnosticSeverity.Warning, true)]
     public async Task CompletedPreEditFindingsRejectWithoutWritingAndReplayTheRejection(DiagnosticSeverity severity, bool omitDetails)
     {
+        // Prepare the authorized edit and a controllable candidate check.
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
         var analyzer = new ControlledCandidateAnalyzer();
         var edits = fixture.CreateApplication(analyzer: analyzer);
         var command = fixture.Replace("Example", "Changed", false);
 
+        // Hold admission until the controlled finding arrives.
         var edit = edits.HandleAsync(command, ct);
         await analyzer.Entered.Task.WaitAsync(ct);
         Assert.False(edit.IsCompleted);
@@ -41,7 +43,8 @@ public sealed partial class SourceEditApplicationTests
         });
         var receipt = await edit;
 
-        Assert.Equal(TimeSpan.FromSeconds(5), analyzer.Allowance);
+        // Verify the durable denial and replay without additional work.
+        Assert.Equal(TimeSpan.FromSeconds(60), analyzer.Allowance);
         Assert.Equal(SourceEditStatus.NotApplied, receipt.Status);
         Assert.Empty(receipt.ChangedFiles);
         Assert.NotNull(receipt.Analysis);

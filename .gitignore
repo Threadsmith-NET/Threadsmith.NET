@@ -390,6 +390,8 @@ artifacts/release/
 !.threadsmith/prompts/**
 !.threadsmith/skills/
 !.threadsmith/skills/**
+!.threadsmith/agents/
+!.threadsmith/agents/**
 
 
 /.crew/

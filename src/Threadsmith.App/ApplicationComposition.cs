@@ -22,6 +22,42 @@ using Threadsmith.Workspaces;
 /// <summary>Composes session, mutation, repository, and validation command applications.</summary>
 internal static class ApplicationComposition
 {
+    /// <summary>Composes agent discovery and policy without starting model or inference services.</summary>
+    internal static AgentCatalog CreateAgentCatalog(
+        IConfiguration trustedConfiguration,
+        string repositoryRoot,
+        string applicationBaseDirectory,
+        SkillCatalogOptions catalogOptions,
+        PolicyStoreResourceLimits policyLimits,
+        string? userProfileDirectory = null)
+    {
+        // Agent approvals are independent of skills and repository-controlled configuration.
+        var userProfile = userProfileDirectory ?? HostStoragePaths.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var policy = new SkillTrustPolicySnapshot
+        {
+            TrustedSignerPublicKeys = trustedConfiguration.GetSection("agents:trustedSigners").Get<Dictionary<string, string>>() ?? [],
+            AllowlistedDigests = trustedConfiguration.GetSection("agents:allowlistedPackages").Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
+            EnabledSelectors = trustedConfiguration.GetSection("agents:enabledSelectors").Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
+            DisabledSelectors = trustedConfiguration.GetSection("agents:disabledSelectors").Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
+            RevokedDigests = trustedConfiguration.GetSection("agents:revokedDigests").Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
+            DeniedSkillIds = trustedConfiguration.GetSection("agents:deniedAgentIds").Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
+            DeniedPublishers = trustedConfiguration.GetSection("agents:deniedPublishers").Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
+            RevokedSigners = trustedConfiguration.GetSection("agents:revokedSigners").Get<string[]>()?.ToHashSet(StringComparer.Ordinal) ?? [],
+        };
+
+        // The caller owns refresh, registration, and disposal of this same catalog instance.
+        return new AgentCatalog(
+            [
+                new(SkillScope.Maintained, Path.Combine(applicationBaseDirectory, "agents"), "application:agents", IsMaintained: true),
+                new(SkillScope.User, Path.Combine(userProfile, ".threadsmith", "agents"), "user:~/.threadsmith/agents"),
+                new(SkillScope.Repository, Path.Combine(repositoryRoot, ".threadsmith", "agents"), "repository:.threadsmith/agents", IsRepositoryControlled: true),
+            ],
+            Path.Combine(userProfile, ".threadsmith", "agent-policy.json"),
+            policy,
+            catalogOptions,
+            policyLimits);
+    }
+
     /// <summary>Prevents repository skill metadata from widening host discovery and activation ceilings.</summary>
     internal static ClaudeSkillCompatibilityOptions LoadClaudeSkillLimits(IConfiguration configuration, IConfiguration trustedConfiguration)
     {
@@ -567,6 +603,7 @@ internal static class ApplicationComposition
 
         // Track registrations and subscriptions that must be unwound if application startup fails.
         IDomainEventSubscription? sessionCheckpointSubscription = null;
+        AgentCatalog? agentCatalog = null;
         DelegateAgentsTool? delegateAgentsTool = null;
         var intelligenceQuery = new RepositoryIntelligenceQuery(memoryRetriever, memoryOptions, intelligence);
         var intelligenceTool = new RepositoryIntelligenceTool(intelligenceQuery, memoryOptions, host.PromptLoader);
@@ -622,6 +659,17 @@ internal static class ApplicationComposition
                 };
             }
 
+            // Share one catalog authority between management, plan admission, and queued child execution.
+            var skillCatalogOptions = LoadSkillCatalogLimits(host.Configuration, host.TrustedConfiguration);
+            agentCatalog = CreateAgentCatalog(
+                host.TrustedConfiguration,
+                host.Paths.RepositoryRoot,
+                AppContext.BaseDirectory,
+                skillCatalogOptions,
+                host.OperationalLimits.PolicyStores);
+            await agentCatalog.HandleAsync(new ListAgentsCommand(), cancellationToken);
+            repositoryBindings.AttachAgentCatalog(agentCatalog);
+
             // Share child scheduling, checkpoints, model policy, and evidence admission.
             var agentScheduler = new AgentRunScheduler(
                 agentSchedulerOptions,
@@ -672,7 +720,8 @@ internal static class ApplicationComposition
                         integration.Models.TrustedProvider,
                         activeTurnCompactionProfile,
                         agentDisplay,
-                        host.ExecutionLimits);
+                        host.ExecutionLimits,
+                        agentCatalog);
                     delegateAgentsTool = new DelegateAgentsTool(
                         new DelegateAgentsPlanFactory(
                             mutationCoordinator,
@@ -680,7 +729,9 @@ internal static class ApplicationComposition
                             conversationToolSnapshots,
                             host.PromptLoader,
                             delegateAgentsOptions,
-                            childModelSelection),
+                            childModelSelection,
+                            agentCatalog,
+                            tools.ToolRegistry),
                         explorerRunners,
                         delegationCoordinator,
                         delegateAgentsOptions,
@@ -751,7 +802,6 @@ internal static class ApplicationComposition
             }
 
             // Bind bounded native and compatibility catalogs before evaluating trusted skill policy.
-            var skillCatalogOptions = LoadSkillCatalogLimits(host.Configuration, host.TrustedConfiguration);
             var skillSchemaOptions = LoadSkillSchemaLimits(host.Configuration, host.TrustedConfiguration);
             var skillCatalog = new SkillCatalog(skillSources, skillCatalogOptions);
             var claudeSkillCatalog = new ClaudeSkillCompatibilityCatalog(
@@ -801,6 +851,7 @@ internal static class ApplicationComposition
                 Path.Combine(userProfile, ".threadsmith", "skill-policy.json"),
                 baseSkillPolicy,
                 host.OperationalLimits.PolicyStores);
+
             var nativeSkillVerifier = new SkillPackageVerifier(skillPolicy, skillCatalogOptions);
             var compatibleSkillCatalog = new CompatibleSkillCatalog(skillCatalog, claudeSkillCatalog, progress);
             await compatibleSkillCatalog.RefreshAsync(cancellationToken);
@@ -815,7 +866,7 @@ internal static class ApplicationComposition
             var skillCompatibility = new SkillCompatibilityEvaluator(
                 tools.ToolRegistry,
                 integration.Models.Catalog,
-                "1.0.0",
+                SkillRequirementSet.HostContractVersion,
                 trustedModels: integration.Models.TrustedCatalog);
             var skillSchemas = new BoundedJsonSchemaValidator(skillSchemaOptions);
 
@@ -878,7 +929,8 @@ internal static class ApplicationComposition
                 },
                 host.Events,
                 conversationToolSnapshots,
-                skillRuntimeLimits);
+                skillRuntimeLimits,
+                tools: tools.ToolRegistry);
 
             // Expose verified installation and invocation through the ordinary skill command/tool surfaces.
             skillApplication = new SkillApplication(
@@ -973,6 +1025,7 @@ internal static class ApplicationComposition
                 sourceEdits,
                 delegationCoordinator,
                 skillApplication,
+                agentCatalog,
                 conversationContextApplication,
                 repositoryMemoryApplication,
                 repositoryLifecycle,
@@ -1041,11 +1094,13 @@ internal static class ApplicationComposition
                 intelligenceOperations,
                 new EffectiveConfigurationPreflight(
                     integration.Models.ActiveModels, childModelSelection, delegateAgentsOptions.EffectiveChildBudget),
-                userQuestions);
+                userQuestions,
+                agentCatalog);
         }
         catch
         {
             // Stop partial background observers before removing registrations and shared mutation resources.
+            agentCatalog?.Dispose();
             await intelligence.DisposeAsync();
             await intelligenceOperations.DisposeAsync();
             if (sessionCheckpointSubscription is not null)
@@ -1335,6 +1390,7 @@ internal sealed partial class RepositoryScopedBindingCoordinator
     private CompatibleSkillCatalog? _compatibleSkills;
     private string _currentRepositoryRoot;
     private SkillCatalog? _nativeSkills;
+    private AgentCatalog? _agents;
     private SessionLifecycleApplication? _sessionLifecycle;
     private ScratchpadLifecycle? _scratchpad;
 
@@ -1400,6 +1456,13 @@ internal sealed partial class RepositoryScopedBindingCoordinator
         _nativeSkills = nativeSkills;
         _claudeSkills = claudeSkills;
         _compatibleSkills = compatibleSkills;
+    }
+
+    /// <summary>Attaches the separate agent catalog to the same repository transition.</summary>
+    internal void AttachAgentCatalog(AgentCatalog agents)
+    {
+        ArgumentNullException.ThrowIfNull(agents);
+        _agents = agents;
     }
 
     /// <summary>Attaches the lifecycle authority constructed later in the composition sequence.</summary>
@@ -1483,6 +1546,11 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                     if (_nativeSkills is not null)
                     {
                         await _nativeSkills.BindRepositoryAsync(nextRepositoryRoot, cancellationToken);
+                    }
+
+                    if (_agents is not null)
+                    {
+                        await _agents.BindRepositoryAsync(nextRepositoryRoot, cancellationToken);
                     }
 
                     if (_claudeSkills is not null)
@@ -1592,6 +1660,11 @@ internal sealed partial class RepositoryScopedBindingCoordinator
         }
 
         // Restore native and compatibility catalog roots before other repository-scoped services.
+        if (_agents is not null)
+        {
+            await RestoreAsync(() => _agents.BindRepositoryAsync(repositoryRoot));
+        }
+
         if (_nativeSkills is not null)
         {
             await RestoreAsync(() => _nativeSkills.BindRepositoryAsync(repositoryRoot));
@@ -1646,6 +1719,7 @@ internal sealed class ApplicationServices : IAsyncDisposable
     internal EffectiveConfigurationPreflight ConfigurationPreflight { get; }
 
     private readonly AgentRunScheduler _agentScheduler;
+    private readonly AgentCatalog? _agentCatalog;
     private readonly LocalTextEmbeddingGenerator _embeddings;
     private readonly LocalTextCrossEncoder _reranker;
     private readonly MemoriesTool _memoriesTool;
@@ -1694,7 +1768,8 @@ internal sealed class ApplicationServices : IAsyncDisposable
         RepositoryIntelligenceMonitor intelligence,
         RepositoryIntelligenceOperations intelligenceOperations,
         EffectiveConfigurationPreflight configurationPreflight,
-        UserQuestionCoordinator userQuestions)
+        UserQuestionCoordinator userQuestions,
+        AgentCatalog? agentCatalog = null)
     {
         // Retain frontend-neutral preflight and clarification services before shared application state.
         ArgumentNullException.ThrowIfNull(configurationPreflight);
@@ -1709,6 +1784,7 @@ internal sealed class ApplicationServices : IAsyncDisposable
         Dispatcher = dispatcher;
         _mutationCoordinator = mutationCoordinator;
         _agentScheduler = agentScheduler;
+        _agentCatalog = agentCatalog;
         _skillWorkflow = skillWorkflow;
         _toolRegistry = toolRegistry;
         _invokeSkillTool = invokeSkillTool;
@@ -1824,6 +1900,7 @@ internal sealed class ApplicationServices : IAsyncDisposable
         await DisposeStepAsync(async () => await _agentScheduler.DisposeAsync());
         await DisposeStepAsync(() =>
         {
+            _agentCatalog?.Dispose();
             UserQuestions.Dispose();
             return Task.CompletedTask;
         });

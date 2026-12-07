@@ -12,10 +12,38 @@ public abstract record PresentationItem;
 /// <param name="Text">Visible user-authored content.</param>
 public sealed record PresentationUserInputItem(string Prompt, string Text) : PresentationItem;
 
+/// <summary>Visual order of an applied edit and the compiler and analyzer work it owns.</summary>
+public enum EditFeedbackStage
+{
+    /// <summary>Compiler admission result.</summary>
+    PreCompiler,
+
+    /// <summary>Analyzer admission result.</summary>
+    PreAnalyzer,
+
+    /// <summary>Authoritative disk receipt.</summary>
+    Applied,
+
+    /// <summary>Committed-source compiler check.</summary>
+    PostCompiler,
+
+    /// <summary>Committed-source analyzer check.</summary>
+    PostAnalyzer,
+
+    /// <summary>Tool completion after verified committed results.</summary>
+    Completed,
+}
+
+/// <summary>Identifies an edit-owned row for interactive updates and retained replay.</summary>
+public sealed record EditFeedbackRow(Guid EffectId, EditFeedbackStage Stage, SemanticCheckId? CheckId = null, bool StartsCheck = false, long? Revision = null);
+
 /// <summary>Already projected semantic text segments.</summary>
 /// <param name="Segments">Ordered terminal-neutral segments.</param>
 public sealed record PresentationTextItem(IReadOnlyList<PresentationTextSegment> Segments) : PresentationItem
 {
+    /// <summary>Gets the edit and phase that own this transcript entry.</summary>
+    public EditFeedbackRow? EditFeedback { get; init; }
+
     /// <summary>Requests an empty ordinary composer to yield for pending host work without discarding drafts.</summary>
     public bool WakeIdleInput { get; init; }
 

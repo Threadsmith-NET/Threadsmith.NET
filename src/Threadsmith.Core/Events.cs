@@ -480,6 +480,10 @@ public sealed record DiagnosticObserved(
 
     /// <summary>Correlates a waiting notice with the existing semantic activity, so completed work does not display a stale wait.</summary>
     public Guid? PendingSemanticEffectId { get; init; }
+
+    /// <summary>Identifies the applied edit whose final-feedback wait ended with outstanding checks.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? IncompleteSemanticEffectId { get; init; }
 }
 
 /// <summary>A test run completed.</summary>
@@ -815,6 +819,9 @@ public sealed record AgentRunLifecycleObserved(
     string Reason,
     long Revision = 1) : DomainEvent(SessionId, OccurredAt)
 {
+    /// <summary>Exact selected package ID; absent in legacy lifecycle records.</summary>
+    public AgentId? AgentId { get; init; }
+
     /// <summary>Live-only final request detail, captured before execution retires transient child status.</summary>
     [JsonIgnore]
     public AgentTerminalRequestMetadata? TerminalRequest { get; init; }

@@ -2,6 +2,7 @@ namespace Threadsmith.DotNet;
 
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -139,11 +140,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
     }
 
     /// <summary>Loads semantic state with explicit initial-load lifecycle publication control.</summary>
-    public async Task<SemanticLoadResult> LoadCoreAsync(
+    public Task<SemanticLoadResult> LoadCoreAsync(
         SemanticLoadRequest request,
         bool publishLoadCompleted,
         bool publishConfidenceChanged,
         bool allowTextFallback,
+        CancellationToken cancellationToken) =>
+        LoadCoreAsync(request, publishLoadCompleted, publishConfidenceChanged, allowTextFallback, sourceRefresh: null, cancellationToken);
+
+    private async Task<SemanticLoadResult> LoadCoreAsync(
+        SemanticLoadRequest request,
+        bool publishLoadCompleted,
+        bool publishConfidenceChanged,
+        bool allowTextFallback,
+        IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -184,6 +194,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 allowTextFallback,
                 measurement,
                 ownership,
+                sourceRefresh,
                 cancellationToken);
         }
         catch (OperationCanceledException)
@@ -214,6 +225,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         bool allowTextFallback,
         SemanticLoadMeasurementState measurement,
         long ownership,
+        IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken)
     {
         var repositoryPath = Path.TrimEndingDirectorySeparator(
@@ -310,6 +322,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
         using var evaluationProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.OpenWorkspace, cancellationToken);
         (MSBuildWorkspace Workspace, Solution Solution) load;
         MSBuildWorkspace? provisionalWorkspace = null;
+        var capturedRestoreInputs = FrozenDictionary<string, ImmutableArray<SemanticRestoreInput>>.Empty;
+        var loadFailures = new ConcurrentQueue<(ProjectId? Project, string Cause)>();
         try
         {
             load = await RunNonCooperativeAsync(
@@ -342,11 +356,16 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     workspace.LoadMetadataForReferencedProjects = true;
                     workspace.RegisterWorkspaceFailedHandler(eventArgs =>
                     {
-                        diagnostics.Enqueue(
-                            $"{eventArgs.Diagnostic.Kind}: {eventArgs.Diagnostic.Message}");
-                        if (eventArgs.Diagnostic.Kind == WorkspaceDiagnosticKind.Failure)
+                        // Bound and sanitize the loader evidence before retaining it for users or the model.
+                        var diagnostic = eventArgs.Diagnostic;
+                        var cause = _outputSanitizer?.Sanitize(diagnostic.Message) ?? "Design-time load detail unavailable.";
+                        cause = string.Join(' ', cause.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                        cause = cause[..Math.Min(cause.Length, _editOptions.MaximumDiagnosticMessageCharacters)];
+                        diagnostics.Enqueue($"{diagnostic.Kind}: {cause}");
+                        if (diagnostic.Kind == WorkspaceDiagnosticKind.Failure)
                         {
                             measurement.IncrementWorkspaceFailure();
+                            loadFailures.Enqueue(((diagnostic as ProjectDiagnostic)?.ProjectId, cause));
                         }
                     });
                     if (_logger.IsEnabled(LogLevel.Debug))
@@ -361,28 +380,63 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     }
 
                     Solution solution;
-                    if (isDirectProject)
+                    try
                     {
-                        var project = await workspace.OpenProjectAsync(
-                            solutionPath,
-                            importCapture,
-                            operationToken);
-                        solution = project.Solution;
+                        // Open the design-time graph while observing additional evaluated project inputs.
+                        if (isDirectProject)
+                        {
+                            var project = await workspace.OpenProjectAsync(solutionPath, importCapture, operationToken);
+                            solution = project.Solution;
+                        }
+                        else
+                        {
+                            solution = await workspace.OpenSolutionAsync(solutionPath, importCapture, operationToken);
+                        }
                     }
-                    else
+                    finally
                     {
-                        solution = await workspace.OpenSolutionAsync(
-                            solutionPath,
-                            importCapture,
-                            operationToken);
+                        // Retain expected restore inputs even when Roslyn cannot open the graph.
+                        capturedRestoreInputs = importCapture.RestoreInputs.ToFrozenDictionary(
+                            pair => pair.Key, pair => pair.Value.ToImmutableArray(), pathComparer);
                     }
+
+                    // Read each post-load restore identity once for both health and scoped reuse.
+                    var restoreIdentities = new Dictionary<string, string?>(pathComparer);
+                    foreach (var path in capturedRestoreInputs.Keys)
+                    {
+                        try
+                        {
+                            restoreIdentities.Add(path, ReadRestoreIdentity(path, normalizedRequest, operationToken));
+                        }
+                        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                        {
+                            // An absent entry means this identity could not be verified after load.
+                            _logger.LogDebug(exception, "Could not verify an evaluated restore input after load.");
+                        }
+                    }
+
+                    // Record confined dependency edges while their original targets are still visible.
+                    var retainedProjects = solution.Projects.Where(project => project.FilePath is { } file && IsPathWithinRoot(file, repositoryPath))
+                        .Select(project => project.Id).ToHashSet();
+                    var unavailableBinaries = CaptureGraphBinaryInputs(
+                        workspace, solution.Projects.Where(project => retainedProjects.Contains(project.Id)), operationToken);
+                    var failures = CaptureReferenceFailures(
+                        solution,
+                        capturedRestoreInputs,
+                        loadFailures,
+                        restoreIdentities,
+                        unavailableBinaries,
+                        operationToken,
+                        retainedProjects,
+                        importCapture.UnverifiedRestoreOwners);
+                    _referenceFailures.Add(workspace, failures);
 
                     // The baseline authorizes scoped reloads; it is not required to use the opened graph.
                     try
                     {
                         var opened = solution.Projects.Select(project => project.FilePath).OfType<string>()
                             .Where(path => IsPathWithinRoot(path, repositoryPath)).ToHashSet(pathComparer);
-                        if (VerifyGraphImportBaseline(importCapture.Snapshot(opened), opened, workspace.Properties, normalizedRequest, operationToken) is { } baseline)
+                        if (failures.Count == 0 && VerifyGraphImportBaseline(importCapture.Snapshot(opened), restoreIdentities, opened, workspace.Properties, normalizedRequest, operationToken) is { } baseline)
                         {
                             _resolvedImportBaselines.Add(workspace, baseline);
                         }
@@ -423,15 +477,19 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 exception,
                 "Semantic MSBuild loading failed for solution {SolutionPath}; using text metadata",
                 solutionPath);
-            if (!allowTextFallback)
+
+            // Keep evaluated recovery inputs when a design-time refresh cannot open its solution.
+            if (!allowTextFallback && capturedRestoreInputs.Count == 0)
             {
                 throw new InvalidOperationException(
                     "Semantic MSBuild refresh failed.",
                     exception);
             }
 
-            diagnostics.Enqueue($"MSBuild load failed: {exception.Message}");
-            SemanticProjectInfo[] degradedProjects = [.. metadata.Select(project => project with { Confidence = SemanticConfidenceLevel.TextOnly })];
+            var detail = _outputSanitizer?.Sanitize(exception.Message) ?? exception.GetType().Name;
+            var failure = new SemanticReferenceFailure("WorkspaceLoadFailed", "design-time build", null, null, detail[..Math.Min(detail.Length, _editOptions.MaximumDiagnosticMessageCharacters)]);
+            diagnostics.Enqueue($"MSBuild load failed: {failure.Detail}");
+            SemanticProjectInfo[] degradedProjects = [.. metadata.Select(project => project with { Confidence = SemanticConfidenceLevel.TextOnly, ReferenceFailure = failure })];
             var degradedConfidence = degradedProjects.Length == 0
                 ? SemanticConfidenceLevel.None
                 : SemanticConfidenceLevel.TextOnly;
@@ -446,7 +504,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 ownership,
                 publishLoadCompleted,
                 publishConfidenceChanged,
-                cancellationToken);
+                cancellationToken,
+                restoreInputs: capturedRestoreInputs);
             measurement.LoadedProjects = degradedProjects.Length;
             measurement.FailedProjects = degradedProjects.Length;
             measurement.Confidence = degradedConfidence;
@@ -517,6 +576,23 @@ public sealed partial class SemanticEngine : ISemanticEngine
         measurement.ConfinementDuration = Stopwatch.GetElapsedTime(confinementStarted);
         confinementProgress?.Complete();
 
+        // A source-addition fallback still evaluates the entire graph, but a verified
+        // equivalent configuration need not discard Roslyn's existing project state.
+        if (sourceRefresh is not null
+            && await TryPublishSourceGraphAsync(load.Workspace, load.Solution, normalizedRequest, sourceRefresh, ownership, measurement.WorkspaceFailureCount > 0, capturedRestoreInputs, cancellationToken) is { } reused)
+        {
+            measurement.LoadedProjects = reused.Projects.Count;
+            lock (_gate)
+            {
+                measurement.CompiledProjects = _compiledProjects.Count;
+                _preparationHasWorkspaceFailures |= measurement.WorkspaceFailureCount > 0;
+            }
+
+            measurement.Confidence = reused.Confidence;
+            measurement.Outcome = "completed";
+            return reused with { Diagnostics = diagnostics.ToArray(), Timings = measurement.CaptureTimings() };
+        }
+
         var compilationStarted = Stopwatch.GetTimestamp();
         using var compilationProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.PrepareCompilation, cancellationToken);
 
@@ -525,7 +601,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         var loadedProjects = load.Solution.Projects.Select(project =>
         {
             var info = metadata.FirstOrDefault(item => string.Equals(item.FilePath, project.FilePath, PathComparison));
-            return info is null
+            var loadedInfo = info is null
                 ? new SemanticProjectInfo(
                     project.Name,
                     project.FilePath ?? string.Empty,
@@ -534,10 +610,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     project.ProjectReferences.Select(reference => load.Solution.GetProject(reference.ProjectId)?.Name ?? string.Empty).ToArray(),
                     [])
                 : info with { Name = project.Name, Confidence = SemanticConfidenceLevel.ProjectGraphOnly };
+            return loadedInfo with { ReferenceFailure = GetReferenceFailure(load.Solution, project.Id) };
         }).ToList();
         var loadedPaths = loadedProjects.Select(project => project.FilePath).ToHashSet(StringComparerForCurrentPlatform());
         loadedProjects.AddRange(metadata.Where(info => !loadedPaths.Contains(info.FilePath)));
-        var refreshInventory = CreateRefreshInventory(load.Solution, normalizedRequest, cancellationToken);
+        var refreshInventory = CreateRefreshInventory(load.Solution, normalizedRequest, cancellationToken) with { RestoreInputs = capturedRestoreInputs };
         SemanticCompilationCoordinator? previousPreparation;
         lock (_gate)
         {
@@ -1052,7 +1129,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
     }
 
     /// <summary>Reloads the last semantic selection without publishing an initial-load completion.</summary>
-    public Task<SemanticLoadResult> RefreshFullAsync(CancellationToken cancellationToken = default)
+    public Task<SemanticLoadResult> RefreshFullAsync(CancellationToken cancellationToken = default) =>
+        RefreshFullAsync(sourceRefresh: null, cancellationToken);
+
+    /// <summary>Reloads authoritative configuration, retaining verified project state for an admitted source batch.</summary>
+    internal Task<SemanticLoadResult> RefreshFullAsync(IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh, CancellationToken cancellationToken)
     {
         SemanticLoadRequest request;
         lock (_gate)
@@ -1066,6 +1147,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             publishLoadCompleted: false,
             publishConfidenceChanged: true,
             allowTextFallback: false,
+            sourceRefresh,
             cancellationToken);
     }
 
@@ -1223,7 +1305,19 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 {
                     if (_workspace is { } workspace)
                     {
-                        _resolvedImportBaselines.AddOrUpdate(workspace, addition.Inputs);
+                        if (addition.Inputs is { } inputs)
+                        {
+                            _resolvedImportBaselines.AddOrUpdate(workspace, inputs);
+                        }
+                        else
+                        {
+                            _resolvedImportBaselines.Remove(workspace);
+                        }
+                    }
+
+                    if (addition.GraphVerified)
+                    {
+                        _projectInputScopes.Clear();
                     }
 
                     _refreshInventory = _refreshInventory with { SourceDocuments = addition.SourcePaths };
@@ -1244,7 +1338,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     }
                     else
                     {
-                        candidate.ScopedProjectRefresh = addition is null ? null : new(_solutionGeneration, addition.ChangedOptions);
+                        candidate.ScopedProjectRefresh = addition is null ? null : new(_solutionGeneration, addition.ChangedProjects);
                         candidate.Result = candidate.Result with { Obsolete = true, Pending = false, Revision = candidate.Result.Revision + 1 };
                         candidate.Cancel();
                     }
@@ -2111,10 +2205,18 @@ public sealed partial class SemanticEngine : ISemanticEngine
         bool publishLoadCompleted,
         bool publishConfidenceChanged,
         CancellationToken cancellationToken,
-        Action? stateCommitted = null)
+        Action? stateCommitted = null,
+        IReadOnlyDictionary<string, ImmutableArray<SemanticRestoreInput>>? restoreInputs = null)
     {
+        // Carry recovery inputs into metadata-only publication when graph opening failed.
         cancellationToken.ThrowIfCancellationRequested();
         var refreshInventory = CreateRefreshInventory(solution, request, cancellationToken);
+        if (restoreInputs is not null)
+        {
+            refreshInventory = refreshInventory with { RestoreInputs = restoreInputs };
+        }
+
+        // Replace preparation and semantic state under the shared publication barrier.
         MSBuildWorkspace? previousWorkspace;
         SemanticCompilationCoordinator? previousPreparation;
         SemanticConfidenceLevel previousConfidence;

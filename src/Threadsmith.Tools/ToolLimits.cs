@@ -85,7 +85,7 @@ public sealed record ToolLimits
     public int RunProcessDefaultTimeoutSeconds { get; init; } = 30;
 
     /// <summary>Maximum total exact process invocations admitted per turn; zero permits one.</summary>
-    public int RunProcessNumberOfExactToolInvocationsPerTurn { get; init; } = 3;
+    public int RunProcessNumberOfExactToolInvocationsPerTurn { get; init; } = PermissionConfiguration.ToolsRunProcessSettings.DefaultNumberOfExactToolInvocationsPerTurn;
 
     /// <summary>Host-owned execution timeout ceiling in seconds. Historical default: 60.</summary>
     public int RunProcessMaxTimeoutSeconds { get; init; } = 60;

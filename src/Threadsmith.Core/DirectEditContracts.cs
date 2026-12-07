@@ -1,5 +1,6 @@
 namespace Threadsmith.Core;
 
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
 /// <summary>Applies one ordered set of source instructions through exact authorization and the transactional writer.</summary>
@@ -9,7 +10,14 @@ public sealed record ApplySourceEditCommand(
     WorkspaceId WorkspaceId,
     Guid EffectId,
     MutationProposalSet Instructions,
-    bool RequireReview = false) : ICommand<SourceEditReceipt>;
+    bool RequireReview = false) : ICommand<SourceEditReceipt>
+{
+    /// <summary>Optional invocation-local restriction; never replaces shared workspace or session policy.</summary>
+    public MutationPathScope? MutationScope { get; init; }
+}
+
+/// <summary>Immutable host-owned repository mutation ceiling; an empty root set denies every endpoint.</summary>
+public sealed record MutationPathScope(string RepositoryPath, ImmutableArray<string> AllowedRoots);
 
 /// <summary>Resolves an exact pending edit review without starting another execution workflow.</summary>
 public sealed record AuthorizeSourceEditCommand(
@@ -57,6 +65,10 @@ public sealed record SourceEditReceipt(
 
     /// <summary>Versioned advisory analysis; compiler findings never change the disk outcome.</summary>
     public SourceEditAnalysis? Analysis { get; init; }
+
+    /// <summary>Whether committed-source feedback was pending when the disk outcome was returned.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PostEditFeedbackPending { get; init; }
 
     /// <summary>Whether transport omitted details; never changes the disk outcome.</summary>
     public bool OutputTruncated { get; init; }

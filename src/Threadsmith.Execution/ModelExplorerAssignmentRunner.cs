@@ -10,6 +10,10 @@ public interface IExplorerAssignmentRunnerFactory
 {
     /// <summary>Creates a runner with the parent's exact visible registration identities.</summary>
     IAgentAssignmentRunner Create(ToolExecutionContext parentContext);
+
+    /// <summary>Creates the same runner with assignment-local tool captures from admission.</summary>
+    IAgentAssignmentRunner Create(ToolExecutionContext parentContext, PreparedDelegationExecution prepared)
+        => Create(parentContext);
 }
 
 /// <summary>Composes model-backed Explorer runners from shared host authorities.</summary>
@@ -31,6 +35,7 @@ public sealed class ModelExplorerAssignmentRunnerFactory : IExplorerAssignmentRu
     private readonly IConversationToolSnapshotStore _snapshots;
     private readonly IToolInvocationPipeline _tools;
     private readonly ExecutionLimits _executionLimits;
+    private readonly IAgentCatalog? _agents;
 
     /// <summary>Initializes a new instance of the <see cref="ModelExplorerAssignmentRunnerFactory"/> class.</summary>
     public ModelExplorerAssignmentRunnerFactory(
@@ -49,7 +54,8 @@ public sealed class ModelExplorerAssignmentRunnerFactory : IExplorerAssignmentRu
         IModelProvider? trustedModels = null,
         ActiveTurnCompactionCandidateProfile? compactionProfile = null,
         AgentDisplayStream? display = null,
-        ExecutionLimits? executionLimits = null)
+        ExecutionLimits? executionLimits = null,
+        IAgentCatalog? agents = null)
     {
         ArgumentNullException.ThrowIfNull(contexts);
         ArgumentNullException.ThrowIfNull(admission);
@@ -78,6 +84,7 @@ public sealed class ModelExplorerAssignmentRunnerFactory : IExplorerAssignmentRu
         _sessionUsage = sessionUsage;
         _display = display;
         _executionLimits = executionLimits ?? new ExecutionLimits();
+        _agents = agents;
     }
 
     /// <inheritdoc />
@@ -94,6 +101,21 @@ public sealed class ModelExplorerAssignmentRunnerFactory : IExplorerAssignmentRu
         return CreateCore(parentContext, registrations, _options);
     }
 
+    /// <inheritdoc />
+    public IAgentAssignmentRunner Create(ToolExecutionContext parentContext, PreparedDelegationExecution prepared)
+    {
+        ArgumentNullException.ThrowIfNull(parentContext);
+        ArgumentNullException.ThrowIfNull(prepared);
+        if (prepared.Plan.Provenance.SessionId != parentContext.SessionId
+            || prepared.Plan.Provenance.ParentRunId != parentContext.RunId
+            || prepared.Plan.Provenance.ToolInvocationId != parentContext.ToolInvocationId)
+        {
+            throw new UnauthorizedAccessException("Prepared delegation does not belong to this invocation.");
+        }
+
+        return CreateCore(parentContext, [], _options, prepared);
+    }
+
     /// <summary>Uses the narrowed snapshot supplied only by the host archeology orchestrator.</summary>
     internal IAgentAssignmentRunner CreateArcheology(ToolExecutionContext context, IReadOnlyList<ToolRegistration> registrations, DelegateAgentsOptions options)
     {
@@ -105,7 +127,11 @@ public sealed class ModelExplorerAssignmentRunnerFactory : IExplorerAssignmentRu
         return CreateCore(context, registrations, options);
     }
 
-    private IAgentAssignmentRunner CreateCore(ToolExecutionContext parentContext, IReadOnlyList<ToolRegistration> registrations, DelegateAgentsOptions options)
+    private IAgentAssignmentRunner CreateCore(
+        ToolExecutionContext parentContext,
+        IReadOnlyList<ToolRegistration> registrations,
+        DelegateAgentsOptions options,
+        PreparedDelegationExecution? prepared = null)
     {
         var execution = new ModelExplorerAssignmentRunner(
             _contexts,
@@ -125,7 +151,9 @@ public sealed class ModelExplorerAssignmentRunnerFactory : IExplorerAssignmentRu
             _compactionProfile,
             _display,
             _snapshots,
-            _executionLimits);
+            _executionLimits,
+            _agents,
+            prepared);
         return new AgentRoleRunnerRegistry(
             Enum.GetValues<AgentRole>().Select(role => new ModelAgentRoleRunner(role, execution)),
             execution);
@@ -141,6 +169,7 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
     private readonly ChildAgentModelLoop _loop;
     private readonly ToolExecutionContext _parentContext;
     private readonly AgentModelSelector _selection;
+    private readonly IAgentCatalog? _agents;
 
     /// <summary>Initializes a new instance of the <see cref="ModelExplorerAssignmentRunner"/> class.</summary>
     public ModelExplorerAssignmentRunner(
@@ -161,7 +190,9 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
         ActiveTurnCompactionCandidateProfile? compactionProfile = null,
         AgentDisplayStream? display = null,
         IConversationToolSnapshotStore? snapshots = null,
-        ExecutionLimits? executionLimits = null)
+        ExecutionLimits? executionLimits = null,
+        IAgentCatalog? agents = null,
+        PreparedDelegationExecution? prepared = null)
     {
         ArgumentNullException.ThrowIfNull(contexts);
         ArgumentNullException.ThrowIfNull(admission);
@@ -180,6 +211,7 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
         _selection = selection;
         _instructions = instructions;
         _parentContext = parentContext;
+        _agents = agents;
         _loop = new ChildAgentModelLoop(
             models,
             tools,
@@ -194,7 +226,9 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
             compactionProfile,
             display,
             snapshots,
-            executionLimits);
+            executionLimits,
+            agents,
+            prepared);
     }
 
     /// <inheritdoc />
@@ -213,6 +247,17 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
             || frozen.Mode == AgentRunMode.IsolatedWorktreeMutation)
         {
             throw new UnauthorizedAccessException("The assignment is not owned by this delegation.");
+        }
+
+        // Queued assignments retain their original bytes and must still be authorized when admitted.
+        if (frozen.Package is { } package)
+        {
+            if (_agents is null || frozen.AgentId != package.Identity.AgentId)
+            {
+                throw new UnauthorizedAccessException("The selected agent package has no matching host catalog authority.");
+            }
+
+            await _agents.RevalidateAsync(package, cancellationToken);
         }
 
         // Select from the frozen assignment before assembling context and narrowing parent authority.
@@ -259,6 +304,7 @@ public sealed class ModelExplorerAssignmentRunner : IAgentAssignmentRunner, IAge
             AssignmentId = frozen.AssignmentId,
             ChildRunId = frozen.ChildRunId,
             Role = frozen.Role,
+            AgentId = frozen.AgentId,
             Generation = plan.Provenance.Generation,
             Status = AgentRunStatus.Completed,
             Usage = result.Usage,

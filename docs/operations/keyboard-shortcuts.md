@@ -34,7 +34,10 @@ Selectors are centered, padded below their headings, and block background mouse 
 
 ## Shared interactive commands
 
-- `/agents [<id> [cancel|cancel-child <id>]]`: list, inspect, or cancel delegations; tabs provide live child views.
+- `/agents [<delegationId> [cancel|cancel-child <assignmentId>]]`: list, inspect, or cancel delegations by GUID; tabs provide live child views. Bare `/agents` remains the live-run index.
+- `/agents manage`: open the agent-package dialog. Arrows navigate, type to filter, F2 shows details, F3 → Verify verifies, and Space toggles a package or eligible filtered group. Mixed groups disable when any eligible member is enabled, otherwise enable. Partial outcomes are reported. Esc cancels verification or stops a toggle batch after the current package; completed changes remain. Reopen after a package changes.
+- `/agents {verify|enable|disable} <agentId>`: apply the same package actions by exact case-sensitive ID. Verification alone does not enable a new custom package; a changed digest requires fresh approval. Command-word IDs stay in the argument slot, for example `/agents enable manage`. See [agent authoring](../agent-authoring.md).
+- `/skills`: open the separate skill-package dialog, not the agent catalog. See [skill operations](skills.md).
 - `/hooks [list|inspect|enable|disable|test|approve|revoke|audit]`: open the hook checkbox modal or manage a handler.
 - `/extensions`: open the loaded-extension checkbox modal; Space loads/unloads and leaves the modal open.
 - `/tools`: open the tool-availability checkbox modal; host-locked entries cannot be toggled.

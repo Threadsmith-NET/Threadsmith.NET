@@ -32,6 +32,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
     private readonly TuiResourceLimits _limits;
     private readonly bool _showOperationDurations;
     private readonly List<AgentDisplayText> _pendingDisplay = [];
+    private SemanticCheckTranscript _checks = new();
     private SessionId _session;
     private Task _pump = Task.CompletedTask;
 
@@ -104,6 +105,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             _revisions.Clear();
             _accepted.Clear();
             _terminal.Clear();
+            _checks = new();
             _closed.Clear();
             _closedIds.Clear();
             _pendingDisplay.Clear();
@@ -191,6 +193,8 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 ToolInvocationCompleted end => _tools.GetValueOrDefault(end.ToolInvocationId)?.RunId ?? end.RunId,
                 SkillWorkflowCheckpointWritten skill => skill.RunId,
                 SkillInvocationProgressObserved progress => progress.RunId,
+                SemanticCheckStarted check => check.RunId,
+                SemanticCheckCompleted check => check.RunId,
                 _ => null,
             };
             if (activityRun is { } run && _children.TryGetValue(run, out var pendingChild) && !pendingChild.InstructionsInserted)
@@ -291,6 +295,42 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
 
     private async Task<bool> ObserveActivityAsync(IDomainEvent item, CancellationToken cancellationToken)
     {
+        // Route compiler and analyzer events to the same child target as the disk receipt.
+        if (item is SemanticCheckStarted or SemanticCheckCompleted)
+        {
+            var run = item is SemanticCheckStarted start ? start.RunId : ((SemanticCheckCompleted)item).RunId;
+            _children.TryGetValue(run, out var checkOwner);
+            var target = checkOwner?.Snapshot.Target ?? _terminal.Keys.FirstOrDefault(key => key.RunId == run);
+            if (target is null)
+            {
+                return _usage?.IsChildRun(_session, run) == true;
+            }
+
+            // A retained stopped pane may receive a terminal result after its active state was released.
+            if (checkOwner is not null)
+            {
+                await FlushAsync(checkOwner, cancellationToken);
+            }
+
+            var check = _checks.Project(item, _showOperationDurations, _limits);
+            if ((checkOwner is not null || item is SemanticCheckCompleted) && check.Text is { } text)
+            {
+                var block = checkOwner?.BlockSpacing.BeforeBlock() + text;
+                checkOwner?.BlockSpacing.Observe(block);
+                var segments = new List<PresentationTextSegment>();
+                InteractionEventSegments.Append(segments, item, block, _showOperationDurations);
+                var result = new PresentationTextItem(segments)
+                {
+                    EditFeedback = check.Row,
+                    Disclosure = InteractionEventSegments.CreateDisclosure(item, segments),
+                };
+                await _surface.PresentAsync(new PresentationBatch([result]) { Target = target }, cancellationToken);
+            }
+
+            return true;
+        }
+
+        // Project child skill and tool activity through their existing owners.
         var skillRun = item switch
         {
             SkillWorkflowCheckpointWritten skillCheckpoint => skillCheckpoint.RunId,
@@ -325,17 +365,18 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             {
                 await FlushAsync(child, cancellationToken);
                 var text = child.BlockSpacing.BeforeBlock()
-                    + InteractionPresentationFormatter.FormatToolCompletion(start, completed, _showOperationDurations, out var endsWithPlaceholder, out var memorySummary, maximumInspectionCharacters: _limits.MaximumToolInspectionCharacters, limits: _limits);
+                    + InteractionPresentationFormatter.FormatToolCompletion(start, completed, _showOperationDurations, out var endsWithPlaceholder, out var memorySummary, out var receiptRow, out var reusedAnalysis, maximumInspectionCharacters: _limits.MaximumToolInspectionCharacters, limits: _limits);
                 child.BlockSpacing.Observe(text);
                 var segments = new List<PresentationTextSegment>();
                 InteractionEventSegments.Append(segments, completed, text, _showOperationDurations);
                 var completionItem = new PresentationTextItem(segments)
                 {
+                    EditFeedback = receiptRow,
                     Disclosure = InteractionEventSegments.CreateDisclosure(completed, segments, memorySummary),
                     SourceDetail = InteractionEventSegments.GetSourceDetail(completed),
                     EndsWithToolDetailPlaceholder = endsWithPlaceholder,
                 };
-                await _surface.PresentAsync(new PresentationBatch([completionItem]) { Target = child.Snapshot.Target }, cancellationToken);
+                await _surface.PresentAsync(new PresentationBatch([.. InteractionPresentationFormatter.GetPromotedChecks(reusedAnalysis, _limits), completionItem]) { Target = child.Snapshot.Target }, cancellationToken);
                 child.Operations.Observe(completed);
                 child.Snapshot = child.Snapshot with { ToolActivities = child.Operations.Activities };
                 await _workspace.PresentAgentAsync(child.Snapshot, cancellationToken);
@@ -435,6 +476,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             {
                 var terminalSnapshot = _terminal.GetValueOrDefault(target)
                     ?? new AgentPresentationSnapshot(target, _names.Allocate(target, lifecycle.Role), lifecycle.Role, lifecycle.Status, lifecycle.Revision);
+                terminalSnapshot = terminalSnapshot with { AgentId = lifecycle.AgentId ?? terminalSnapshot.AgentId };
                 _names.Release(target);
                 _terminal[target] = lifecycle.TerminalRequest is null
                     ? terminalSnapshot with { State = lifecycle.Status, Revision = lifecycle.Revision }
@@ -453,7 +495,10 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 return;
             }
 
-            var snapshot = new AgentPresentationSnapshot(target, _names.Allocate(target, lifecycle.Role), lifecycle.Role, lifecycle.Status, lifecycle.Revision);
+            var snapshot = new AgentPresentationSnapshot(target, _names.Allocate(target, lifecycle.Role), lifecycle.Role, lifecycle.Status, lifecycle.Revision)
+            {
+                AgentId = lifecycle.AgentId,
+            };
             state = new ChildState(snapshot, _markdown, _limits.Markdown, _showOperationDurations);
             _children.Add(lifecycle.ChildRunId, state);
             _usage?.RegisterChild(_session, lifecycle.ChildRunId);
@@ -464,10 +509,22 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         }
 
         // Flush terminal output and capture final metadata before releasing live child ownership.
-        state.Snapshot = state.Snapshot with { State = lifecycle.Status, Revision = lifecycle.Revision };
+        state.Snapshot = state.Snapshot with
+        {
+            State = lifecycle.Status,
+            Revision = lifecycle.Revision,
+            AgentId = lifecycle.AgentId ?? state.Snapshot.AgentId,
+        };
         if (terminal)
         {
             await FlushAsync(state, cancellationToken);
+            var outstanding = _checks.DescribeRunEnd(lifecycle.ChildRunId);
+            if (outstanding.Count > 0)
+            {
+                await _surface.PresentAsync(new PresentationBatch(outstanding) { Target = target }, cancellationToken);
+            }
+
+            // Retire the pane after its final active check statuses have been delivered.
             state.Operations.Observe(new RunCompleted(_session, lifecycle.OccurredAt, lifecycle.ChildRunId, false));
             state.Snapshot = ProjectMetadata(state.Snapshot, lifecycle.TerminalRequest) with { ToolActivities = [] };
             _terminal[target] = state.Snapshot;
@@ -519,6 +576,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         {
             _revisions.Remove(target);
             _terminal.Remove(target);
+            _checks.ForgetRun(target.RunId);
             _progress.Remove(target);
         }
     }

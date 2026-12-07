@@ -289,6 +289,70 @@ public static class AgentModelSelectorTests
         }));
     }
 
+    /// <summary>Package compatibility is checked before freezing the selected host route.</summary>
+    [Theory]
+    [InlineData("compatible")]
+    [InlineData("host-min")]
+    [InlineData("host-max")]
+    [InlineData("context")]
+    [InlineData("allow")]
+    [InlineData("deny")]
+    [InlineData("workload")]
+    [InlineData("tools")]
+    public static void PackageCompatibility_ChecksSelectedRoute(string constraint)
+    {
+        var selector = CreateSelector(AgentRole.SecurityReviewer);
+        var assignment = CreateAssignment();
+        if (constraint == "tools")
+        {
+            assignment = assignment with { Policy = assignment.Policy with { ModelProfileId = SmallId } };
+        }
+
+        var model = new SkillModelRequirements
+        {
+            MinimumContextWindow = constraint == "context" ? int.MaxValue : 0,
+            AllowedProfiles = constraint == "allow" ? [SmallId] : [],
+            DeniedProfiles = constraint == "deny" ? [LargeId] : [],
+            Workloads = constraint == "workload" ? ["unsupported"] : [],
+            RequiresToolCalls = constraint == "tools",
+        };
+        assignment = assignment with
+        {
+            Package = new AgentVerifiedSnapshot
+            {
+                Identity = new(new("test"), "test", "1.0.0", new("sha256", new string('a', 64)), "test"),
+                Provenance = new() { Scope = SkillScope.User, Source = "fixture", PackageRoot = "fixture", DiscoveredAt = DateTimeOffset.UnixEpoch },
+                Description = "fixture",
+                Persona = "fixture",
+                Requirements = new()
+                {
+                    MinimumHostVersion = constraint == "host-min" ? "2.0.0" : "1.0.0",
+                    MaximumHostVersion = constraint == "host-max" ? "0.9.0" : "1.0.0",
+                    Model = model,
+                },
+            },
+        };
+        if (constraint == "compatible")
+        {
+            var policy = selector.FreezePolicy(assignment);
+            selector.ValidatePackageCompatibility(assignment with { Policy = policy });
+        }
+        else
+        {
+            Assert.Throws<InvalidOperationException>(() => selector.FreezePolicy(assignment));
+        }
+    }
+
+    /// <summary>Built-in two-component tool versions compare safely with package constraints.</summary>
+    [Fact]
+    public static void ToolVersions_NormalizeMissingPatch()
+    {
+        Assert.Equal(0, SemanticVersionComparer.Instance.Compare("1.0", "1.0.0"));
+        Assert.True(SemanticVersionComparer.Instance.Compare("1.0", "1.0.1") < 0);
+        Assert.True(SemanticVersionComparer.Instance.Compare("1.1", "1.0.9") > 0);
+        Assert.Throws<ArgumentException>(() => SemanticVersionComparer.Instance.Compare("bad", "1.0.0"));
+    }
+
     private static AgentModelSelector CreateSelector(
         AgentRole configuredRole,
         ModelProfileId? configuredProfileId = null,

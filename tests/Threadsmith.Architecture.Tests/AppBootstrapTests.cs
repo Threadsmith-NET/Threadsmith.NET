@@ -477,6 +477,7 @@ public static partial class AppBootstrapTests
     [Fact]
     public static void ConfigurationBootstrap_CommandLineOverride_WinsOverCompiledDefault()
     {
+        // Build the normal configuration providers against isolated settings paths.
         using var temporary = new TemporaryDirectory("bootstrap");
         var paths = CreatePaths(temporary.Root);
 
@@ -484,6 +485,11 @@ public static partial class AppBootstrapTests
             ["--set:model:http:maxConnectionsPerServer=24", "--set:headless:semanticReadinessTimeoutSeconds=120"],
             paths);
 
+        // Read the compiled retention policy independently of machine or environment overrides.
+        Assert.True(configuration.Providers.First().TryGet("persistence:retention:sessionAgeDays", out var sessionAgeDays));
+        Assert.Equal("14", sessionAgeDays);
+
+        // Explicit launch settings take precedence over the defaults.
         Assert.Equal(24, configuration.GetValue("model:http:maxConnectionsPerServer", 0));
         Assert.Equal(900, configuration.GetValue("model:http:pooledConnectionLifetimeSeconds", 0));
         Assert.Equal(120, configuration.GetValue("headless:semanticReadinessTimeoutSeconds", 0));

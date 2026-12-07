@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using Threadsmith.Core;
 using Threadsmith.Execution;
+using Threadsmith.Persistence;
 using Threadsmith.Tools;
 
 /// <summary>Resolves configuration locations and builds the bounded normal-layer configuration.</summary>
@@ -183,11 +184,14 @@ internal static class ConfigurationBootstrap
             ["tools:config:memories:standingPreferenceWarningThreshold"] = "3",
             ["reranking:cpuThreads"] = "8",
             ["events:subscriberCapacity"] = "256",
+
+            // Use the persistence policy's retention window until a configuration layer overrides it.
             ["persistence:path"] = ".threadsmith/threadsmith.db",
             ["persistence:artifactDirectory"] = ".threadsmith/artifacts",
             ["persistence:retention:enabled"] = "true",
-            ["persistence:retention:sessionAgeDays"] = "30",
+            ["persistence:retention:sessionAgeDays"] = RetentionOptions.DefaultSessionAgeDays.ToString(CultureInfo.InvariantCulture),
             ["persistence:retention:metadataOnly"] = "false",
+
             ["diagnostics:enabled"] = "true",
             ["diagnostics:directory"] = ".threadsmith/diagnostics",
             ["diagnostics:includeLogs"] = "true",
@@ -230,7 +234,7 @@ internal static class ConfigurationBootstrap
             ["tools:findImplementations:maxResults"] = "1000",
             ["tools:codeExplore:inspectCodeExploreOutput"] = "false",
             ["tools:runProcess:defaultTimeoutSeconds"] = "30",
-            ["tools:runProcess:NumberOfExactToolInvocationsPerTurn"] = "3",
+            ["tools:runProcess:NumberOfExactToolInvocationsPerTurn"] = PermissionConfiguration.ToolsRunProcessSettings.DefaultNumberOfExactToolInvocationsPerTurn.ToString(CultureInfo.InvariantCulture),
             ["tools:runProcess:maxTimeoutSeconds"] = "60",
             ["tools:runProcess:requireApproval"] = "true",
             ["tools:runProcess:shellExecutable"] = OperatingSystem.IsWindows() ? "powershell" : "bash",

@@ -51,7 +51,7 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
             SupportsCancellation = true,
             Timeout = Timeout.InfiniteTimeSpan,
             MaximumOutputBytes = 65536,
-            SubagentAvailable = false,
+            SubagentAvailable = true,
             RequiresWorkspace = true,
             Scheduling = new()
             {
@@ -77,7 +77,12 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         var key = context.InvocationKey ?? context.ToolInvocationId.Value.ToString("D");
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{context.SessionId.Value:D}|{context.RunId.Value:D}|edit_source|{key}"));
         var instructions = new MutationProposalSet { Rationale = input.Rationale, Mutations = input.Mutations };
-        var command = new ApplySourceEditCommand(context.SessionId, context.RunId, workspaceId, new Guid(hash.AsSpan(0, 16)), instructions, context.RequireExactDiffReview);
+        var command = new ApplySourceEditCommand(context.SessionId, context.RunId, workspaceId, new Guid(hash.AsSpan(0, 16)), instructions, context.RequireExactDiffReview)
+        {
+            MutationScope = context.Invocation.IsChildAgent
+                ? new(context.Invocation.RepositoryPath, context.Invocation.ChildAssignmentMode == AgentRunMode.SharedWorkspace ? [.. context.Invocation.ChildMutationRoots] : [])
+                : null,
+        };
         try
         {
             var receipt = await _edits.HandleAsync(command, cancellationToken);

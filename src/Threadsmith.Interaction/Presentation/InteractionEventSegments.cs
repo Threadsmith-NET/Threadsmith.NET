@@ -167,23 +167,30 @@ internal static class InteractionEventSegments
 
         // Derive the disclosure boundary from the existing rendered output without changing its text.
         var text = string.Concat(segments.Select(segment => segment.Text));
+        summary = toolMemorySummary ?? InteractionPresentationFormatter.GetSemanticFeedbackSummary(analysis, countsAvailable, checkName);
+        return CreateBlockDisclosure(id, text, summary, role, toolMemorySummary is not null);
+    }
+
+    /// <summary>Retains the block's original header, summary and detail boundary for interactive expansion.</summary>
+    internal static PresentationDisclosure? CreateBlockDisclosure(string id, string text, string summary, PresentationTextRole role, bool preserveHeader)
+    {
+        // Locate the header after any transcript spacing.
         var header = text.Split('\n').FirstOrDefault(line => !string.IsNullOrWhiteSpace(line))?.Trim();
         if (header is null)
         {
             return null;
         }
 
-        summary = toolMemorySummary ?? InteractionPresentationFormatter.GetSemanticFeedbackSummary(analysis, countsAvailable, checkName);
-
+        // Leave the full text available beneath its compact summary.
         var headerStart = text.IndexOf(header, StringComparison.Ordinal);
         var newline = text.IndexOf('\n', headerStart);
         return new PresentationDisclosure(
             id,
-            toolMemorySummary is null ? header + " — " + summary : summary,
-            toolMemorySummary is null ? role : PresentationTextRole.Status,
+            preserveHeader ? summary : header + " — " + summary,
+            preserveHeader ? PresentationTextRole.Status : role,
             newline < 0 ? text.Length : newline + 1)
         {
-            PreserveHeader = toolMemorySummary is not null,
+            PreserveHeader = preserveHeader,
         };
     }
 

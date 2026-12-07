@@ -13,6 +13,7 @@ public sealed class EditAnalysisConfigurationTests
     [Fact]
     public void BoundOptionsNormalizeIdsReplaceDefaultsAndCaptureUntilRestart()
     {
+        // Bind explicit settings from an isolated configuration source.
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["limits:semantic:editAnalysis:compilerWarningIds:0"] = " cs4014 ",
@@ -35,6 +36,8 @@ public sealed class EditAnalysisConfigurationTests
             ["limits:semantic:editAnalysis:analyzers:concurrentAnalysis"] = "true",
             ["limits:semantic:editAnalysis:analyzers:enabled"] = "true",
         }).Build();
+
+        // Verify normalized settings and startup capture.
         var options = HostFoundation.LoadOperationalLimits(configuration).Semantic.EditAnalysis;
         Assert.Equal(["CS4014"], options.CompilerWarningIds);
         Assert.Equal(["CA2016"], options.Analyzers.DiagnosticIds);
@@ -57,8 +60,8 @@ public sealed class EditAnalysisConfigurationTests
         // Check the fallback policy independently of the configured limits.
         var defaults = HostFoundation.LoadOperationalLimits(new ConfigurationBuilder().Build()).Semantic.EditAnalysis;
         Assert.True(defaults.Analyzers.Enabled);
-        Assert.Equal(5000, defaults.PreEditCheckWaitMilliseconds);
-        Assert.Equal(Timeout.Infinite, defaults.FinalFeedbackWaitMilliseconds);
+        Assert.Equal(60_000, defaults.PreEditCheckWaitMilliseconds);
+        Assert.Equal(60_000, defaults.FinalFeedbackWaitMilliseconds);
         Assert.Equal(Timeout.Infinite, defaults.CandidateLifetimeMilliseconds);
         Assert.Equal(0, defaults.MaximumRetainedDiagnostics);
         Assert.Equal(0, defaults.MaximumReportedDiagnostics);

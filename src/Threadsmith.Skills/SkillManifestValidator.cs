@@ -2,6 +2,7 @@ namespace Threadsmith.Skills;
 
 using System.Text.RegularExpressions;
 using Threadsmith.Core;
+using Threadsmith.Models;
 
 /// <summary>Validates bounded declarative requirements, budgets, and workflows.</summary>
 internal static partial class SkillManifestValidator
@@ -19,6 +20,21 @@ internal static partial class SkillManifestValidator
     /// <summary>Validates declared host, tool, trust, approval, and model requirements.</summary>
     internal static void ValidateRequirements(SkillRequirementSet requirements, SkillCatalogOptions? options = null)
     {
+        ValidateRequirementBounds(requirements, options);
+        if (requirements.RequiredTools.Concat(requirements.OptionalTools).Any(tool =>
+            ProhibitedDirectTools.Contains(tool)
+            || tool.Contains("mutation", StringComparison.OrdinalIgnoreCase)
+            || tool.Contains("write", StringComparison.OrdinalIgnoreCase)
+            || tool.Contains("apply", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidDataException(
+                "Skills cannot declare nested-skill, direct process/network/script, planning, or mutation tools.");
+        }
+    }
+
+    /// <summary>Validates native requirement bounds independently of the consuming runner's authority.</summary>
+    internal static void ValidateRequirementBounds(SkillRequirementSet requirements, SkillCatalogOptions? options = null)
+    {
         ArgumentNullException.ThrowIfNull(requirements);
         options ??= new();
 
@@ -35,15 +51,6 @@ internal static partial class SkillManifestValidator
         // Bound tool identifiers and reject prohibited direct execution or mutation surfaces.
         ValidateIds(requirements.RequiredTools, "required tools", options.MaximumRequiredTools, options.MaximumIdentifierCharacters);
         ValidateIds(requirements.OptionalTools, "optional tools", options.MaximumRequiredTools, options.MaximumIdentifierCharacters);
-        if (requirements.RequiredTools.Concat(requirements.OptionalTools).Any(tool =>
-            ProhibitedDirectTools.Contains(tool)
-            || tool.Contains("mutation", StringComparison.OrdinalIgnoreCase)
-            || tool.Contains("write", StringComparison.OrdinalIgnoreCase)
-            || tool.Contains("apply", StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidDataException(
-                "Skills cannot declare nested-skill, direct process/network/script, planning, or mutation tools.");
-        }
 
         // Validate bounded tool-contract disclosures separately from tool identifiers.
         if (requirements.ToolContractVersions.Count > options.MaximumContractVersions
@@ -54,6 +61,11 @@ internal static partial class SkillManifestValidator
                 || pair.Value.Length > options.MaximumVersionCharacters))
         {
             throw new InvalidDataException("Skill tool contract requirements exceed their bounds.");
+        }
+
+        foreach (var version in requirements.ToolContractVersions.Values)
+        {
+            ValidateVersion(version, "tool contract version");
         }
 
         // Bound human-facing approval-category disclosures.
@@ -68,7 +80,8 @@ internal static partial class SkillManifestValidator
         var model = requirements.Model;
         if (model.MinimumContextWindow < 0
             || model.Workloads.Count > options.MaximumWorkloads
-            || model.Workloads.Any(item => string.IsNullOrWhiteSpace(item) || item.Length > options.MaximumVersionCharacters)
+            || model.Workloads.Any(item => string.IsNullOrWhiteSpace(item) || item.Length > options.MaximumVersionCharacters
+                || !Enum.TryParse<WorkloadClass>(item, true, out var workload) || !Enum.IsDefined(workload))
             || model.AllowedProfiles.Count > options.MaximumModelProfiles
             || model.DeniedProfiles.Count > options.MaximumModelProfiles
             || model.AllowedProfiles.Intersect(model.DeniedProfiles).Any())
@@ -190,6 +203,15 @@ internal static partial class SkillManifestValidator
         }
     }
 
+    /// <summary>Validates a native package semantic version without executing package content.</summary>
+    internal static void ValidateVersion(string value, string name)
+    {
+        if (!SemanticVersionRegex().IsMatch(value) || !Version.TryParse(value.Split('-', 2)[0], out _))
+        {
+            throw new InvalidDataException($"Skill {name} is not a semantic version.");
+        }
+    }
+
     private static void DetectCycles(IReadOnlyDictionary<string, SkillWorkflowStep> steps)
     {
         // Track prerequisite counts and reverse edges without recursive graph traversal.
@@ -271,14 +293,6 @@ internal static partial class SkillManifestValidator
             || values.Any(item => string.IsNullOrWhiteSpace(item) || item.Length > maximumCharacters))
         {
             throw new InvalidDataException($"Skill {name} exceed bounds or contain duplicates.");
-        }
-    }
-
-    private static void ValidateVersion(string value, string name)
-    {
-        if (!SemanticVersionRegex().IsMatch(value))
-        {
-            throw new InvalidDataException($"Skill {name} is not a semantic version.");
         }
     }
 

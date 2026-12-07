@@ -38,10 +38,17 @@ public enum DelegateAgentToolAccess
 /// <summary>One requested role-specific assignment.</summary>
 public sealed record DelegateAgentRequest
 {
-    /// <summary>Requested role; omitted roles retain Explorer behavior.</summary>
+    /// <summary>Exact package selector; omitted selectors retain the shipped explorer default.</summary>
     [JsonPropertyName("role")]
-    [JsonConverter(typeof(DelegateAgentRoleJsonConverter))]
-    public AgentRole Role { get; init; } = AgentRole.Explorer;
+    public string AgentId { get; init; } = "explorer";
+
+    /// <summary>Host classification for routing and host-authored requests, never the package catalog.</summary>
+    [JsonIgnore]
+    public AgentRole Role
+    {
+        get => AgentRoleNames.TryParse(AgentId, out var role) ? role : AgentRole.Explorer;
+        init => AgentId = AgentRoleNames.GetName(value);
+    }
 
     /// <summary>Bounded child objective.</summary>
     [JsonPropertyName("task")]
@@ -204,6 +211,10 @@ public sealed record DelegateAgentOutcomeSummary(
     [property: JsonPropertyName("omissions")] IReadOnlyList<string> Omissions,
     [property: JsonPropertyName("usage")] DelegateAgentUsageSummary Usage)
 {
+    /// <summary>Exact package selector, distinct from the legacy host role classification.</summary>
+    [JsonPropertyName("agentId")]
+    public string AgentId { get; init; } = string.Empty;
+
     /// <summary>Configured and effective model selection when model execution was attempted.</summary>
     [JsonPropertyName("modelSelection")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -435,9 +446,11 @@ internal static class DelegateAgentsInputValidator
                     "agents[].toolAccess must be readOnly or inherit.");
             }
 
-            if (!Enum.IsDefined(agent.Role))
+            if (string.IsNullOrEmpty(agent.AgentId) || agent.AgentId.Length > 128
+                || !char.IsAsciiLetterOrDigit(agent.AgentId[0])
+                || agent.AgentId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or '-')))
             {
-                throw new ToolArgumentValidationException("agents[].role must name a supported subagent role.");
+                throw new ToolArgumentValidationException("agents[].role must be an exact agent package ID of at most 128 characters.");
             }
 
             if (string.IsNullOrWhiteSpace(agent.Task))

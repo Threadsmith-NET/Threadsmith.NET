@@ -150,6 +150,13 @@ public sealed partial class SemanticEngine
         EditAnalyzerExecution? execution,
         CancellationToken cancellationToken)
     {
+        // Explicit measurements use the same project reference-health requirement as automatic feedback.
+        if (GetReferenceFailure(project.Solution, project.Id) is { } failure)
+        {
+            throw new InvalidOperationException(failure.Detail);
+        }
+
+        // Resolve the evaluated analyzer set before preparing the scoped compilation.
         var started = Stopwatch.GetTimestamp();
         var requested = options.DiagnosticIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var available = project.AnalyzerReferences.SelectMany(reference => reference.GetAnalyzers(project.Language)).Distinct().ToArray();

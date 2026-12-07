@@ -76,6 +76,7 @@
     <PackageVersion Include="Neo4j.Driver" Version="6.5.1" />
 
     <!-- Testing (strategy Â§6: xUnit + Microsoft.Testing.Platform). xUnit v3 with the MTP v2 variant matches the pinned Microsoft.Testing.Platform 2.3.3. -->
+    <PackageVersion Include="JsonSchema.Net" Version="7.3.3" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="3.2.2" />
     <PackageVersion Include="xunit.analyzers" Version="2.3.0" />
     <PackageVersion Include="Microsoft.Testing.Platform.MSBuild" Version="2.3.3" />

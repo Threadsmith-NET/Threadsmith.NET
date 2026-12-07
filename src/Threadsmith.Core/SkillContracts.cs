@@ -210,6 +210,9 @@ public sealed record SkillModelRequirements
 /// <summary>All declarative requirements resolved before content loading.</summary>
 public sealed record SkillRequirementSet
 {
+    /// <summary>Current host package contract version shared by agent and skill admission.</summary>
+    public const string HostContractVersion = "1.0.0";
+
     /// <summary>Include currently enabled host tools, still subject to the invoking session's policy.</summary>
     public bool InheritAvailableTools { get; init; }
 
@@ -672,6 +675,9 @@ public sealed record SkillWorkflowStepResult
 /// <summary>Durable workflow checkpoint pinned to one immutable package.</summary>
 public sealed record SkillWorkflowCheckpoint
 {
+    /// <summary>Child authority is invocation-local and must never be restored as parent authority.</summary>
+    public bool IsChildAgent { get; init; }
+
     /// <summary>Host-only correlation to the tool that owns this invocation's visible lifecycle; grants no authority.</summary>
     public ToolInvocationId? InvokingToolInvocationId { get; init; }
 

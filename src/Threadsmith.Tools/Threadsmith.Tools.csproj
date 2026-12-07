@@ -11,6 +11,7 @@
     <InternalsVisibleTo Include="Threadsmith.Mutations.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Architecture.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Skills" />
+    <InternalsVisibleTo Include="Threadsmith.Skills.Tests" />
     <InternalsVisibleTo Include="Threadsmith.Execution" />
     <PackageReference Include="PDFtoImage" />
     <PackageReference Include="Microsoft.Extensions.Configuration" />

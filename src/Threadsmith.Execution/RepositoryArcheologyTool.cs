@@ -125,7 +125,6 @@ public sealed class RepositoryArcheologyTool : Tool<RepositoryArcheologyInput, R
             SubagentAvailable = false,
             RequiresWorkspace = true,
             AdmissionTimeout = _budget.WallTime,
-            NumberOfExactToolInvocationsPerTurn = int.MaxValue,
             InputSchema = definition.InputSchema with
             {
                 JsonSchema = """{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":2048}},"required":["question"],"additionalProperties":false}""",

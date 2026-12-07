@@ -16,6 +16,21 @@ using Xunit;
 /// <summary>Verifies governed skill discovery, trust, schemas, loading, workflow, restoration, and persistence.</summary>
 public sealed partial class SkillSubsystemTests
 {
+    /// <summary>Malformed constraints fail validation before admission.</summary>
+    [Theory]
+    [InlineData("bad")]
+    [InlineData("1.0")]
+    [InlineData("999999999999999999999.0.0")]
+    public static void Requirements_RejectMalformedToolVersions(string version)
+    {
+        Assert.Throws<InvalidDataException>(() => SkillManifestValidator.ValidateRequirementBounds(new()
+        {
+            MinimumHostVersion = "1.0.0",
+            MaximumHostVersion = "1.0.0",
+            ToolContractVersions = new Dictionary<string, string> { ["read_file"] = version },
+        }));
+    }
+
     /// <summary>Skill deadlines must fit the timer before a workflow can save its checkpoint.</summary>
     [Fact]
     public static void SkillBudget_RejectsUnrepresentableTimerDuration()

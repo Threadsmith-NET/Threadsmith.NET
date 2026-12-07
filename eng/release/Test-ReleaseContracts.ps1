@@ -69,6 +69,9 @@ Test-Contract 'shipped agent payload preserves source bytes and fails closed' {
 Test-Contract 'packaged source documentation has a complete local link closure' {
     & (Join-Path $PSScriptRoot 'Test-SourceDocumentation.ps1') | Out-Null
 }
+Test-Contract 'documentation source and payload stay complete, byte-exact, and confined' {
+    & (Join-Path $PSScriptRoot 'Test-DocumentationContracts.ps1')
+}
 Test-Contract 'prompt payload is complete, collision-free, byte-exact, and validated for every RID' {
     $temp = Join-Path ([IO.Path]::GetTempPath()) "threadsmith-prompts-contract-$([Guid]::NewGuid().ToString('N'))"
     $source = Join-Path $temp 'source'

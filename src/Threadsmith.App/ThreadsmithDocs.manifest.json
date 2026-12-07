@@ -7,22 +7,10 @@
     "README.md",
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
-    "LICENSE",
-    "docs/index.md",
-    "docs/user-guide.md",
-    "docs/code-review.md",
-    "docs/prompt-file-reference.md",
-    "docs/agent-authoring.md",
-    "docs/skill-authoring.md",
-    "docs/skill-compatibility-spec-v1.md",
-    "docs/hook-authoring.md"
+    "LICENSE"
   ],
   "includedPrefixes": [
-    "docs/operations/",
-    "docs/extension-authoring/",
-    "docs/testing/",
-    "docs/architecture/",
-    "docs/guardrails/"
+    "docs/"
   ],
   "requiredFiles": [
     "README.md",
@@ -50,6 +38,8 @@
   "excludedPrefixes": [
     "docs/implementation-plans/",
     "docs/features/",
+    "artifacts/",
+    "docs/artifacts/",
     ".inbox/",
     ".threadsmith/"
   ]

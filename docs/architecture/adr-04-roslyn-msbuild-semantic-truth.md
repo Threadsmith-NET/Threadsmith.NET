@@ -19,7 +19,7 @@ Use **Roslyn** (`Microsoft.CodeAnalysis.*` 5.12.0) + **MSBuild** (`Microsoft.Cod
 - `SemanticConfidenceLevel` (gap #2) will be encoded in plan-06.
 
 ## Validation
-`Spike.MsBuildWorkspace` loads `src/Threadsmith.sln` and resolves `Threadsmith.App.Program` (type kind, namespace, assembly) → `PASS` (exit 0). See `spikes/Spike.MsBuildWorkspace/README.md` and `docs/architecture/spike-notes.md`.
+`Spike.MsBuildWorkspace` loads `src/Threadsmith.sln` and resolves `Threadsmith.App.Program` (type kind, namespace, assembly) → `PASS` (exit 0). See `spikes/Spike.MsBuildWorkspace/README.md`.
 
 Plan 117 revalidated this boundary with Roslyn 5.9.0 and the SDK 10.0.401-owned MSBuild 18.9.11 runtime. The validation covers solution and direct-project loading, C# 14 symbols, analyzers, source generators, generated-source queries, scripting isolation, cancellation, dependency closure, and runtime-assembly exclusion.
 

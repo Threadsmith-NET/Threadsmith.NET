@@ -16,11 +16,10 @@ This file defines repository-wide rules for AI coding agents.
 - **Build and style:** `Directory.Build.props` owns shared compiler settings and build enforcement; `.editorconfig` owns formatting, naming, code-style preferences, and analyzer severities, including documented path-specific exceptions.
 - **Contributor workflow:** root `CONTRIBUTING.md` owns public setup, Code of Conduct linkage, coding, testing, commit, and pull-request guidance and must remain consistent with this contract, CI, licensing, and the current repository layout.
 
-## Architectural and planning sources
+## Documentation and architecture
 
-- **Implementation planning:** `docs/implementation-plans/planning-governance.md` owns planning-document authority, lifecycle, completed-contract freeze, maintenance-track routing, and minimal-update rules. `docs/implementation-plans/milestones.md` alone owns current milestone status; active implementation documents own their own status and prerequisites.
-- **Implementation contract:** the template and agent instructions live in `docs/implementation-plans/00-shared-context.md` §G.
-- **Architecture decisions:** `docs/architecture/` contains the repository-owned ADRs and architecture contracts. Plans must remain consistent with accepted ADRs, guardrails, and implemented contracts.
+- **Published documentation:** `docs/` is for documentation shipped with the application and available to documentation search when enabled. Keep task-specific plans, progress notes, and validation reports out of published documentation.
+- **Architecture decisions:** `docs/architecture/` contains the repository-owned ADRs and architecture contracts. Changes must remain consistent with accepted ADRs, guardrails, and implemented contracts.
 
 ## C# guardrails — READ BEFORE WRITING C#
 

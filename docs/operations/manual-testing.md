@@ -1,6 +1,6 @@
 # Installed-Release Smoke Test
 
-This is a short operator check for a packaged release. The exhaustive regression plan remains [source-repository material](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/docs/implementation-plans/manual-test-plan.md) and is intentionally not installed as product help.
+This is a short operator check for a packaged release.
 
 Run `Threadsmith.App --tui` from a small repository you can safely inspect. Bare `--tui` launches the retained TUIKit frontend; `--tui=tuikit` is equivalent. Add `--repository`, `--trust`, or `--solution` when the current directory and automatic choices are unsuitable.
 
@@ -33,7 +33,7 @@ Run `Threadsmith.App --tui` from a small repository you can safely inspect. Bare
 1. Confirm `ThreadsmithDocs/manifest.json`, `README.md`, `LICENSE`, `docs/index.md`, `docs/user-guide.md`, and `docs/operations/skills.md` exist beside the application payload.
 2. Ask a natural Threadsmith usage question and confirm the maintained documentation skill returns local path, heading, line, and snippet citations.
 3. Ask a question the installed documentation does not answer and confirm the result reports a partial or unavailable answer instead of guessing.
-4. Confirm the bundle contains no `docs/implementation-plans`, `docs/features`, release-readiness assessment, repository runtime state, or linked files.
+4. Confirm the bundle contains no task-specific plans, feature proposals, release-readiness assessments, repository runtime state, generated artifacts, or linked files.
 
 ## Headless parity
 

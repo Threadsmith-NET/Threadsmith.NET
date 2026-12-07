@@ -17,4 +17,4 @@ Use **Terminal.Gui v2** (2.4.17) as the primary interactive host. Adopt the **in
 - Terminal.Gui is isolated behind a host-owned adapter (§5.10); a library swap would not touch the core.
 
 ## Validation
-`Spike.TerminalGui` streams ~20 fake model lines via a bounded channel + `app.Invoke` without freezing, then prints `PASS` (exit 0). See `spikes/Spike.TerminalGui/README.md` and `docs/architecture/spike-notes.md`.
+`Spike.TerminalGui` streams ~20 fake model lines via a bounded channel + `app.Invoke` without freezing, then prints `PASS` (exit 0). See `spikes/Spike.TerminalGui/README.md`.

@@ -286,8 +286,6 @@ Recovery never rereads the current repository file. A current reread could retur
 
 Small duplicate results can cost more to describe than they save because a receipt and recovery schema have fixed overhead. Threadsmith compares the complete before/after requests and keeps the raw result when net savings are zero or negative. Workloads dominated by unique reads, partial overlaps, or rapidly changing files should therefore show little or no source-projection benefit.
 
-The deterministic high-overlap evaluation replaced 36,615 repeated source characters. The third request fell from an estimated 22,161 input tokens to 13,098, a 40.9% reduction; cumulative estimated input across three requests fell from 37,930 to 28,867, a 23.9% reduction. Model-request count stayed at three and no summary call was needed. These figures include receipt and recovery-schema overhead and demonstrate the mechanism under deliberate overlap; they are not a general workload or billing forecast. See the [Plan 113.2 evaluation](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/docs/implementation-plans/evidence/plan-113.2-deduplication-evaluation.md) for the fixture, controls, and limits.
-
 ### Summary fallback and execution budgets
 
 Execution budgets are opt-in for each cumulative dimension: tokens, calls, wall-clock time, and cost. Omitted values and zero disable that quota; positive configured values enforce it. Usage accounting continues when quotas are disabled. Budgets are scoped per run by production composition and by the default concrete `ExecutionBudget` path. This keeps concurrent runs from racing a shared admission snapshot. Callers that provide a custom budget factory own any intentional cross-run sharing. Within one run, ordinary and summary provider requests remain serial, and actual reported usage is accrued before the next admission check.
@@ -369,7 +367,7 @@ For a deliberate rollback, stop every Threadsmith process using that repository.
 
 ## Verification
 
-Automated acceptance coverage is in `Threadsmith.ConversationContext.Tests`, including explicit CRUD, complete-input bounds, lexical/semantic qualification, idempotent receipts, all three modes, legacy snapshot exclusion, restart restoration, prompt-injection escaping, pressure, cancellation/failure fallback, and TUI/headless command parity. Maintained terminal checks are in the source-repository [manual test plan](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/docs/implementation-plans/manual-test-plan.md).
+Automated acceptance coverage is in `Threadsmith.ConversationContext.Tests`, including explicit CRUD, complete-input bounds, lexical/semantic qualification, idempotent receipts, all three modes, legacy snapshot exclusion, restart restoration, prompt-injection escaping, pressure, cancellation/failure fallback, and TUI/headless command parity. For packaged-release terminal checks, see the [installed-release smoke test](manual-testing.md).
 
 ## Repository intelligence
 

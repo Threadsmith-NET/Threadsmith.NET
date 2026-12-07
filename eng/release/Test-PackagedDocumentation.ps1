@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string] $StageDirectory)
+param(
+    [Parameter(Mandatory)][string] $StageDirectory,
+    [string] $SourceRoot = (Join-Path $PSScriptRoot '../..')
+)
 $stage = (Resolve-Path -LiteralPath $StageDirectory).Path
 $root = Join-Path $stage 'ThreadsmithDocs'
 $manifestPath = Join-Path $root 'manifest.json'
@@ -18,12 +21,12 @@ foreach ($relative in $manifest.requiredFiles) {
     }
 }
 
-$files = @(Get-ChildItem -LiteralPath $root -File -Recurse)
+$files = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force)
 if ($files.Count -gt 256 -or ($files | Measure-Object -Property Length -Sum).Sum -gt 5MB) {
     throw 'Packaged documentation exceeds its file-count or byte bound.'
 }
 
-foreach ($directory in Get-ChildItem -LiteralPath $root -Directory -Recurse) {
+foreach ($directory in @((Get-Item -LiteralPath $root)) + @(Get-ChildItem -LiteralPath $root -Directory -Recurse -Force)) {
     if (($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw 'Packaged documentation cannot contain linked directories or reparse points.'
     }
@@ -52,6 +55,39 @@ foreach ($file in $files) {
         if ($relative.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Packaged documentation contains excluded content: $relative"
         }
+    }
+}
+
+# The source tree is the complete help catalog, not merely a subset of required files.
+$source = (Resolve-Path -LiteralPath $SourceRoot).Path
+$sourceDocs = Join-Path $source 'docs'
+foreach ($entry in @((Get-Item -LiteralPath $sourceDocs)) + @(Get-ChildItem -LiteralPath $sourceDocs -Recurse -Force)) {
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'Source documentation cannot contain links or reparse points.'
+    }
+}
+$sourceFiles = @(Get-ChildItem -LiteralPath $sourceDocs -File -Recurse -Force)
+$expectedDocs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($file in $sourceFiles) {
+    $relative = 'docs/' + [IO.Path]::GetRelativePath($sourceDocs, $file.FullName).Replace('\', '/')
+    $expectedDocs.Add($relative) | Out-Null
+    if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) {
+        throw "Packaged documentation omits source file: $relative"
+    }
+}
+foreach ($file in $files) {
+    $relative = [IO.Path]::GetRelativePath($root, $file.FullName).Replace('\', '/')
+    if ($relative.StartsWith('docs/', [StringComparison]::Ordinal) -and -not $expectedDocs.Contains($relative)) {
+        throw "Packaged documentation contains a stale source file: $relative"
+    }
+    $sourcePath = if ($relative -eq 'manifest.json') {
+        Join-Path $source 'src/Threadsmith.App/ThreadsmithDocs.manifest.json'
+    } else {
+        Join-Path $source $relative
+    }
+    if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) {
+        throw "Packaged documentation differs from source: $relative"
     }
 }
 

@@ -78,7 +78,7 @@ Before changing files:
 
 1. Read the root [AGENTS.md](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/AGENTS.md).
 2. Before writing or modifying C#, read the [portable C# guardrails](docs/guardrails/portable-csharp-guardrails.md).
-3. Review applicable architecture decisions and implementation plans from the [documentation index](docs/index.md).
+3. Review applicable architecture decisions and current product contracts from the [documentation index](docs/index.md).
 
 Important repository conventions include:
 
@@ -135,7 +135,7 @@ Run the packaged-documentation preflight before every PR or follow-up push, incl
 pwsh -NoProfile -File eng/release/Test-SourceDocumentation.ps1
 ```
 
-This validates the actual release documentation catalog. Relative links to excluded source material, including implementation plans, break installed help; use source-repository URLs for those references.
+This validates the actual release documentation catalog. Keep `docs/` limited to documentation shipped with the application. Do not link published help to local plans or reports. Use source-repository URLs only for tracked source material that is intentionally not packaged.
 
 For product changes, validate the final code revision with:
 
@@ -157,7 +157,7 @@ Also run checks owned by the area you changed:
 
 - Architecture or project-reference changes: `tests/Threadsmith.Architecture.Tests`.
 - Release automation changes: run the relevant release contract checks under `eng/release/`.
-- Interactive terminal changes: update automated projection tests and the maintained [manual test plan](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/docs/implementation-plans/manual-test-plan.md) when real-terminal behavior changes.
+- Interactive terminal changes: update automated projection tests and the [installed-release smoke test](docs/operations/manual-testing.md) when its real-terminal verification procedures change.
 
 If a relevant check cannot be run locally, explain why in the pull request and identify the check that remains outstanding.
 

@@ -2150,8 +2150,7 @@ The worker process tree is terminated. Reduce the work, increase `tools:config:c
 - [Cache-optimized context](operations/cache-optimized-context.md)
 - [Extension authoring](extension-authoring/authoring-guide.md)
 - [Architecture decisions](architecture/README.md)
-- [Implementation roadmap (source repository)](https://github.com/Threadsmith-NET/Threadsmith.NET/tree/main/docs/implementation-plans)
-- [Maintained regression test plan (source repository)](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/docs/implementation-plans/manual-test-plan.md)
+- [Installed-release smoke test](operations/manual-testing.md)
 
 ## Maintaining this guide
 

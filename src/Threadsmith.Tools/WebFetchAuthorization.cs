@@ -3,6 +3,7 @@ namespace Threadsmith.Tools;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Threadsmith.Core;
 
 /// <summary>Host-owned progressive tool activation policy.</summary>
@@ -107,6 +108,22 @@ public sealed record DirectFetchApprovalRequest
 
     /// <summary>Host-authored provenance label.</summary>
     public string Source { get; init; } = "ModelProposed";
+
+    /// <summary>HTTP method requiring approval; GET retains hostname approval durations.</summary>
+    public string Method { get; init; } = "GET";
+
+    /// <summary>UTF-8 body size without exposing body contents.</summary>
+    public int BodyBytes { get; init; }
+
+    /// <summary>Validated body media type, when present.</summary>
+    public string? ContentType { get; init; }
+
+    /// <summary>Digest binding the method, exact URL, body, and content type.</summary>
+    public string? RequestDigest { get; init; }
+
+    /// <summary>Escaped exact request snapshot for the transient interactive review pane only.</summary>
+    [JsonIgnore]
+    public string? RequestDetails { get; init; }
 }
 
 /// <summary>Process-local URL-free direct-fetch prompt lifecycle notification.</summary>
@@ -432,6 +449,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
     private readonly Dictionary<string, UserMessageReference> _userReferences = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DirectGrant> _directGrants = new(StringComparer.Ordinal);
     private readonly Dictionary<ToolInvocationId, InvocationGrant> _invocationGrants = [];
+    private readonly Dictionary<(string Repository, SessionId Session, string Digest), DateTimeOffset> _sessionRequestGrants = [];
     private Func<string, bool> _currentMessageConsentEvaluator = static _ => true;
     private long _generation;
     private long _scopeGeneration;
@@ -956,7 +974,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
             {
                 throw new WebFetchException(
                     WebFetchFailureKind.DirectAuthorizationRequired,
-                    "DirectAuthorizationRequired: web_fetch is not progressively active for this run.");
+                    "DirectAuthorizationRequired: web_request is not progressively active for this run.");
             }
 
             _invocationGrants[context.ToolInvocationId] = new InvocationGrant(
@@ -1004,6 +1022,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
             _searchReferences.Clear();
             _searchHostGrants.Clear();
             _sessionHostGrants.Clear();
+            _sessionRequestGrants.Clear();
             _userReferences.Clear();
             _directGrants.Clear();
             _invocationGrants.Clear();
@@ -1024,11 +1043,13 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
         {
             PruneCore();
             var savedHostAvailable = _userAllowedHosts?.ReadHosts().Count > 0;
-            var active = _activeRuns.Count > 0 || _directGrants.Count > 0 || _sessionHostGrants.Count > 0 || savedHostAvailable;
+            var active = _activeRuns.Count > 0 || _directGrants.Count > 0 || _sessionHostGrants.Count > 0 || _sessionRequestGrants.Count > 0 || savedHostAvailable;
             return new WebFetchActivationStatus
             {
                 Active = active,
-                Reason = savedHostAvailable
+                Reason = _sessionRequestGrants.Count > 0
+                    ? "exact HTTP requests approved for the current session"
+                    : savedHostAvailable
                     ? "user allowed hostnames"
                     : _sessionHostGrants.Count > 0
                         ? "hostnames approved for the current session"
@@ -1053,7 +1074,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
     /// <inheritdoc />
     public bool IsActive(string toolId, SessionId sessionId, RunId runId)
     {
-        if (!string.Equals(toolId, "web_fetch", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(toolId, "web_request", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -1063,6 +1084,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
             PruneCore();
             return _activeRuns.ContainsKey((sessionId, runId))
                 || _directGrants.Values.Any(grant => grant.SessionId == sessionId)
+                || _sessionRequestGrants.Keys.Any(scope => scope.Session == sessionId)
                 || _sessionHostGrants.Keys.Any(scope => scope.SessionId == sessionId)
                 || _userAllowedHosts?.ReadHosts().Count > 0;
         }
@@ -1215,6 +1237,79 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
         return IsOpaqueReference(request.Reference)
             ? null
             : WebFetchUrlPolicy.Normalize(request.Reference, _options.Current.MaximumUrlCharacters).AbsoluteUri;
+    }
+
+    /// <summary>Opens a non-GET decision without turning existing read grants into write authority.</summary>
+    internal long BeginRequestApproval(ToolExecutionContext context)
+    {
+        lock (_gate)
+        {
+            PruneCore();
+            if (!IsActive("web_request", context.SessionId, context.RunId)
+                || !HasCurrentMessageRouteConsent(context.Invocation.RepositoryPath))
+            {
+                throw StaleReference("request approval");
+            }
+
+            _activeRuns[(context.SessionId, context.RunId)] = _timeProvider.GetUtcNow() + _options.Current.ReferenceLifetime;
+            return _scopeGeneration;
+        }
+    }
+
+    /// <summary>Checks only an explicit exact non-GET request grant for the live session.</summary>
+    internal bool HasRequestSessionApproval(ToolExecutionContext context, string digest)
+    {
+        lock (_gate)
+        {
+            return _sessionRequestGrants.ContainsKey((
+                OutboundConsentStore.DeriveRepositoryIdentity(context.Invocation.RepositoryPath), context.SessionId, digest));
+        }
+    }
+
+    /// <summary>Revalidates the pending boundary and admits one exact non-GET transport request.</summary>
+    internal WebFetchAuthorization CompleteRequestApproval(
+        ToolExecutionContext context,
+        WebFetchRequest request,
+        Uri exactUrl,
+        string digest,
+        long expectedGeneration,
+        DirectFetchApprovalOutcome outcome,
+        bool sessionApproved)
+    {
+        lock (_gate)
+        {
+            PruneCore();
+            var key = (OutboundConsentStore.DeriveRepositoryIdentity(context.Invocation.RepositoryPath), context.SessionId, digest);
+            if (expectedGeneration != _scopeGeneration
+                || !_activeRuns.ContainsKey((context.SessionId, context.RunId))
+                || !HasCurrentMessageRouteConsent(context.Invocation.RepositoryPath)
+                || GetActivityUrl(context, request) != exactUrl.AbsoluteUri
+                || (sessionApproved && !_sessionRequestGrants.ContainsKey(key)))
+            {
+                throw StaleReference("request approval");
+            }
+
+            if (outcome is not (DirectFetchApprovalOutcome.Approved or DirectFetchApprovalOutcome.ApprovedForSession))
+            {
+                throw new WebFetchException(WebFetchFailureKind.DirectAuthorizationRequired, "The HTTP request was not approved.");
+            }
+
+            if (outcome == DirectFetchApprovalOutcome.ApprovedForSession)
+            {
+                if (!_sessionRequestGrants.ContainsKey(key) && _sessionRequestGrants.Count >= _options.Current.MaximumReferences)
+                {
+                    _sessionRequestGrants.Remove(_sessionRequestGrants.OrderBy(item => item.Value).First().Key);
+                }
+
+                _sessionRequestGrants[key] = _timeProvider.GetUtcNow();
+                IncrementGenerationCore();
+            }
+
+            return new WebFetchAuthorization(
+                exactUrl,
+                WebFetchSourceKind.ModelProposedApproved,
+                new HashSet<string>([WebFetchUrlPolicy.Digest(exactUrl)], StringComparer.Ordinal));
+        }
     }
 
     /// <summary>Configures live schema-3 consent validation for ergonomic routes.</summary>
@@ -1480,16 +1575,17 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
         _approvalPrompt = approvalPrompt ?? new UnavailableDirectFetchApprovalPrompt();
         _prompts = promptLoader;
         Definition = ToolDefinitionFactory.Create<WebFetchRequest, WebFetchResponse>(
-            "web_fetch",
+            "web_request",
             () => promptLoader.Get(PromptFileNames.ToolWebFetchDescription),
             ToolCategory.ExternalSearch,
             RepositoryTrustLevel.UntrustedInspection,
             ApprovalLevel.None,
-            ToolSideEffect.ReadOnly,
+            ToolSideEffect.WritesExternalData,
             options.Timeout,
             CalculateMaximumOutputBytes(options)) with
         {
-            DisplayName = "Web Fetch",
+            DisplayName = "Web Request",
+            Idempotency = ToolIdempotency.NonIdempotent,
             EnabledByDefault = false,
             RequiresOutboundConsent = true,
             Scheduling = new ToolSchedulingDescriptor
@@ -1505,12 +1601,96 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
     public override ToolDefinition Definition { get; }
 
     /// <inheritdoc />
-    public override async Task<ToolExecution<WebFetchResponse>> ExecuteAsync(
+    public override Task<ToolExecution<WebFetchResponse>> ExecuteAsync(
         WebFetchRequest input,
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
-        if (!WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference)
+        return ExecuteRequestAsync(input, context, null, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public bool IsNetworkHostAuthorized(object input, ToolInvocationContext context, string networkHost)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(networkHost);
+        if (input is not WebFetchRequest request)
+        {
+            return false;
+        }
+
+        var repositoryIdentity = OutboundConsentStore.DeriveRepositoryIdentity(context.RepositoryPath);
+        return _authorization.IsHostAuthorized(request, repositoryIdentity, networkHost);
+    }
+
+    /// <inheritdoc />
+    string? ITransientToolActivityDetail.GetTransientActivityDetail(object input, ToolExecutionContext context)
+    {
+        return _authorization.GetActivityUrl(context, (WebFetchRequest)input);
+    }
+
+    /// <inheritdoc />
+    protected override void ValidateInput(WebFetchRequest input)
+    {
+        _ = WebFetchRequestPolicy.Validate(input);
+        if (string.IsNullOrWhiteSpace(input.Reference))
+        {
+            throw new ToolArgumentValidationException("Reference is required.");
+        }
+
+        if (!WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference))
+        {
+            _ = WebFetchUrlPolicy.Normalize(input.Reference, int.MaxValue);
+        }
+    }
+
+    /// <inheritdoc />
+    protected override IReadOnlyList<string> GetNetworkHosts(WebFetchRequest input)
+    {
+        try
+        {
+            return _authorization.GetRouteHosts(input.Reference);
+        }
+        catch (WebFetchException)
+        {
+            return ["invalid-web-fetch-target"];
+        }
+    }
+
+    /// <inheritdoc />
+    protected override string? DescribeActivity(WebFetchRequest input)
+    {
+        return WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference)
+            ? "authorized web reference"
+            : "direct public URL";
+    }
+
+    /// <inheritdoc />
+    protected override Task<ToolExecution<WebFetchResponse>> ExecuteExternalWriteAsync(
+        WebFetchRequest input,
+        ToolExecutionContext context,
+        Action markDispatched,
+        CancellationToken cancellationToken = default)
+    {
+        return ExecuteRequestAsync(input, context, markDispatched, cancellationToken);
+    }
+
+    private async Task<ToolExecution<WebFetchResponse>> ExecuteRequestAsync(
+        WebFetchRequest input,
+        ToolExecutionContext context,
+        Action? markDispatched,
+        CancellationToken cancellationToken)
+    {
+        input = WebFetchRequestPolicy.Validate(input);
+        if (input.Method != "GET" && context.Invocation.IsChildAgent
+            && context.Invocation.ChildAssignmentMode != AgentRunMode.SharedWorkspace)
+        {
+            throw new UnauthorizedAccessException("Read-only child assignments cannot send non-GET requests.");
+        }
+
+        // Preserve all existing GET routes; non-GET authority is obtained independently below.
+        if (input.Method == "GET" && !WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference)
             && !_authorization.HasDirectGrant(context, input.Reference)
             && !_authorization.HasHostGrant(context, input.Reference))
         {
@@ -1582,7 +1762,9 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var authorization = _authorization.Resolve(context, input);
+        var authorization = input.Method == "GET"
+            ? _authorization.Resolve(context, input)
+            : await AuthorizeRequestAsync(input, context, cancellationToken);
         if (context.Invocation.SecurityPolicy is { } policy)
         {
             context.Invocation.PolicyBinding?.Validate(policy);
@@ -1599,10 +1781,14 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
             authorization.AuthorizedDirectUrlDigests,
             invocation: context.Invocation,
             executionTimeout: context.ExecutionTimeout is null ? null : context.GetRemainingExecutionTimeout(Definition.Timeout),
+            request: input,
+            markDispatched: input.Method == "GET" ? null : markDispatched,
             cancellationToken: cancellationToken);
 
         // Keep the model-visible content projection separate from full transport and live-activity metadata.
         var modelResult = new WebFetchModelResult(
+            response.Method,
+            response.StatusCode,
             response.Provenance.FinalUrl,
             response.Title,
             response.MediaType,
@@ -1622,60 +1808,58 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
             TransientActivityDetail: response.ActivityUrl ?? authorization.Url.AbsoluteUri);
     }
 
-    /// <inheritdoc />
-    public bool IsNetworkHostAuthorized(object input, ToolInvocationContext context, string networkHost)
+    private async Task<WebFetchAuthorization> AuthorizeRequestAsync(
+        WebFetchRequest input,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(input);
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentException.ThrowIfNullOrWhiteSpace(networkHost);
-        if (input is not WebFetchRequest request)
+        // Resolve opaque selectors without consuming GET authority or displaying protected values.
+        var generation = _authorization.BeginRequestApproval(context);
+        var activityUrl = _authorization.GetActivityUrl(context, input)
+            ?? throw new ToolExecutionException("The web reference is stale.", ToolErrorClassification.DirectAuthorizationRequired);
+        var exactUrl = WebFetchUrlPolicy.Normalize(activityUrl, int.MaxValue);
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new[] { input.Method, exactUrl.AbsoluteUri, input.Body, input.ContentType })))).ToLowerInvariant();
+        var sessionApproved = _authorization.HasRequestSessionApproval(context, digest);
+        var outcome = DirectFetchApprovalOutcome.Approved;
+        if (!sessionApproved)
         {
-            return false;
+            var approvalRequest = _authorization.CreateApprovalRequest(context, exactUrl) with
+            {
+                Method = input.Method,
+                BodyBytes = input.Body is null ? 0 : Encoding.UTF8.GetByteCount(input.Body),
+                ContentType = input.ContentType,
+                RequestDigest = digest,
+                RequestDetails = JsonSerializer.Serialize(
+                    new
+                    {
+                        input.Method,
+                        Url = exactUrl.AbsoluteUri,
+                        input.ContentType,
+                        input.Body,
+                    },
+                    ModelJsonOptions),
+            };
+            outcome = await _approvalPrompt.RequestApprovalAsync(approvalRequest, cancellationToken);
         }
 
-        var repositoryIdentity = OutboundConsentStore.DeriveRepositoryIdentity(context.RepositoryPath);
-        return _authorization.IsHostAuthorized(request, repositoryIdentity, networkHost);
-    }
-
-    /// <inheritdoc />
-    string? ITransientToolActivityDetail.GetTransientActivityDetail(object input, ToolExecutionContext context)
-    {
-        return _authorization.GetActivityUrl(context, (WebFetchRequest)input);
-    }
-
-    /// <inheritdoc />
-    protected override void ValidateInput(WebFetchRequest input)
-    {
-        if (string.IsNullOrWhiteSpace(input.Reference))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (outcome == DirectFetchApprovalOutcome.Unavailable)
         {
-            throw new ToolArgumentValidationException("Reference is required.");
+            throw new ToolExecutionException(
+                "Non-GET requests require interactive approval; no request was sent.",
+                ToolErrorClassification.DirectAuthorizationRequired);
         }
 
-        if (!WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference))
+        if (outcome is not (DirectFetchApprovalOutcome.Approved or DirectFetchApprovalOutcome.ApprovedForSession))
         {
-            _ = WebFetchUrlPolicy.Normalize(input.Reference, int.MaxValue);
+            throw new ToolExecutionException(
+                "The HTTP request was denied or cancelled; no request was sent.",
+                ToolErrorClassification.ApprovalDenied);
         }
-    }
 
-    /// <inheritdoc />
-    protected override IReadOnlyList<string> GetNetworkHosts(WebFetchRequest input)
-    {
-        try
-        {
-            return _authorization.GetRouteHosts(input.Reference);
-        }
-        catch (WebFetchException)
-        {
-            return ["invalid-web-fetch-target"];
-        }
-    }
-
-    /// <inheritdoc />
-    protected override string? DescribeActivity(WebFetchRequest input)
-    {
-        return WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference)
-            ? "authorized web reference"
-            : "direct public URL";
+        // Recheck lifecycle and consent after waiting; neither persistent GET grants nor user approval apply here.
+        return _authorization.CompleteRequestApproval(context, input, exactUrl, digest, generation, outcome, sessionApproved);
     }
 
     private static int CalculateMaximumOutputBytes(WebFetchOptions options)
@@ -1687,6 +1871,8 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
     }
 
     private sealed record WebFetchModelResult(
+        string Method,
+        int StatusCode,
         string ResolvedUrl,
         string? Title,
         string MediaType,

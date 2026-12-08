@@ -27,6 +27,10 @@ internal sealed class ChoiceModal : Modal
     private const int _maximumSearchableDetailCharacters = 4096;
     private const int _maximumCachedOptions = 128;
 
+    // A 128-KiB body can expand sixfold in JSON. Reserve another 256 Ki characters
+    // for the exact URL, content type, prompt and choice; reject larger reviews.
+    private const int _maximumReviewCharacters = (128 * 1024 * 6) + (256 * 1024);
+
     private readonly ComposerBuffer _filter;
     private readonly Dictionary<int, OptionLayout> _layoutCache = [];
     private readonly TuiResourceLimits _limits;
@@ -378,24 +382,41 @@ internal sealed class ChoiceModal : Modal
         }
     }
 
-    /// <summary>Shows the complete review using the existing scrollable details view.</summary>
-    internal void OpenReview()
+    /// <summary>Shows the complete review, or cancels when it exceeds the dedicated capacity.</summary>
+    /// <returns>Whether the complete review is available for inspection.</returns>
+    internal bool OpenReview()
     {
+        // Bound the complete document before allocating or offering approval choices.
         var selected = _matches.Length > 0 ? _matches[_selected] : default;
         var selectedDetail = selected.Label is null
             ? string.Empty
             : "\n\nSelected option: " + (selected.Group is null ? string.Empty : selected.Group + " / ") + selected.Label;
+        var characters = (long)_title.Length
+            + (_reviewDetails is null ? 0 : 2L + _reviewDetails.Length)
+            + selectedDetail.Length
+            + (selected.Details is null ? 0 : 1L + selected.Details.Length);
+        if (characters > _maximumReviewCharacters)
+        {
+            _detail = null;
+            RequestClose(null);
+            return false;
+        }
+
+        // Retain both the source item and every projected chunk, including after resize.
+        // These limits belong only to this pane, not the ordinary session transcript.
         var text = _title + (_reviewDetails is null ? string.Empty : "\n\n" + _reviewDetails) + selectedDetail
             + (selected.Details is null ? string.Empty : "\n" + selected.Details);
-        var limits = _reviewDetails is { Length: <= 16384 } ? _limits with
+        var limits = _limits with
         {
-            MaximumTranscriptBytes = Math.Max(_limits.MaximumTranscriptBytes, Encoding.UTF8.GetByteCount(text) * 4),
+            MaximumTranscriptBytes = Math.Max(_limits.MaximumTranscriptBytes, Encoding.UTF8.GetByteCount(text)),
             MaximumTranscriptLines = Math.Max(_limits.MaximumTranscriptLines, text.Length + 1),
-        } : _limits;
+            MaximumTranscriptLineCharacters = 1024,
+        };
         _details = true;
         _detail = new TranscriptView(limits) { ResolveStyle = ResolveStyle };
         _detail.Present(new PresentationBatch([new PresentationTextItem([new(text, PresentationTextRole.Default)])]));
         _detail.HandleKey(KeyEvent.Special(KeyCode.Home));
+        return true;
     }
 
     private void CopySource(string text)

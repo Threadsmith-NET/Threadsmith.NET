@@ -708,9 +708,9 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             ToggleMouse = () => _app.ToggleMouseCapture(),
             CopyRequested = Copy,
         };
-        if (request.OpenReview)
+        if (request.OpenReview && !modal.OpenReview())
         {
-            modal.OpenReview();
+            return new InteractionSelectionResult(null, IsCancelled: true);
         }
 
         // Open the selection on the UI owner with clipboard filtering enabled.

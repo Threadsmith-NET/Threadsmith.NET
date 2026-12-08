@@ -36,7 +36,7 @@ The `Tool-code_explore-OmissionsSection.md` `Items` value also includes unresolv
 
 `Tool-code_explore-ActionFollowContinuation-PartialSource.md`, `Tool-code_explore-Guidance-SourceLineRangeRetry.md`, and `Tool-code_explore-ContinuationRetryQuery.md` describe optional follow-up when omitted evidence is needed to resolve an outstanding question. The tool description and repository-inspection guidance use the same condition. The `Cursor` token remains the exact host-issued replay query, including available file digest and workspace generation.
 
-`Tool-web_search-Description.md` and `Tool-web_fetch-Description.md` explain that search-result hostnames are pre-authorized for public HTTPS fetches during the producing run, whether the model supplies an opaque reference or a raw URL. The fetch description also identifies session-approved and saved user hostnames as pre-authorized. Other direct URLs still need an existing grant or approval. The search description also lists the four canonical arguments, their limits/defaults, locale and freshness semantics, and a valid JSON invocation example. These assets describe code-enforced validation and authority; editing their wording cannot change argument bounds or grant hostname access.
+`Tool-web_search-Description.md` and `Tool-web_fetch-Description.md` explain that search-result hostnames are pre-authorized for public HTTPS fetches during the producing run, whether the model supplies an opaque reference or a raw URL. The `web_request` description preserves these grants for GET, including session-approved and saved user hostnames; other GET URLs still need an existing grant or approval. It documents method (default GET; GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS), optional UTF-8 body (128 KiB maximum), contentType (default text/plain with a body), separate non-GET Approve/ApproveSession/Deny approval with exact method/URL/body/content-type session scope and no saved-user grant, no non-GET redirect resend, and public HTTPS restrictions. The stable Tool-web_fetch filenames remain unchanged. The search description also lists the four canonical arguments, their limits/defaults, locale and freshness semantics, and a valid JSON invocation example. These assets describe code-enforced validation and authority; editing their wording cannot change argument bounds or grant hostname access.
 
 Common editing rules:
 
@@ -677,14 +677,14 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 |---|---|---|
 | `Tool-ToolInvocation-Completed.md` | Generic model-visible completion fallback for a parent tool invocation with no other result content. | `None` |
 
-#### `web_fetch` family
+#### `web_request` family (stable `Tool-web_fetch` filenames)
 
 | File | What Threadsmith uses it for | Placeholders |
 |---|---|---|
-| `Tool-web_fetch-Description.md` | Advertised description for `web_fetch`. | `None` |
+| `Tool-web_fetch-Description.md` | Advertised `web_request` methods, body limits, unchanged GET grants, exact non-GET approvals, and public HTTPS safety restrictions. | `None` |
 | `Tool-web_fetch-DirectAuthorizationInactive.md` | Recovery guidance when direct fetch authorization is inactive. | `None` |
 | `Tool-web_fetch-DirectAuthorizationUnavailable.md` | Recovery guidance when direct fetch authorization is transiently unavailable. | [`Origin`](#placeholder-origin), [`Path`](#placeholder-path), [`UrlDigest`](#placeholder-urldigest) |
-| `Tool-web_fetch-TrustBoundary.md` | Mandatory trust boundary serialized with `web_fetch` results. | `None` |
+| `Tool-web_fetch-TrustBoundary.md` | Mandatory trust boundary serialized with `web_request` results. | `None` |
 
 #### `web_search` family
 

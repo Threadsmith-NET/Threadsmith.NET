@@ -3,6 +3,7 @@ namespace Threadsmith.Tools;
 using System.Globalization;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -85,6 +86,75 @@ public sealed record WebFetchRequest
 {
     /// <summary>Opaque search/user URL reference or exact authorized public URL.</summary>
     public required string Reference { get; init; }
+
+    /// <summary>Standard HTTP method; GET retains the existing read authorization route.</summary>
+    public string Method { get; init; } = "GET";
+
+    /// <summary>Optional bounded UTF-8 request body.</summary>
+    public string? Body { get; init; }
+
+    /// <summary>Optional body media type, defaulting to text/plain.</summary>
+    public string? ContentType { get; init; }
+}
+
+/// <summary>Shared, side-effect-free validation for bounded HTTP requests.</summary>
+public static class WebFetchRequestPolicy
+{
+    private static readonly UTF8Encoding _utf8 = new(false, true);
+
+    /// <summary>Returns a normalized request without issuing or consuming authorization.</summary>
+    public static WebFetchRequest Validate(WebFetchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var method = request.Method?.ToUpperInvariant();
+        if (method is not ("GET" or "HEAD" or "POST" or "PUT" or "PATCH" or "DELETE" or "OPTIONS"))
+        {
+            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The HTTP method is unsupported.");
+        }
+
+        // Bound exact UTF-8 bytes before allocating request content.
+        if (request.Body is not null)
+        {
+            if (method is "GET" or "HEAD")
+            {
+                throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "GET and HEAD cannot contain a body.");
+            }
+
+            try
+            {
+                if (request.Body.Length > 128 * 1024 || _utf8.GetByteCount(request.Body) > 128 * 1024)
+                {
+                    throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The request body exceeds 128 KiB of UTF-8.");
+                }
+            }
+            catch (EncoderFallbackException)
+            {
+                throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The request body is not valid UTF-8 text.");
+            }
+        }
+        else if (request.ContentType is not null)
+        {
+            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "Content type requires a request body.");
+        }
+
+        // Parse headers rather than forwarding unvalidated header text.
+        string? contentType = null;
+        if (request.Body is not null)
+        {
+            if (!MediaTypeHeaderValue.TryParse(request.ContentType ?? "text/plain", out var parsed)
+                || parsed.MediaType?.Contains('*', StringComparison.Ordinal) != false
+                || parsed.Parameters.Any(parameter => string.Equals(parameter.Name, "charset", StringComparison.OrdinalIgnoreCase)
+                    && parameter.Value?.Trim('"').ToLowerInvariant() is not ("utf-8" or "utf8")))
+            {
+                throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The request content type must be valid and use UTF-8.");
+            }
+
+            parsed.CharSet = "utf-8";
+            contentType = parsed.ToString();
+        }
+
+        return request with { Method = method, ContentType = contentType };
+    }
 }
 
 /// <summary>One sanitized redirect hop containing no query data.</summary>
@@ -123,6 +193,12 @@ public sealed record WebFetchTruncation(
 /// <summary>Bounded readable response framed as untrusted external evidence.</summary>
 public sealed record WebFetchResponse
 {
+    /// <summary>Normalized HTTP request method.</summary>
+    public string Method { get; init; } = "GET";
+
+    /// <summary>Successful endpoint status code.</summary>
+    public int StatusCode { get; init; } = 200;
+
     /// <summary>Full final URL for the live tool display only; excluded from persisted and model-visible output.</summary>
     [JsonIgnore]
     public string? ActivityUrl { get; init; }
@@ -341,6 +417,12 @@ public sealed record WebFetchOptions
 
     /// <summary>Captured host authority for transport admission and every redirect.</summary>
     internal ToolInvocationContext? Invocation { get; init; }
+
+    /// <summary>Transient per-call request, never part of configured options state.</summary>
+    internal WebFetchRequest? Request { get; init; }
+
+    /// <summary>Transient admission marker called only at the non-GET send boundary.</summary>
+    internal Action? MarkDispatched { get; init; }
 }
 
 /// <summary>Thread-safe effective fetch limits that can follow the active repository.</summary>
@@ -440,6 +522,8 @@ public interface IWebContentFetcher
         IReadOnlySet<string> authorizedDirectUrlDigests,
         ToolInvocationContext? invocation = null,
         TimeSpan? executionTimeout = null,
+        WebFetchRequest? request = null,
+        Action? markDispatched = null,
         CancellationToken cancellationToken = default);
 }
 
@@ -607,6 +691,21 @@ public static class PublicIpAddressPolicy
 /// <summary>Credential-free HTTPS transport with manual redirects and connection-time IP pinning.</summary>
 public sealed class PublicHttpsWebContentTransport : IWebContentTransport
 {
+    private readonly Func<Uri, CancellationToken, Task<HttpClient>> _clientFactory;
+
+    /// <summary>Initializes a new instance of the <see cref="PublicHttpsWebContentTransport"/> class with public-endpoint pinning.</summary>
+    public PublicHttpsWebContentTransport()
+    {
+        _clientFactory = CreatePinnedClientAsync;
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="PublicHttpsWebContentTransport"/> class with owned per-hop clients for tests.</summary>
+    internal PublicHttpsWebContentTransport(Func<Uri, CancellationToken, Task<HttpClient>> clientFactory)
+    {
+        ArgumentNullException.ThrowIfNull(clientFactory);
+        _clientFactory = clientFactory;
+    }
+
     /// <inheritdoc />
     public async Task<WebFetchTransportResponse> GetAsync(
         Uri uri,
@@ -619,7 +718,8 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
         ArgumentNullException.ThrowIfNull(authorizedDirectUrlDigests);
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
-        var current = uri;
+        var fetchRequest = WebFetchRequestPolicy.Validate(options.Request ?? new WebFetchRequest { Reference = uri.AbsoluteUri });
+        var current = WebFetchUrlPolicy.Normalize(uri.AbsoluteUri, options.MaximumUrlCharacters);
         var redirects = new List<(Uri From, Uri To)>();
         for (var hop = 0; ; hop++)
         {
@@ -644,13 +744,30 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
             }
 
             // Resolve and pin a public endpoint separately for each admitted redirect hop.
-            using var client = await CreatePinnedClientAsync(current, cancellationToken);
-            using var request = new HttpRequestMessage(HttpMethod.Get, current);
+            using var client = await _clientFactory(current, cancellationToken);
+            using var request = new HttpRequestMessage(new HttpMethod(fetchRequest.Method), current);
+            if (fetchRequest.Body is not null)
+            {
+                request.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(fetchRequest.Body));
+                request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(fetchRequest.ContentType ?? "text/plain; charset=utf-8");
+            }
+
             request.Headers.UserAgent.ParseAdd("Threadsmith.NET/1.0");
             request.Headers.Accept.ParseAdd("text/html, text/plain, text/markdown, application/xhtml+xml, application/json");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (fetchRequest.Method != "GET")
+            {
+                options.MarkDispatched?.Invoke();
+            }
+
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if ((int)response.StatusCode is >= 300 and < 400)
             {
+                if (fetchRequest.Method != "GET")
+                {
+                    throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "Redirects are denied for non-GET requests.");
+                }
+
                 if (hop >= options.MaximumRedirects || response.Headers.Location is null)
                 {
                     throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "The redirect chain was missing, malformed, or exceeded its bound.");
@@ -676,6 +793,12 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
             if (!response.IsSuccessStatusCode)
             {
                 throw new WebFetchException(WebFetchFailureKind.TransportFailure, $"The public endpoint returned HTTP {(int)response.StatusCode}.");
+            }
+
+            // HEAD and explicit no-content successes never read or decode an entity body.
+            if (fetchRequest.Method == "HEAD" || response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.ResetContent)
+            {
+                return new WebFetchTransportResponse(uri, current, response.StatusCode, "text/plain", "utf-8", null, [], 0, redirects);
             }
 
             // Admit textual media before reading compressed bytes and applying the independent decoded-byte bound.
@@ -1141,9 +1264,18 @@ public sealed class WebContentFetcher : IWebContentFetcher
         IReadOnlySet<string> authorizedDirectUrlDigests,
         ToolInvocationContext? invocation = null,
         TimeSpan? executionTimeout = null,
+        WebFetchRequest? request = null,
+        Action? markDispatched = null,
         CancellationToken cancellationToken = default)
     {
-        var options = (invocation?.SecurityPolicy is { } policy ? WebFetchOptions.FromPolicy(policy) : _options.Current) with { Invocation = invocation };
+        ArgumentNullException.ThrowIfNull(uri);
+        var validatedRequest = WebFetchRequestPolicy.Validate(request ?? new WebFetchRequest { Reference = uri.AbsoluteUri });
+        var options = (invocation?.SecurityPolicy is { } policy ? WebFetchOptions.FromPolicy(policy) : _options.Current) with
+        {
+            Invocation = invocation,
+            Request = validatedRequest,
+            MarkDispatched = validatedRequest.Method == "GET" ? null : markDispatched,
+        };
         using var executionDeadline = new CancellationTokenSource(executionTimeout ?? options.Timeout, _timeProvider);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, executionDeadline.Token);
         WebFetchTransportResponse transport;
@@ -1159,12 +1291,15 @@ public sealed class WebContentFetcher : IWebContentFetcher
         try
         {
             deadline.Token.ThrowIfCancellationRequested();
-            ValidateContentSignature(transport.Body, transport.CharacterSet);
-            var encoding = ResolveEncoding(transport.CharacterSet);
+            var noContent = validatedRequest.Method == "HEAD"
+                || transport.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.ResetContent;
+            var body = noContent ? [] : transport.Body;
+            ValidateContentSignature(body, noContent ? "utf-8" : transport.CharacterSet);
+            var encoding = ResolveEncoding(noContent ? "utf-8" : transport.CharacterSet);
             string source;
             try
             {
-                source = encoding.GetString(transport.Body);
+                source = encoding.GetString(body);
             }
             catch (DecoderFallbackException exception)
             {
@@ -1173,15 +1308,24 @@ public sealed class WebContentFetcher : IWebContentFetcher
 
             // Validate decoded content against its declared media type before bounded readable-text extraction.
             deadline.Token.ThrowIfCancellationRequested();
-            ValidateDecodedContent(source, transport.MediaType);
-            (var text, var title, var truncated) = WebReadableTextExtractor.Extract(
-                source,
-                transport.MediaType,
-                options,
-                deadline.Token);
+            var text = string.Empty;
+            string? title = null;
+            var truncated = false;
+            if (!noContent)
+            {
+                ValidateDecodedContent(source, transport.MediaType);
+                (text, title, truncated) = WebReadableTextExtractor.Extract(
+                    source,
+                    transport.MediaType,
+                    options,
+                    deadline.Token);
+            }
+
             deadline.Token.ThrowIfCancellationRequested();
             return new WebFetchResponse
             {
+                Method = validatedRequest.Method,
+                StatusCode = (int)transport.StatusCode,
                 ActivityUrl = transport.FinalUri.AbsoluteUri,
                 Provenance = new WebFetchProvenance
                 {
@@ -1200,10 +1344,10 @@ public sealed class WebContentFetcher : IWebContentFetcher
                 CharacterEncoding = encoding.WebName,
                 Title = title is { Length: > 300 } ? title[..300] : title,
                 Text = text,
-                SourceDigest = Digest(transport.Body),
+                SourceDigest = Digest(body),
                 TextDigest = Digest(Encoding.UTF8.GetBytes(text)),
                 CompressedBytes = transport.CompressedBytes,
-                DecodedBytes = transport.Body.LongLength,
+                DecodedBytes = body.LongLength,
                 ExtractedCharacters = text.Length,
                 TrustBoundary = _prompts.Get(PromptFileNames.ToolWebFetchTrustBoundary),
                 Truncation = truncated

@@ -1051,23 +1051,19 @@ public abstract class Tool<TInput, TOutput> : ITool
         CancellationToken cancellationToken = default)
     {
         var result = await ExecuteAsync((TInput)input, context, cancellationToken);
-        if (result.Value is null)
-        {
-            throw new InvalidOperationException("A tool returned a null output value.");
-        }
+        return CreateEnvelope(result);
+    }
 
-        return new ToolExecutionEnvelope(
-            result.Value,
-            result.Sources,
-            result.IsTruncated,
-            ModelResultContent: result.ModelResultContent,
-            TransientActivityDetail: result.TransientActivityDetail,
-            Failure: result.Failure,
-            Images: result.Images,
-            Suspension: result.Suspension)
-        {
-            RetainedEvidenceContent = result.RetainedEvidenceContent,
-        };
+    /// <inheritdoc />
+    public async Task<ToolExecutionEnvelope> ExecuteExternalWriteAsync(
+        object input,
+        ToolExecutionContext context,
+        Action markDispatched,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(markDispatched);
+        var result = await ExecuteExternalWriteAsync((TInput)input, context, markDispatched, cancellationToken);
+        return CreateEnvelope(result);
     }
 
     /// <summary>Executes validated typed input.</summary>
@@ -1075,6 +1071,18 @@ public abstract class Tool<TInput, TOutput> : ITool
         TInput input,
         ToolExecutionContext context,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Executes a typed external write, marking dispatch before executor handoff by default.</summary>
+    /// <remarks>Adapters with their own admission must override this and defer the marker until admission completes.</remarks>
+    protected virtual Task<ToolExecution<TOutput>> ExecuteExternalWriteAsync(
+        TInput input,
+        ToolExecutionContext context,
+        Action markDispatched,
+        CancellationToken cancellationToken = default)
+    {
+        markDispatched();
+        return ExecuteAsync(input, context, cancellationToken);
+    }
 
     /// <summary>Validates type-specific invariants after JSON schema binding.</summary>
     protected abstract void ValidateInput(TInput input);
@@ -1127,6 +1135,27 @@ public abstract class Tool<TInput, TOutput> : ITool
     protected virtual IReadOnlyList<string> GetNetworkHosts(TInput input)
     {
         return [];
+    }
+
+    private static ToolExecutionEnvelope CreateEnvelope(ToolExecution<TOutput> result)
+    {
+        if (result.Value is null)
+        {
+            throw new InvalidOperationException("A tool returned a null output value.");
+        }
+
+        return new ToolExecutionEnvelope(
+            result.Value,
+            result.Sources,
+            result.IsTruncated,
+            ModelResultContent: result.ModelResultContent,
+            TransientActivityDetail: result.TransientActivityDetail,
+            Failure: result.Failure,
+            Images: result.Images,
+            Suspension: result.Suspension)
+        {
+            RetainedEvidenceContent = result.RetainedEvidenceContent,
+        };
     }
 
     private string NormalizeOptionalNullArguments(string argumentsJson)

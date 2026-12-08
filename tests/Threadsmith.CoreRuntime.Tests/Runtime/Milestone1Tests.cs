@@ -104,6 +104,67 @@ public static partial class Milestone1Tests
         Assert.Contains("future sessions", selection.Title, StringComparison.Ordinal);
     }
 
+    /// <summary>Non-GET approvals open transient request review and never offer a persistent grant.</summary>
+    [Theory]
+    [InlineData("0", DirectFetchApprovalOutcome.Denied)]
+    [InlineData("1", DirectFetchApprovalOutcome.Approved)]
+    [InlineData("2", DirectFetchApprovalOutcome.ApprovedForSession)]
+    [InlineData(null, DirectFetchApprovalOutcome.Denied)]
+    public static async Task DirectFetchApprovalInteraction_NonGetChoicesAndReviewAsync(string? selectedId, DirectFetchApprovalOutcome expected)
+    {
+        var surface = new RecordingInteractionSurface([], new InteractionSelectionResult(selectedId, IsCancelled: selectedId is null));
+        var request = new DirectFetchApprovalRequest
+        {
+            SessionId = SessionId.New(),
+            RunId = RunId.New(),
+            ToolInvocationId = ToolInvocationId.New(),
+            Origin = "https://example.com",
+            Path = "/[REDACTED]",
+            UrlDigest = new string('a', 64),
+            Method = "POST",
+            BodyBytes = 4,
+            RequestDigest = new string('b', 64),
+            RequestDetails = "{\"body\":\"test\"}",
+        };
+
+        var outcome = await DirectFetchApprovalInteraction.RequestAsync(
+            new InteractionSessionSurface(surface), request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, outcome);
+        var selection = Assert.Single(surface.SelectionRequests);
+        Assert.Equal(["Deny", "Approve", "ApproveSession"], selection.Options.Select(option => option.Label));
+        Assert.True(selection.OpenReview);
+        Assert.Equal(request.RequestDetails, selection.Details);
+        Assert.Contains("POST", selection.Title, StringComparison.Ordinal);
+        Assert.Contains("change remote state", selection.Title, StringComparison.Ordinal);
+    }
+
+    /// <summary>Missing exact request evidence cannot be approved by the interaction surface.</summary>
+    [Fact]
+    public static async Task DirectFetchApprovalInteraction_MissingNonGetReviewIsDeniedAsync()
+    {
+        // Arrange
+        var surface = new RecordingInteractionSurface([], new InteractionSelectionResult("1"));
+        var request = new DirectFetchApprovalRequest
+        {
+            SessionId = SessionId.New(),
+            RunId = RunId.New(),
+            ToolInvocationId = ToolInvocationId.New(),
+            Origin = "https://example.com",
+            Path = "/[REDACTED]",
+            UrlDigest = new string('a', 64),
+            Method = "POST",
+        };
+
+        // Act
+        var outcome = await DirectFetchApprovalInteraction.RequestAsync(
+            new InteractionSessionSurface(surface), request, TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(DirectFetchApprovalOutcome.Denied, outcome);
+        Assert.Empty(surface.SelectionRequests);
+    }
+
     /// <summary>The public command list cannot be cast back to and mutate its backing array.</summary>
     [Fact]
     public static void InteractiveCommandCatalog_All_DoesNotExposeMutableBackingArray()
@@ -2420,7 +2481,7 @@ public static partial class Milestone1Tests
                 new ToolActivityProjection(
                     ToolInvocationId.New(),
                     previousRunId,
-                    "web_fetch",
+                    "web_request",
                     "model",
                     IsCompleted: true,
                     Succeeded: false,
@@ -2450,7 +2511,7 @@ public static partial class Milestone1Tests
         Assert.Equal(0, exitCode);
         var output = writer.ToString();
         Assert.DoesNotContain("approve this URL", output, StringComparison.Ordinal);
-        Assert.DoesNotContain("Tool web_fetch", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tool web_request", output, StringComparison.Ordinal);
         Assert.Contains("Tool read_file: succeeded", output, StringComparison.Ordinal);
     }
 

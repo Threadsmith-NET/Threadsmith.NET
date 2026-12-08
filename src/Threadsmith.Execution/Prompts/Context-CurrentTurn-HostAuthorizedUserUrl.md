@@ -1,1 +1,1 @@
-Host-authorized current-user URL candidate #{{Ordinal}}: use web_fetch userUrlId '{{UserUrlId}}'.
+Host-authorized current-user URL candidate #{{Ordinal}}: use web_request with reference '{{UserUrlId}}' for GET.

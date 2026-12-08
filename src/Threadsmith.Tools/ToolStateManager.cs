@@ -257,7 +257,7 @@ public sealed class ToolStateManager : IToolStateManager
             return;
         }
 
-        var consentToolId = string.Equals(toolId, "web_fetch", StringComparison.OrdinalIgnoreCase)
+        var consentToolId = string.Equals(toolId, "web_request", StringComparison.OrdinalIgnoreCase)
             ? "web_search"
             : toolId;
         if (string.Equals(consentToolId, "web_search", StringComparison.OrdinalIgnoreCase)
@@ -336,7 +336,7 @@ public sealed class ToolStateManager : IToolStateManager
             _defaultEnabledOverrides = defaultEnabledOverrides;
             if (definition.RequiresOutboundConsent)
             {
-                if (!string.Equals(toolId, "web_fetch", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(toolId, "web_request", StringComparison.OrdinalIgnoreCase))
                 {
                     await _consentStore.RevokeAsync(toolId, _repositoryRoot, cancellationToken);
                 }

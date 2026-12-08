@@ -59,7 +59,7 @@ public sealed class OutboundConsentStore
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         lock (_gate)
         {
-            var consentToolId = string.Equals(toolId, "web_fetch", StringComparison.OrdinalIgnoreCase)
+            var consentToolId = string.Equals(toolId, "web_request", StringComparison.OrdinalIgnoreCase)
                 ? "web_search"
                 : toolId;
             return ReadCore().Any(record => record.SchemaVersion is 2 or OutboundConsentRecord.CurrentSchemaVersion

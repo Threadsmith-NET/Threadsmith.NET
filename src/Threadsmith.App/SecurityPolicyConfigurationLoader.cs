@@ -116,7 +116,7 @@ internal static class SecurityPolicyConfigurationLoader
     [
         ("tools:runProcess:defaultTimeoutSeconds", true, ["run_process"]),
         ("tools:config:csharp_script:timeout_ms", false, ["csharp_script"]),
-        ("webFetch:timeoutSeconds", true, ["web_fetch"]),
+        ("webFetch:timeoutSeconds", true, ["web_request"]),
         ("webSearch:provider:timeoutSeconds", true, ["web_search"]),
     ];
 

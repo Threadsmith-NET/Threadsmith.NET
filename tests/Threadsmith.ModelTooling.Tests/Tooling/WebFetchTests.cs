@@ -110,9 +110,9 @@ public sealed class WebFetchTests
 
         // Act
         var active = registry.GetDefinitions(producingContext.SessionId, producingContext.RunId)
-            .Any(definition => definition.Id == "web_fetch");
+            .Any(definition => definition.Id == "web_request");
         var unrelatedRunActive = registry.GetDefinitions(producingContext.SessionId, RunId.New())
-            .Any(definition => definition.Id == "web_fetch");
+            .Any(definition => definition.Id == "web_request");
         var context = CreateContext(other);
         var exception = await Assert.ThrowsAsync<WebFetchException>(() => tool.ExecuteAsync(
             new WebFetchRequest { Reference = reference },
@@ -208,7 +208,7 @@ public sealed class WebFetchTests
         Assert.Equal("https://example.com/docs", result.Value.Provenance.FinalUrl);
         using var inputSchema = JsonDocument.Parse(tool.Definition.InputSchema.JsonSchema);
         var inputProperties = inputSchema.RootElement.GetProperty("properties");
-        Assert.Equal(["reference"], inputProperties.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(["reference", "method", "body", "contentType"], inputProperties.EnumerateObject().Select(property => property.Name));
         Assert.Equal(["reference"], inputSchema.RootElement.GetProperty("required")
             .EnumerateArray()
             .Select(property => property.GetString()));
@@ -479,7 +479,7 @@ public sealed class WebFetchTests
 
         // Act
         var search = store.HasValidConsent("web_search", repository);
-        var fetch = store.HasValidConsent("web_fetch", repository);
+        var fetch = store.HasValidConsent("web_request", repository);
 
         // Assert
         Assert.False(search);
@@ -501,7 +501,7 @@ public sealed class WebFetchTests
         var store = new OutboundConsentStore(consentPath);
 
         // Act
-        var plan58Consent = store.HasValidConsent("web_fetch", repository);
+        var plan58Consent = store.HasValidConsent("web_request", repository);
         var currentMessageConsent = store.HasCurrentMessageUrlConsent(repository);
 
         // Assert
@@ -604,7 +604,7 @@ public sealed class WebFetchTests
             context.Invocation);
 
         // Act
-        var active = authority.IsActive("web_fetch", sessionId, runId);
+        var active = authority.IsActive("web_request", sessionId, runId);
         var response = await tool.ExecuteAsync(
             new WebFetchRequest { Reference = references[0].Id },
             context);
@@ -769,7 +769,7 @@ public sealed class WebFetchTests
             "repository" => context with { Invocation = context.Invocation with { RepositoryPath = Path.Combine(fixture.Path, "other") } },
             "session" => context with { SessionId = SessionId.New() },
             "run" => context with { RunId = RunId.New() },
-            "policy" => context with { Invocation = context.Invocation with { DeniedToolIds = ["web_fetch"] } },
+            "policy" => context with { Invocation = context.Invocation with { DeniedToolIds = ["web_request"] } },
             _ => context,
         };
         switch (boundary)
@@ -844,7 +844,7 @@ public sealed class WebFetchTests
         // Assert
         Assert.Equal("invalid-web-fetch-target", authority.GetUserUrlHost(first[0].Id));
         Assert.Equal(["explicit.example"], authority.GetDirectRouteHosts("https://explicit.example/docs"));
-        Assert.True(authority.IsActive("web_fetch", sessionId, secondRun));
+        Assert.True(authority.IsActive("web_request", sessionId, secondRun));
     }
 
     /// <summary>Headless/unattached prompting returns a stable authorization-required result before network work.</summary>
@@ -1076,7 +1076,7 @@ public sealed class WebFetchTests
         {
             Invocation = issuedContext.Invocation with
             {
-                DeniedToolIds = ["web_fetch"],
+                DeniedToolIds = ["web_request"],
             },
         };
 
@@ -1290,14 +1290,14 @@ public sealed class WebFetchTests
         // Assert
         Assert.Equal(WebFetchSourceKind.SearchResult, response.Value.Provenance.SourceKind);
         Assert.Equal(0, prompt.CallCount);
-        Assert.True(authority.IsActive("web_fetch", context.SessionId, context.RunId));
+        Assert.True(authority.IsActive("web_request", context.SessionId, context.RunId));
         Assert.Throws<WebFetchException>(() => authority.Resolve(context, new WebFetchRequest { Reference = consumed }));
         Assert.Throws<WebFetchException>(() => authority.Resolve(context, new WebFetchRequest { Reference = expired }));
 
         // End the run to revoke hostname authority independently of opaque-reference expiry.
         authority.RevokeRun(context.SessionId, context.RunId);
         Assert.False(authority.HasSearchHostGrant(context, "https://example.com/another"));
-        Assert.False(authority.IsActive("web_fetch", context.SessionId, context.RunId));
+        Assert.False(authority.IsActive("web_request", context.SessionId, context.RunId));
     }
 
     /// <summary>Existing run, consent/policy, and next-message invalidation removes search host grants.</summary>
@@ -1434,7 +1434,7 @@ public sealed class WebFetchTests
 
         // Assert
         Assert.True(decision.IsAllowed);
-        Assert.True(authority.IsActive("web_fetch", next.SessionId, next.RunId));
+        Assert.True(authority.IsActive("web_request", next.SessionId, next.RunId));
         Assert.Equal(expectedSource, first.Value.Provenance.SourceKind);
         Assert.Equal(expectedSource, second.Value.Provenance.SourceKind);
         Assert.Equal(1, prompt.CallCount);
@@ -1529,12 +1529,12 @@ public sealed class WebFetchTests
         Assert.Equal("run_process", root["Tools"]?["disabled"]?[0]?.GetValue<string>());
         Assert.Equal(2, root["Tools"]?["AllowedNetworkHosts"]?.AsArray().Count);
         Assert.Equal(WebFetchSourceKind.UserAllowedHost, resolved.SourceKind);
-        Assert.True(restored.IsActive("web_fetch", context.SessionId, context.RunId));
+        Assert.True(restored.IsActive("web_request", context.SessionId, context.RunId));
 
         // Remove the persisted allowlist to verify the restored authority observes live revocation.
         await File.WriteAllTextAsync(path, "{}");
         Assert.False(restored.HasHostGrant(context, "https://approved.example/page"));
-        Assert.False(restored.IsActive("web_fetch", context.SessionId, context.RunId));
+        Assert.False(restored.IsActive("web_request", context.SessionId, context.RunId));
     }
 
     /// <summary>A failed durable save cannot fall back to an unrequested temporary approval.</summary>
@@ -1783,6 +1783,8 @@ public sealed class WebFetchTests
             IReadOnlySet<string> authorizedDirectUrlDigests,
             ToolInvocationContext? invocation = null,
             TimeSpan? executionTimeout = null,
+            WebFetchRequest? request = null,
+            Action? markDispatched = null,
             CancellationToken cancellationToken = default)
         {
             CallCount++;

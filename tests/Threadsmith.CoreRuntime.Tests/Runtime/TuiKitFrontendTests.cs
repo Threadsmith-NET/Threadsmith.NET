@@ -160,6 +160,34 @@ public static class TuiKitFrontendTests
         Assert.True(backend.IsStopped);
     }
 
+    /// <summary>A review beyond the dedicated bound returns cancellation without opening approval choices.</summary>
+    [Fact]
+    public static async Task OversizedInitialReviewCancelsSelectionAsync()
+    {
+        // Arrange
+        using var backend = new ObservedBackend(80, 24);
+        await using var surface = new TuiKitSurface(BuiltInThemes.Create()[0], () => { }, backend);
+        var request = new InteractionSelectionRequest(
+            "Approve HTTP POST?", [new("approve", "Approve"), new("session", "ApproveSession")])
+        {
+            OpenReview = true,
+            Details = new string('x', 1024 * 1024),
+        };
+
+        // Act: no input is supplied; approval must not be offered.
+        await surface.RunAsync(
+            async token =>
+        {
+            var result = await surface.SelectAsync(request, token);
+
+            // Assert
+            Assert.True(result.IsCancelled);
+            Assert.Null(result.SelectedOptionId);
+        },
+            TestContext.Current.CancellationToken);
+        Assert.True(backend.IsStopped);
+    }
+
     /// <summary>Grouped choices retain stable IDs through real UI filtering, navigation, and cancellation.</summary>
     [Theory]
     [InlineData("\u001b[B\r", "beta", false)]

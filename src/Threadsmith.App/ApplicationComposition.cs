@@ -539,7 +539,7 @@ internal static class ApplicationComposition
             userUrlIntake: async (sessionId, runId, messageId, rawMessage, cancellationToken) =>
             {
                 // Respect current tool availability and any fresh-message consent requirement.
-                if (!tools.ToolStateManager.IsEnabled("web_fetch")
+                if (!tools.ToolStateManager.IsEnabled("web_request")
                     || tools.ToolStateManager.RequiresCurrentMessageUrlConsent())
                 {
                     return [];

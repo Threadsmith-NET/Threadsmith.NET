@@ -10,7 +10,7 @@ public static class WebToolActivityPresentationTests
     /// <summary>Oversized web detail retains the existing visible truncation marker.</summary>
     [Theory]
     [InlineData("web_search")]
-    [InlineData("web_fetch")]
+    [InlineData("web_request")]
     public static void Transcript_TruncatesLongWebDetail(string tool)
     {
         var detail = "https://example.com/" + new string('x', 400) + "?q=tail";

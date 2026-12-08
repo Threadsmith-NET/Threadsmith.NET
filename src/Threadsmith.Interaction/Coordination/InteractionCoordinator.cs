@@ -624,7 +624,7 @@ public sealed partial class InteractionCoordinator
                                 _displayOptions.ShowOperationDurations,
                                 _timeProvider),
                             _ when directFetchApprovalGranted => new InteractionActivity(
-                                "TOOLS: web_fetch",
+                                "TOOLS: web_request",
                                 _timeProvider.GetTimestamp(),
                                 _displayOptions.ShowOperationDurations,
                                 _timeProvider),
@@ -2387,7 +2387,7 @@ public sealed partial class InteractionCoordinator
         {
             _webFetchAuthorization.GrantDirectUrlChain(repositoryRoot, sessionId, authorizationChain);
             await _surface.WriteAsync(
-                "Authorized one exact invocation-bound URL chain for one web_fetch invocation.\n",
+                "Authorized one exact invocation-bound GET URL chain for one web_request invocation.\n",
                 PresentationTextRole.Status,
                 cancellationToken);
         }
@@ -2477,7 +2477,7 @@ public sealed partial class InteractionCoordinator
         {
             "pr_fetch" => "Fetch Pull Request contacts the selected configured PR provider using host-managed credentials when configured. PR metadata, changed files and diff content are retrieved and supplied to the model as untrusted evidence. This tool cannot post reviews or modify repositories. Grant this repository-bound consent?",
             "jira" => "Jira contacts the selected configured Jira Cloud account using a host-managed API token. The requested issue identity, summary and description are retrieved and supplied to the model as untrusted evidence. This tool cannot search, edit, comment on or transition tickets. Grant this repository-bound consent?",
-            _ => "Web Search may send query text to the configured provider. Selected results may be retrieved. An exact public HTTPS URL in your current request may be contacted only if the model invokes web_fetch; model-proposed destinations require separate inline approval. Fetched content is untrusted and supplied to the model. Grant this repository-bound consent?",
+            _ => "Web Search may send query text to the configured provider. Selected results may be retrieved. An exact public HTTPS URL in your current request may be contacted only if the model invokes web_request with GET; model-proposed destinations require separate inline approval. Fetched content is untrusted and supplied to the model. Grant this repository-bound consent?",
         };
     }
 
@@ -2485,7 +2485,7 @@ public sealed partial class InteractionCoordinator
         string rawMessage,
         CancellationToken cancellationToken)
     {
-        if (_toolStateManager?.IsEnabled("web_fetch") != true
+        if (_toolStateManager?.IsEnabled("web_request") != true
             || !_toolStateManager.RequiresCurrentMessageUrlConsent()
             || !_toolStateManager.HasCurrentMessageUrlCandidate(rawMessage))
         {
@@ -2493,13 +2493,13 @@ public sealed partial class InteractionCoordinator
         }
 
         var decision = await _surface.SelectAsync(
-            "Threadsmith may send search terms to the configured provider, retrieve selected results, and contact an exact public HTTPS URL in your current request only if the model invokes web_fetch. Model-proposed destinations require separate inline approval. Fetched content is untrusted and supplied to the model. Enable this revised repository-bound consent?",
+            "Threadsmith may send search terms to the configured provider, retrieve selected results, and contact an exact public HTTPS URL in your current request only if the model invokes web_request with GET. Model-proposed destinations require separate inline approval. Fetched content is untrusted and supplied to the model. Enable this revised repository-bound consent?",
             ["No — continue without current-message URL authority", "Yes — enable the documented one-shot route"],
             cancellationToken);
         if (decision == 1)
         {
             await _toolStateManager.GrantConsentAndEnableAsync(
-                "web_fetch",
+                "web_request",
                 retrievalDisclosureAcknowledged: true,
                 currentMessageUrlDisclosureAcknowledged: true,
                 cancellationToken: cancellationToken);

@@ -27,6 +27,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     /// </summary>
     internal const string DefaultPrompt = "Threadsmith > ";
 
+    // Shared clipboard encoding and keyboard-help content.
     private static readonly Encoding _clipboardEncoding = new UTF8Encoding(false, true);
 
     private static readonly string[] _keyHelpEntries =
@@ -53,6 +54,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         "Esc — close this help",
     ];
 
+    // Terminal services and the bounded queue feeding the UI owner.
     private readonly ITerminalBackend _backend;
     private readonly Func<CancellationToken, Task<string?>> _readClipboard;
     private readonly TuiApplication _app;
@@ -62,6 +64,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         FullMode = BoundedChannelFullMode.Wait,
     });
 
+    // UI lifetime, retained panes, and terminal presentation settings.
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly OutputPane _outputPane;
@@ -70,6 +73,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private readonly ToolStatisticsHealthIndicator _statisticsIndicator = new();
     private readonly Action _interrupt;
     private readonly bool _suppressStyles;
+
+    // Lazy workspace components use the effective startup configuration.
     private readonly Lazy<TuiKitComposer> _ordinaryWorkspace;
     private readonly Lazy<TuiKitComposer> _secondaryWorkspace;
     private readonly Lazy<TuiKitComposer> _steeringWorkspace;
@@ -78,6 +83,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private readonly Lazy<ComposerCommandCompletion> _commandCompletion;
     private readonly Lazy<ComposerAutocomplete> _commandAutocomplete;
     private readonly Lazy<AgentTabStrip> _agentTabs;
+
+    // Current layout, workspace readiness, and command-palette ownership.
     private Size _layoutSize;
     private bool _composerExpanded;
     private IToolStatisticsHealthSource? _toolStatisticsHealth;
@@ -98,6 +105,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     {
         get
         {
+            // Report disabled styling before checking color approximation.
             if (_suppressStyles || _backend.Capabilities.ColorDepth == TerminalColorDepth.None)
             {
                 return ["Theme styling is disabled by NO_COLOR or the terminal's reported color capability."];
@@ -108,6 +116,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 return [];
             }
 
+            // Identify RGB theme roles that exceed the terminal's color capability.
             var rgbRoles = _theme.Theme.Styles
                 .Where(pair => pair.Value.Foreground?.Value.StartsWith('#') == true
                     || pair.Value.Background?.Value.StartsWith('#') == true)
@@ -124,6 +133,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
     }
 
+    // Resolve the selected output and lazily constructed workspace components.
     private TranscriptView SelectedTranscript => Agents.Selected.Transcript;
 
     private TuiKitComposer OrdinaryComposer => _ordinaryWorkspace.Value;
@@ -146,12 +156,15 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         set;
     }
 
+    // Presentation settings and in-flight UI operations.
     private TuiKitStyles _styles;
     private ConfiguredTheme _theme;
     private Task? _loop;
     private Task _clipboardRead = Task.CompletedTask;
     private Task _utilityModal = Task.CompletedTask;
     private TaskCompletionSource<InteractionInput>? _read;
+
+    // Input ownership, session snapshots, and active-run state.
     private bool _pendingIdleYield;
     private bool _clipboardHintShown;
     private SessionStatusSnapshot? _status;
@@ -159,6 +172,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private InteractionActivity? _activity;
     private IReadOnlyList<InteractionActivity> _toolActivities = [];
     private ActiveInputLease? _activeInput;
+
+    // Display text, formatting caches, and lifecycle counters.
     private string _prompt = DefaultPrompt;
     private string? _submittedSteering;
     private string _notice = string.Empty;
@@ -175,6 +190,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     /// <summary>Initializes a new instance of the <see cref="TuiKitSurface"/> class.</summary>
     internal TuiKitSurface(ConfiguredTheme theme, Action interrupt, ITerminalBackend? backend = null, Func<CancellationToken, Task<string?>>? readClipboard = null, TuiResourceLimits? limits = null, IImageArtifactStore? images = null, Func<CancellationToken, Task<ClipboardCapture>>? captureClipboard = null, bool deferWorkspace = false)
     {
+        // Validate configuration and select the terminal backend.
         ArgumentNullException.ThrowIfNull(theme);
         ArgumentNullException.ThrowIfNull(interrupt);
         limits ??= new();
@@ -192,11 +208,15 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         _commandDiscovery = new(() => new TuiKitCommandDiscovery(InteractiveCommandCatalog.All, CompleteCommand, _limits));
         _commandCompletion = new(() => new ComposerCommandCompletion(Discovery));
         _commandAutocomplete = new(() => new ComposerAutocomplete(Discovery, Completion, CompleteCommand));
+
+        // Use supplied clipboard services or the platform capture implementation.
         _readClipboard = readClipboard ?? (token => ClipboardReader.ReadAsync(_limits, token));
         _imageArtifacts = images;
         _captureClipboard = captureClipboard ?? (readClipboard is null
             ? token => ClipboardReader.CaptureAsync(_limits, token)
             : async token => new ClipboardCapture(await _readClipboard(token), null));
+
+        // Reject unsupported default terminals before starting the UI.
         if (backend is null && (!_backend.IsInteractive
             || string.Equals(Environment.GetEnvironmentVariable("TERM"), "dumb", StringComparison.OrdinalIgnoreCase)))
         {
@@ -220,6 +240,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             AutoRenderNotifications = false,
             Hyperlinks = HyperlinkMode.Auto,
         };
+
+        // Bind retained widgets and route mouse input through the workspace.
         _app.Bind("title", new TextRow(() => "Threadsmith.NET", () => ResolveStyle(PresentationTextRole.TitleBarRole)));
         _app.Bind("transcript", _outputPane);
         _app.Bind("composer", _composerPane);
@@ -232,12 +254,14 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             InitializeWorkspace();
         }
 
+        // Connect focus, keyboard, paste, and overlay handling.
         _app.Focus("composer");
         _app.FocusChanged += _ => RefreshDiscovery();
         _app.KeyFilter = HandleKey;
         _app.PasteReceived += Paste;
         _app.RenderOverlay = surface =>
         {
+            // Render completion overlays only when the terminal fits the workspace.
             RefreshDiscovery();
             if (!ModalFrame.Fits(surface.Size))
             {
@@ -260,6 +284,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     ResolveStyle(PresentationTextRole.SelectionHighlight));
             }
 
+            // Keep statistics persistence failures visible above the workspace.
             if (_toolStatisticsHealth?.PersistenceDisabled == true)
             {
                 _statisticsIndicator.Render(surface, _suppressStyles);
@@ -280,6 +305,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         _app.Interrupted += _interrupt;
     }
 
+    // Gate editing and command discovery by composer, focus, and startup state.
     private ComposerPurpose CurrentPurpose => ReferenceEquals(Composer, OrdinaryComposer)
         ? ComposerPurpose.Conversation : ReferenceEquals(Composer, SecondaryComposer) ? ComposerPurpose.Secondary : ComposerPurpose.Steering;
 
@@ -291,6 +317,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     /// <inheritdoc />
     public async Task<InteractionInput> ReadComposerAsync(ComposerRequest request, CancellationToken cancellationToken = default)
     {
+        // Prepare the read and transfer image pinning when the conversation changes.
         ArgumentNullException.ThrowIfNull(request);
         var completion = new TaskCompletionSource<InteractionInput>(TaskCreationOptions.RunContinuationsAsynchronously);
         ImageArtifact[] abandoned = [];
@@ -306,6 +333,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         await EnqueueAsync(
             () =>
         {
+            // Enforce a single input owner and retire the previous session's draft images.
             if (_read is not null)
             {
                 throw new InvalidOperationException("Only one composer read may own input.");
@@ -336,6 +364,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 Composer.Text = string.Empty;
             }
 
+            // Deliver submitted steering or restore it if the run already finished.
             if (_submittedSteering is { } submitted)
             {
                 if (request.Purpose == ComposerPurpose.Steering)
@@ -351,6 +380,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 }
             }
 
+            // Activate the requested composer and invalidate stale input destinations.
             Composer.OnFocusChanged(true);
             _inputEpoch++;
             if (request.Purpose != ComposerPurpose.Conversation)
@@ -368,6 +398,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             cancellationToken);
         try
         {
+            // Release abandoned attachments before waiting for the user's input.
             if (_imageArtifacts is not null && previousSession is { } oldSession)
             {
                 foreach (var image in abandoned)
@@ -380,6 +411,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
         finally
         {
+            // Restore the ordinary composer unless the UI is shutting down.
             if (!_stop.IsCancellationRequested)
             {
                 await EnqueueAsync(
@@ -423,8 +455,11 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         return EnqueueAsync(
             () =>
         {
+            // Retain output and wake idle input when untargeted content requests it.
             Agents.Present(batch);
             _pendingIdleYield |= batch.Target is null && batch.Items.OfType<PresentationTextItem>().Any(item => item.WakeIdleInput);
+
+            // Project untargeted notifications into terminal alerts.
             if (batch.Target is null)
             {
                 foreach (var item in batch.Items.OfType<PresentationTextItem>())
@@ -456,6 +491,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     /// <inheritdoc />
     public Task PresentToolActivitiesAsync(IReadOnlyList<InteractionActivity> activities, CancellationToken cancellationToken = default)
     {
+        // Snapshot caller-owned activity data before queuing it for display.
         ArgumentNullException.ThrowIfNull(activities);
         var snapshot = activities.ToArray();
         return EnqueueAsync(() => _toolActivities = snapshot, cancellationToken);
@@ -464,6 +500,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     /// <inheritdoc />
     public async Task PresentActivityUntilAsync(InteractionActivity activity, Task operation, CancellationToken cancellationToken = default)
     {
+        // Display the activity while the associated operation is pending.
         ArgumentNullException.ThrowIfNull(activity);
         ArgumentNullException.ThrowIfNull(operation);
         await EnqueueAsync(() => _activity = activity, cancellationToken);
@@ -478,6 +515,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 await EnqueueAsync(
                     () =>
                     {
+                        // Do not clear an activity that has since replaced this one.
                         if (ReferenceEquals(_activity, activity))
                         {
                             _activity = null;
@@ -491,6 +529,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     /// <inheritdoc />
     public IActiveRunInputLease? BeginActiveRunInput(TimeProvider timeProvider)
     {
+        // Acquire exclusive ownership of active-run steering and cancellation.
         ArgumentNullException.ThrowIfNull(timeProvider);
         var lease = new ActiveInputLease(this, timeProvider);
         if (Interlocked.CompareExchange(ref _activeInput, lease, null) is not null)
@@ -505,11 +544,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     [SuppressMessage("Usage", "VSTHRD003", Justification = "Both owned tasks run without a synchronization context; disposal joins them after cancellation.")]
     public async ValueTask DisposeAsync()
     {
+        // Make disposal idempotent before stopping background work.
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
+        // Let the UI loop restore the terminal, or dispose an unstarted app directly.
         await _stop.CancelAsync();
         try
         {
@@ -530,6 +571,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
         finally
         {
+            // Release discovery resources and join outstanding clipboard and modal work.
             if (_commandAutocomplete.IsValueCreated)
             {
                 Autocomplete.Dispose();
@@ -544,6 +586,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             }
             finally
             {
+                // Release retained draft images and session resources after UI work settles.
                 if (_imageArtifacts is not null && _attachmentSession is { } owner)
                 {
                     foreach (var image in _draftImages.Concat(_failedImageSubmission?.Images ?? []).DistinctBy(image => image.Id))
@@ -561,11 +604,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     /// <summary>Runs one UI owner alongside the shared coordinator and restores the terminal.</summary>
     internal async Task RunAsync(Func<CancellationToken, Task> coordinate, CancellationToken cancellationToken)
     {
+        // Start the UI owner with a lifetime shared by the coordinator.
         ArgumentNullException.ThrowIfNull(coordinate);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         _loop = Task.Run(() => RunLoopAsync(lifetime.Token), CancellationToken.None);
         try
         {
+            // Begin coordination only after startup, and stop it if the UI exits first.
             await _started.Task.WaitAsync(lifetime.Token);
             var coordination = coordinate(lifetime.Token);
             if (await Task.WhenAny(coordination, _loop) == _loop)
@@ -588,6 +633,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
         finally
         {
+            // Cancel both owners and restore terminal resources on every exit path.
             await lifetime.CancelAsync();
             await DisposeAsync();
         }
@@ -599,6 +645,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         return EnqueueAsync(
         () =>
     {
+        // Replace theme resolution and retain any terminal color warnings in main output.
         _theme = theme;
         _styles = new TuiKitStyles(theme, _suppressStyles);
         foreach (var warning in ThemeDiagnostics)
@@ -632,6 +679,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             throw new InvalidOperationException("The workspace is already initialized.");
         }
 
+        // Materialize composer and discovery state, then expose the agent tabs.
         Composer = OrdinaryComposer;
         _ = SecondaryComposer;
         _ = SteeringComposer;
@@ -642,12 +690,14 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private async Task<InteractionSelectionResult> SelectCoreAsync(InteractionSelectionRequest request, CancellationToken cancellationToken)
     {
+        // Require a nonempty option set with stable, unique identifiers.
         ArgumentNullException.ThrowIfNull(request);
         if (request.Options.Count == 0 || request.Options.Select(option => option.Id).Distinct(StringComparer.Ordinal).Count() != request.Options.Count)
         {
             throw new ArgumentException("Selections require distinct, stable options.", nameof(request));
         }
 
+        // Adapt shared selection data to a themed terminal choice modal.
         var options = request.Options
             .Select(option => new Choice(option.Id, option.Label) { Group = option.Group, Details = option.Details })
             .ToArray();
@@ -663,6 +713,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             modal.OpenReview();
         }
 
+        // Open the selection on the UI owner with clipboard filtering enabled.
         modal.PasteRequested = () => RequestPaste(modal, () => modal.FilterText);
         Task<string?>? result = null;
         await EnqueueAsync(
@@ -674,6 +725,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             cancellationToken);
         try
         {
+            // Translate dismissal into a cancelled result.
             var selected = await (result ?? throw new InvalidOperationException("Selection did not open.")).WaitAsync(cancellationToken);
             return new InteractionSelectionResult(selected, selected is null);
         }
@@ -681,6 +733,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         {
             if (!_stop.IsCancellationRequested)
             {
+                // Close the modal even if the caller stops waiting.
                 await EnqueueAsync(() => modal.RequestClose(null), _stop.Token);
             }
         }
@@ -690,10 +743,12 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     {
         try
         {
+            // Signal readiness only after the terminal application starts.
             _app.Start();
             _started.TrySetResult();
             while (!cancellationToken.IsCancellationRequested)
             {
+                // Yield an empty idle prompt when newly presented output requests it.
                 if (_pendingIdleYield && _read is not null && ReferenceEquals(Composer, OrdinaryComposer)
                     && Composer.Text.Length == 0 && !_app.Modals.IsActive)
                 {
@@ -703,6 +758,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     }
                 }
 
+                // Rebuild the layout before processing input at the new terminal size.
                 if (_layoutSize != _backend.Size)
                 {
                     ApplyWorkspaceLayout();
@@ -710,6 +766,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     _app.RenderOnce();
                 }
 
+                // Process input and queued updates, then render at the target frame rate.
                 _app.PumpInputOnce();
                 Drain();
                 if (_app.Modals.IsActive)
@@ -723,6 +780,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
         catch (Exception exception)
         {
+            // Unblock startup waiters if the UI loop fails.
             _started.TrySetException(exception);
             throw;
         }
@@ -735,6 +793,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 update.Completion.TrySetCanceled(cancellationToken);
             }
 
+            // Close input and modals before releasing terminal ownership.
             _read?.TrySetCanceled(cancellationToken);
             ClosePalette();
             _app.Modals.Top?.RequestClose(null);
@@ -747,6 +806,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     [SuppressMessage("Usage", "VSTHRD003", Justification = "The acknowledgement is completed asynchronously by the dedicated terminal loop, never by a caller context.")]
     private async Task EnqueueAsync(Action mutation, CancellationToken cancellationToken)
     {
+        // Admit mutations through the bounded UI queue with an acknowledgement.
         var update = new Update(mutation, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
         try
         {
@@ -763,6 +823,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private void Drain()
     {
+        // Bound update processing per frame so input and rendering remain responsive.
         for (var count = 0; count < 32 && _updates.Reader.TryRead(out var update); count++)
         {
             try
@@ -781,6 +842,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private bool HandleKey(KeyEvent key)
     {
+        // Normalize terminal keys and reset double-Escape tracking for other input.
         key = TuiKitInput.Normalize(key);
         RefreshDiscovery();
         var lease = Volatile.Read(ref _activeInput);
@@ -789,6 +851,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             lease?.DisarmEscape();
         }
 
+        // Give cancellation and selection-copy handling priority over other shortcuts.
         if (key.Code == KeyCode.Character && key.Rune == 'c' && key.Modifiers == KeyModifiers.Ctrl)
         {
             if (_questionDraft is not null && lease is not null)
@@ -801,11 +864,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Let an active question consume its own input before workspace shortcuts.
         if (HandleQuestionKey(key))
         {
             return true;
         }
 
+        // Open attachment management for the ordinary conversation composer.
         if (key.Code == KeyCode.F9 && CanEdit && CurrentPurpose == ComposerPurpose.Conversation && !_app.Modals.IsActive)
         {
             if (_clipboardRead?.IsCompleted != false)
@@ -816,6 +881,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Toggle terminal-native selection independently of workspace readiness.
         if (key.Code == KeyCode.F12)
         {
             _app.ToggleMouseCapture();
@@ -823,6 +889,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Suppress workspace shortcuts while the terminal is too small or startup is blocked.
         if (!ModalFrame.Fits(_backend.Size))
         {
             return true;
@@ -833,6 +900,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Explain why image paste cannot target a modal.
         if (_app.Modals.IsActive && key.Code == KeyCode.Character && key.Rune == 'v'
             && key.Modifiers == (KeyModifiers.Ctrl | KeyModifiers.Alt))
         {
@@ -840,6 +908,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Cycle retained agent views while output has focus.
         if (key.Modifiers == KeyModifiers.Ctrl && key.Code is KeyCode.Left or KeyCode.Right
             && _app.FocusedRegion == "transcript")
         {
@@ -851,6 +920,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Show details for the selected agent without overlapping utility modals.
         if (key.Code == KeyCode.F2)
         {
             if (_utilityModal.IsCompleted)
@@ -867,6 +937,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Open keyboard help when no utility modal is pending.
         if (key.Code == KeyCode.F1)
         {
             if (_utilityModal.IsCompleted)
@@ -877,6 +948,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Capture a valid completion target before opening the command palette.
         if (key.Code == KeyCode.F3 && key.Modifiers == KeyModifiers.None)
         {
             if (_utilityModal.IsCompleted && DiscoveryEnabled
@@ -906,6 +978,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Offer retained output links for copying.
         if (key.Code == KeyCode.F8)
         {
             if (_utilityModal.IsCompleted)
@@ -916,24 +989,28 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Switch between output and the editable composer.
         if (key.Code == KeyCode.F7)
         {
             _app.Focus(_app.FocusedRegion == "composer" || !CanEdit ? "transcript" : "composer");
             return true;
         }
 
+        // Copy the focused selection or the complete draft for Ctrl+Shift+C.
         if (key.Code == KeyCode.F6 || (key.Code == KeyCode.Character && key.Rune == 'c' && key.Modifiers == (KeyModifiers.Ctrl | KeyModifiers.Shift)))
         {
             Copy(_app.FocusedRegion == "transcript" ? SelectedTranscript.SelectedText() : key.Code == KeyCode.F6 ? Composer.Buffer.Selection : Composer.Text);
             return true;
         }
 
+        // Let completion consume navigation and insertion keys before submission.
         if (Autocomplete.HandleKey(key))
         {
             lease?.DisarmEscape();
             return true;
         }
 
+        // Cancel a pending read or advance active-run double-Escape cancellation.
         if (key.Code == KeyCode.Escape && key.Modifiers == KeyModifiers.None)
         {
             if (_read is not null)
@@ -948,6 +1025,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
+        // Leave output navigation to its widget and restrict editing to the composer.
         if (!CanEdit)
         {
             return _app.FocusedRegion != "transcript";
@@ -958,6 +1036,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return false;
         }
 
+        // Handle composer-only shortcuts for clearing output and toggling thinking.
         if (key.Code == KeyCode.Character && key.Modifiers == KeyModifiers.Ctrl)
         {
             if (key.Rune == 'l')
@@ -977,6 +1056,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             }
         }
 
+        // Separate newline insertion from submission and active-run steering.
         switch (TuiKitInput.ResolveSubmit(key))
         {
             case SubmitDecision.InsertNewline:
@@ -995,6 +1075,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     return true;
                 }
 
+                // Preserve failed image submissions until recovered, discarded, or abandoned on quit.
                 var quitting = string.Equals(Composer.Text.Trim(), "/quit", StringComparison.OrdinalIgnoreCase);
                 if (_failedImageSubmission is not null && CurrentPurpose == ComposerPurpose.Conversation && !quitting)
                 {
@@ -1002,6 +1083,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     return true;
                 }
 
+                // Complete the read with the draft and its conversation attachments.
                 var input = new InteractionInput(true, Composer.Text, _stop.Token)
                 {
                     Images = CurrentPurpose == ComposerPurpose.Conversation ? _draftImages.ToArray() : [],
@@ -1025,11 +1107,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private void CommitComposerInput(string text)
     {
+        // Echo conversation input into main output before clearing the draft.
         if (ReferenceEquals(Composer, OrdinaryComposer) && text.Length > 0)
         {
             Agents.Main.Transcript.EchoInput(_prompt, text);
         }
 
+        // Record submission history and invalidate stale completion targets.
         Composer.History.Add(text);
         Composer.Text = string.Empty;
         _inputEpoch++;
@@ -1043,6 +1127,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return;
         }
 
+        // Show clipboard guidance once the workspace first becomes editable.
         if (!_clipboardHintShown && CanEdit && !_app.Modals.IsActive && ModalFrame.Fits(_backend.Size))
         {
             _clipboardHintShown = true;
@@ -1051,6 +1136,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             ])]));
         }
 
+        // Retire closed palette state before refreshing inline suggestions.
         if (_paletteModal?.IsClosed == true)
         {
             _paletteModal = null;
@@ -1062,12 +1148,14 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private void CompleteCommand(string name)
     {
+        // Require a live completion target in the focused, editable composer.
         var target = _paletteTarget ?? Autocomplete.Target;
         if (!CanEdit || target is null || _app.FocusedRegion != "composer" || !ModalFrame.Fits(_backend.Size))
         {
             return;
         }
 
+        // Apply completion without discarding a draft that exceeds input constraints.
         try
         {
             Completion.TryApply(target, Composer.Buffer, CurrentPurpose, _inputEpoch, name);
@@ -1082,6 +1170,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private void ClosePalette()
     {
+        // Close the palette and discard its captured completion target.
         _paletteModal?.RequestClose(null);
         _app.Modals.RemoveClosed();
         _paletteModal = null;
@@ -1095,6 +1184,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return;
         }
 
+        // Display full script source through the shared utility-modal lifecycle.
         var modal = new ChoiceModal("C# script", [], _limits, sourceDetail: detail)
         {
             ResolveStyle = ResolveStyle,
@@ -1106,6 +1196,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private Task ShowKeyHelpAsync(CancellationToken cancellationToken)
     {
+        // Build scrollable key help with theme and mouse-capture support.
         var modal = new KeyHelpModal("Key help - PgUp/PgDn scroll; Esc closes", _keyHelpEntries)
         {
             ResolveStyle = ResolveStyle,
@@ -1118,6 +1209,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     {
         try
         {
+            // Suspend discovery while the utility modal owns interaction.
             var result = _app.ShowAsync<string>(modal);
             RefreshDiscovery();
             _ = await result.WaitAsync(cancellationToken);
@@ -1134,6 +1226,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private async Task SelectLinkAsync(CancellationToken cancellationToken)
     {
+        // Offer only links retained in the selected transcript.
         var links = SelectedTranscript.Links;
         if (links.Count == 0)
         {
@@ -1141,6 +1234,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return;
         }
 
+        // Build a themed, filterable link picker.
         var modal = new ChoiceModal("Links: Enter copies the target; F2 shows full details", links.Select(uri => new Choice(uri.AbsoluteUri, uri.AbsoluteUri)).ToArray(), _limits)
         {
             ResolveStyle = ResolveStyle,
@@ -1153,6 +1247,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         {
             var result = _app.ShowAsync<string>(modal);
             RefreshDiscovery();
+
+            // Copy the chosen address on the UI owner after the picker closes.
             var selected = await result.WaitAsync(cancellationToken);
             if (selected is not null)
             {
@@ -1171,6 +1267,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private string ActivityText()
     {
+        // Prioritize question prompts and semantic refresh progress over routine activity.
         if (_questionDraft is not null)
         {
             return "Waiting for your answer | Esc cancel | F10 mute bell";
@@ -1183,11 +1280,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return $"{refreshFrames[refreshFrame]} {refresh.Format()}";
         }
 
+        // Show child activity when a retained agent view is selected.
         if (Agents.Selected.Snapshot is { } child)
         {
             return PrependUnseenOutput(child.Activity ?? child.State.ToString());
         }
 
+        // Prefer run notices when activity is absent, superseded, or a goal assessment.
         if (_activity?.GoalAssessmentId is not null)
         {
             return ActiveRunNotice(_notice);
@@ -1205,6 +1304,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private string FormatActivityFrame(InteractionActivity activity)
     {
+        // Reformat activity text only when the activity or spinner frame changes.
         const string frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
         var frame = (int)((Environment.TickCount64 / 250) % frames.Length);
         if (!ReferenceEquals(_formattedActivity, activity) || frame != _activityFrame)
@@ -1219,6 +1319,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private string ActiveRunNotice(string text)
     {
+        // Append steering and cancellation hints while active-run input is leased.
         if (Volatile.Read(ref _activeInput) is not null)
         {
             const string hints = "ENTER to steer; ESC-ESC to cancel";
@@ -1230,6 +1331,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private string PrependUnseenOutput(string text)
     {
+        // Prefix notices with output that arrived while the transcript was scrolled back.
         if (SelectedTranscript.NewCount == 0)
         {
             return text;
@@ -1240,17 +1342,20 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private string StatusText()
     {
+        // Hide the footer unless the session explicitly enables it.
         if (_status?.FooterEnabled != true)
         {
             return string.Empty;
         }
 
+        // Reserve footer space for the statistics health warning when present.
         var width = WorkspaceLayout.RowContent(_backend.Size).Width;
         if (_toolStatisticsHealth?.PersistenceDisabled == true)
         {
             width = Math.Max(0, width - ToolStatisticsHealthIndicator.Message.Length - 1);
         }
 
+        // Reuse formatted status until its snapshot, width, or separator changes.
         var separator = _theme.Ui.FooterSeparator;
         if (!ReferenceEquals(_status, _formattedStatus) || width != _statusWidth || separator != _statusSeparator)
         {
@@ -1270,12 +1375,14 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private void HandleControlC()
     {
+        // Before workspace initialization, Ctrl+C interrupts directly.
         if (!_workspaceInitialized)
         {
             _interrupt();
             return;
         }
 
+        // Prefer the focused selection, then fall back to the other pane's selection.
         var transcriptSelection = SelectedTranscript.SelectedText();
         var composerSelection = Composer.Buffer.Selection;
         var focusedSelection = _app.FocusedRegion == "transcript" ? transcriptSelection : composerSelection;
@@ -1287,6 +1394,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return;
         }
 
+        // Interrupt only once when neither pane has text to copy.
         if (Interlocked.Exchange(ref _interrupted, 1) == 0)
         {
             _interrupt();
@@ -1295,6 +1403,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private bool Copy(string text)
     {
+        // Require nonempty content and an interactive OSC 52 clipboard transport.
         if (text.Length == 0)
         {
             _notice = "Nothing to copy: content is empty";
@@ -1307,6 +1416,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return false;
         }
 
+        // Validate Unicode and encoded size before constructing the clipboard sequence.
         try
         {
             if (_clipboardEncoding.GetByteCount(text) > _limits.MaximumClipboardCopyBytes)
@@ -1321,6 +1431,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return false;
         }
 
+        // Write and flush the clipboard escape sequence, reporting transport failures.
         var sequence = ClipboardWriter.BuildSequence(text);
         try
         {
@@ -1339,6 +1450,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private void Paste(string text)
     {
+        // Ignore paste when the terminal cannot display an editable composer.
         Volatile.Read(ref _activeInput)?.DisarmEscape();
         if (!ModalFrame.Fits(_backend.Size))
         {
@@ -1350,6 +1462,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return;
         }
 
+        // Insert valid text and refresh completion while preserving rejected drafts.
         try
         {
             Composer.InsertText(text);
@@ -1363,6 +1476,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private void RequestPaste(Modal? modal, Func<string>? filterText = null, bool image = false)
     {
+        // Serialize clipboard reads and capture the destination's current input epoch.
         if ((modal is not null || CanEdit) && _clipboardRead.IsCompleted)
         {
             _clipboardRead = PasteClipboardAsync(modal, filterText, Composer, _inputEpoch, image, _stop.Token);
@@ -1371,10 +1485,12 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
     private async Task PasteClipboardAsync(Modal? modal, Func<string>? filterText, TuiKitComposer composer, long epoch, bool image, CancellationToken cancellationToken)
     {
+        // Capture destination identity before asynchronous clipboard access.
         var filter = filterText?.Invoke();
         var session = _attachmentSession;
         try
         {
+            // Show progress before requesting an image capture.
             if (image)
             {
                 await EnqueueAsync(
@@ -1388,6 +1504,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     cancellationToken);
             }
 
+            // Route image captures through attachment admission, otherwise retain text.
             var capture = image
                 ? await _captureClipboard(cancellationToken)
                 : new ClipboardCapture(await _readClipboard(cancellationToken), null);
@@ -1397,6 +1514,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 return;
             }
 
+            // An explicit image paste must not fall back to inserting clipboard text.
             if (image)
             {
                 await EnqueueAsync(() => _notice = "No image in clipboard; draft preserved", cancellationToken);
@@ -1429,12 +1547,15 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            // Cancellation abandons capture without changing the draft.
         }
         catch (ChannelClosedException) when (_stop.IsCancellationRequested)
         {
+            // Shutdown has already closed the UI update queue.
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or OperationCanceledException or DecoderFallbackException or InvalidOperationException or Win32Exception)
         {
+            // Report capture failures only while the UI is still available.
             if (!_stop.IsCancellationRequested)
             {
                 _app.Post(() => _notice = "Clipboard unavailable; draft preserved");
@@ -1442,8 +1563,10 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         }
     }
 
+    // Pair queued UI mutations with their caller acknowledgements.
     private readonly record struct Update(Action Mutation, TaskCompletionSource Completion);
 
+    // Adapt the shared composer to retained widget rendering and input routing.
     private sealed class ComposerPane : IWidget, IFocusable, IFocusAware, IMouseAware
     {
         private readonly TuiKitSurface _owner;
@@ -1461,11 +1584,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
         public bool HandleKey(KeyEvent key)
         {
+            // Keep composer input blocked while read-only or covered by a modal.
             if (!_owner.CanEdit || _owner._app.Modals.IsActive)
             {
                 return true;
             }
 
+            // Forward editing keys and refresh suggestions after buffer changes.
             var handled = _owner.Composer.HandleKey(key);
             _owner.RefreshDiscovery();
             return handled;
@@ -1481,11 +1606,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
         public bool HandleMouse(MouseEvent mouse)
         {
+            // Ignore composer mouse input while obscured or below minimum terminal size.
             if (_owner._app.Modals.IsActive || !ModalFrame.Fits(_owner._backend.Size))
             {
                 return true;
             }
 
+            // Handle the expand/collapse control independently of draft editability.
             var toggle = WorkspaceLayout.ComposerToggle(_owner._backend.Size);
             if (mouse.X >= toggle.Left && mouse.X < toggle.Right && mouse.Y >= toggle.Top && mouse.Y < toggle.Bottom)
             {
@@ -1500,6 +1627,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 return true;
             }
 
+            // Translate editable content clicks into composer-local coordinates.
             if (!_owner.CanEdit)
             {
                 return true;
@@ -1514,11 +1642,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
         public void Render(ISurface surface)
         {
+            // Skip rendering until the workspace has a visible composer region.
             if (!_owner._workspaceInitialized || surface.Size.Height < 1)
             {
                 return;
             }
 
+            // Draw the pane frame before creating its editable content view.
             var background = _owner.ResolveStyle(PresentationTextRole.ComposerBackgroundPaneRole);
             WorkspaceLayout.DrawFrame(surface, background);
             if (surface is not BufferSurface buffer)
@@ -1526,12 +1656,15 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 return;
             }
 
+            // Reserve first-row space for the prompt and render the styled draft.
             var view = buffer.CreateView(WorkspaceLayout.ComposerContent(surface.Size));
             var promptWidth = PromptWidth(view.Size.Width);
             _owner.Composer.FirstRowOffset = promptWidth;
             _owner.Composer.Style = _owner.ResolvePaneStyle(PresentationTextRole.Default, PresentationTextRole.ComposerBackgroundPaneRole);
             _owner.Composer.Render(view);
             _prompt.Draw(view, 0, 0, _owner._prompt, _owner.ResolvePaneStyle(PresentationTextRole.ComposerPrompt, PresentationTextRole.ComposerBackgroundPaneRole));
+
+            // Label pending attachments for the editable conversation draft.
             if (_owner.CanEdit && _owner.CurrentPurpose == ComposerPurpose.Conversation
                 && ReferenceEquals(_owner.Composer, _owner.OrdinaryComposer) && _owner._draftImages.Count > 0)
             {
@@ -1539,11 +1672,13 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 _prompt.Draw(surface, 2, 0, attachments, background);
             }
 
+            // Mark inactive composers as read-only.
             if (!_owner.CanEdit)
             {
                 _prompt.Draw(surface, 2, 0, " Read-Only ", background);
             }
 
+            // Draw the current expand/collapse affordance on the pane border.
             var toggle = WorkspaceLayout.ComposerToggle(_owner._backend.Size);
             if (toggle.Width > 0)
             {

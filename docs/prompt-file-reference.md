@@ -642,7 +642,7 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 
 | File | What Threadsmith uses it for | Placeholders |
 |---|---|---|
-| `Tool-run_process-Description.md` | Process execution guidance, shell-only executable admission, command-policy groups, pipelines, variable/environment syntax and redirection, argument quoting for shell metacharacters, host-owned execution timeouts, and preservation of unrelated changes when undoing edits or considering whole-file Git restoration. | [`ShellLanguage`](#placeholder-shelllanguage) |
+| `Tool-run_process-Description.md` | Process execution guidance, native-tool-first filesystem operations across shells with execution-output filtering permitted, shell-only executable admission, command-policy groups, pipelines, variable/environment syntax and redirection, argument quoting for shell metacharacters, host-owned execution timeouts, and preservation of unrelated changes when undoing edits or considering whole-file Git restoration. | [`ShellLanguage`](#placeholder-shelllanguage) |
 
 #### `search` family
 

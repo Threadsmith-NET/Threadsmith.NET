@@ -14,6 +14,8 @@ Threadsmith ships its host-authored, model-facing prose as UTF-8 Markdown files.
 
 `System-ImplementationValidation-Writeable.md` directs the main agent to reuse current, completed background compiler and analyzer evidence within its document, rule, and severity coverage. Additional analyzer commands need a concrete coverage gap or an explicit requirement. Filtering, truncation, and omissions remain limits; scoped results do not establish a clean project. Builds and tests serve concrete validation needs, whitespace is checked separately, and required user, repository, PR, and CI checks still apply.
 
+`System-RepositoryInspection.md` and `Tool-run_process-Description.md` require native tools for filesystem inspection and editing across every supported shell. Shell commands, pipelines, scripts, and interpreters must not substitute for those tools or bypass their permissions. Filtering output from appropriate execution workflows, such as builds or Git operations, remains permitted when every command passes policy, provided the filter does not introduce file reads as a substitute for native inspection. This is model-facing workflow guidance, not a filesystem sandbox or an extension of `read_file` permissions to shell commands; command-policy enforcement is unchanged.
+
 ## Repository and model overrides
 
 Use either of these fixed locations, outside the opened repository:
@@ -145,7 +147,7 @@ For a category-organized explanation of every file and a glossary defining what 
 | `Tool-find_symbol-Description.md` | `Threadsmith.Tools` | `prompts/Tool-find_symbol-Description.md` | Advertised description for `find_symbol`. | None |
 | `Tool-find_references-Description.md` | `Threadsmith.Tools` | `prompts/Tool-find_references-Description.md` | Advertised description for `find_references`. | None |
 | `Tool-find_implementations-Description.md` | `Threadsmith.Tools` | `prompts/Tool-find_implementations-Description.md` | Advertised description for `find_implementations`. | None |
-| `Tool-run_process-Description.md` | `Threadsmith.Tools` | `prompts/Tool-run_process-Description.md` | Process execution guidance, shell-only executable admission, command-policy groups, pipelines, variable/environment syntax and redirection, argument quoting for shell metacharacters, host-owned execution timeouts, and preservation of unrelated changes when undoing edits or considering whole-file Git restoration. | `ShellLanguage` |
+| `Tool-run_process-Description.md` | `Threadsmith.Tools` | `prompts/Tool-run_process-Description.md` | Process execution guidance, native-tool-first filesystem operations across shells with execution-output filtering permitted, shell-only executable admission, command-policy groups, pipelines, variable/environment syntax and redirection, argument quoting for shell metacharacters, host-owned execution timeouts, and preservation of unrelated changes when undoing edits or considering whole-file Git restoration. | `ShellLanguage` |
 | `Tool-datetime-Description.md` | `Threadsmith.Tools` | `prompts/Tool-datetime-Description.md` | Advertised description for `datetime`. | None |
 | `Tool-ask_user-Description.md` | `Threadsmith.Tools` | `prompts/Tool-ask_user-Description.md` | Parent-only blocking clarification guidance. | None |
 | `Tool-validate_command_policy-Description.md` | `Threadsmith.Tools` | `prompts/Tool-validate_command_policy-Description.md` | Isolated supplied-candidate validation; `ValidateCommandPolicyTool` reads it through the normal loader. | None |

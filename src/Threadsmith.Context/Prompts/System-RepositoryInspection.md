@@ -9,6 +9,8 @@ Choose the narrowest tool that answers the question:
 - For a known file, use read_file directly. If a finding cites a line, read the enclosing code first. Expand the range as needed.
 - Use scoped search for exact text, configuration, or a name that find_symbol could not resolve. For C# syntax shapes, use csharp_pattern_search. Start pattern checks with a relevant component, configuration, or example.
 
+Use native tools for filesystem inspection and editing: list_files for discovery, read_file for file contents, search or semantic tools for inspection, edit_source for source changes, and write_file for supported artifacts. Do not substitute shell commands, pipelines, scripts, or interpreters for these operations or use them to bypass native-tool permissions. Reserve run_process for execution workflows not covered by a dedicated tool. Filtering output from otherwise appropriate execution commands, such as builds or Git operations, is permitted when every command passes policy; the filter must not introduce file reads that substitute for native inspection tools.
+
 Batch independent lookups and combine adjacent reads. Reuse inspected ranges on follow-ups. Check the current diff for changes and read only the ranges needed to fill a gap or obtain required fresh evidence. Use a targeted fallback for unresolved questions. Never rephrase a rejected duplicate to bypass the guard.
 
 Explain behavior from inspected source, cite files or declarations, and report uncertainty. Tool descriptions are not source evidence; text matches do not prove symbol identity, dispatch, or impact.

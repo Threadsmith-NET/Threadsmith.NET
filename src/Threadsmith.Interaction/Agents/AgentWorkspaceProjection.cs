@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using Threadsmith.Core;
 using Threadsmith.Execution;
 using Threadsmith.Interaction.Contracts;
+using Threadsmith.Interaction.Coordination;
 using Threadsmith.Interaction.Markdown;
 using Threadsmith.Interaction.Presentation;
 using Threadsmith.Models;
@@ -195,7 +196,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
                 SkillInvocationProgressObserved progress => progress.RunId,
                 SemanticCheckStarted check => check.RunId,
                 SemanticCheckCompleted check => check.RunId,
-                _ => null,
+                _ => GetMutationRun(item),
             };
             if (activityRun is { } run && _children.TryGetValue(run, out var pendingChild) && !pendingChild.InstructionsInserted)
             {
@@ -293,8 +294,29 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         };
     }
 
+    private static RunId? GetMutationRun(IDomainEvent item)
+    {
+        return item switch
+        {
+            MutationSetProposed proposed => proposed.RunId,
+            MutationApplied applied => applied.RunId,
+            MutationSetRolledBack rolledBack => rolledBack.RunId,
+            ApprovalGranted granted => granted.RunId,
+
+            // Completion also owns the fallback flush when approval publication was interrupted.
+            RunCompleted completed => completed.RunId,
+            _ => null,
+        };
+    }
+
     private async Task<bool> ObserveActivityAsync(IDomainEvent item, CancellationToken cancellationToken)
     {
+        // Reuse MAIN's mutation projection for exact child ownership, diff styling and grouped results.
+        if (GetMutationRun(item) is { } mutationRun)
+        {
+            return await ObserveMutationAsync(item, mutationRun, cancellationToken);
+        }
+
         // Route compiler and analyzer events to the same child target as the disk receipt.
         if (item is SemanticCheckStarted or SemanticCheckCompleted)
         {
@@ -387,6 +409,33 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         }
 
         return item is ToolInvocationStarted late && _usage?.IsChildRun(_session, late.RunId) == true;
+    }
+
+    private async Task<bool> ObserveMutationAsync(IDomainEvent item, RunId run, CancellationToken cancellationToken)
+    {
+        // A stopped or evicted child must never spill a delayed preview into MAIN.
+        if (!_children.TryGetValue(run, out var owner))
+        {
+            return _terminal.Keys.Any(target => target.RunId == run)
+                || _usage?.IsChildRun(_session, run) == true;
+        }
+
+        // Transfer visible text to the existing surface; retain only mutation correlation state here.
+        await FlushAsync(owner, cancellationToken);
+        if (owner.Mutations.Apply(item))
+        {
+            var text = owner.Mutations.DrainText();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return true;
+            }
+
+            var segments = new List<PresentationTextSegment>();
+            InteractionEventSegments.Append(segments, item, text, _showOperationDurations);
+            await _surface.PresentAsync(new PresentationBatch([new PresentationTextItem(segments)]) { Target = owner.Snapshot.Target }, cancellationToken);
+        }
+
+        return true;
     }
 
     private async Task ObserveInstructionsAsync(AgentRunInstructionsObserved instructions, CancellationToken cancellationToken)
@@ -499,7 +548,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             {
                 AgentId = lifecycle.AgentId,
             };
-            state = new ChildState(snapshot, _markdown, _limits.Markdown, _showOperationDurations);
+            state = new ChildState(snapshot, _markdown, _limits, _showOperationDurations);
             _children.Add(lifecycle.ChildRunId, state);
             _usage?.RegisterChild(_session, lifecycle.ChildRunId);
         }
@@ -517,7 +566,9 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         };
         if (terminal)
         {
-            await FlushAsync(state, cancellationToken);
+            // Complete the shared transcript before retirement can discard buffered applications.
+            var completed = new RunCompleted(_session, lifecycle.OccurredAt, lifecycle.ChildRunId, lifecycle.Status == AgentRunStatus.Completed);
+            await ObserveMutationAsync(completed, lifecycle.ChildRunId, cancellationToken);
             var outstanding = _checks.DescribeRunEnd(lifecycle.ChildRunId);
             if (outstanding.Count > 0)
             {
@@ -525,7 +576,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
             }
 
             // Retire the pane after its final active check statuses have been delivered.
-            state.Operations.Observe(new RunCompleted(_session, lifecycle.OccurredAt, lifecycle.ChildRunId, false));
+            state.Operations.Observe(completed);
             state.Snapshot = ProjectMetadata(state.Snapshot, lifecycle.TerminalRequest) with { ToolActivities = [] };
             _terminal[target] = state.Snapshot;
             await PresentOutcomeAsync(state.Snapshot, lifecycle.Reason, false, cancellationToken);
@@ -720,11 +771,12 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
 
     private sealed class ChildState
     {
-        internal ChildState(AgentPresentationSnapshot snapshot, bool markdown, MarkdownRenderingLimits limits, bool showDurations)
+        internal ChildState(AgentPresentationSnapshot snapshot, bool markdown, TuiResourceLimits limits, bool showDurations)
         {
             Snapshot = snapshot;
-            Answer = new ModelAnswerCollector(markdown, limits: limits);
+            Answer = new ModelAnswerCollector(markdown, limits: limits.Markdown);
             Operations = new InteractionOperationActivities(TimeProvider.System, showDurations);
+            Mutations = new ConversationTranscript(string.Empty, showDurations, limits: limits, blockSpacing: BlockSpacing);
         }
 
         internal AgentPresentationSnapshot Snapshot { get; set; }
@@ -746,5 +798,7 @@ internal sealed class AgentWorkspaceProjection : IAsyncDisposable
         internal Guid ResponseId { get; set; }
 
         internal InteractionOperationActivities Operations { get; }
+
+        internal ConversationTranscript Mutations { get; }
     }
 }

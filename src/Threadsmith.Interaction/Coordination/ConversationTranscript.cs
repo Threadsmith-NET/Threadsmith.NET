@@ -15,7 +15,7 @@ internal sealed class ConversationTranscript
     private readonly bool _showOperationDurations;
     private readonly Func<bool> _inspectCodeExploreOutput;
     private readonly StringBuilder _text;
-    private readonly PresentationBlockSpacing _blockSpacing = new();
+    private readonly PresentationBlockSpacing _blockSpacing;
     private readonly Dictionary<(RunId RunId, int Revision), PlanSanityCheckCompleted> _planSanityChecks = [];
     private readonly Dictionary<(RunId RunId, int Revision), string> _planRiskBases = [];
     private readonly Dictionary<RunId, Dictionary<string, string>> _planStepDetailsByRun = [];
@@ -40,16 +40,19 @@ internal sealed class ConversationTranscript
     /// <param name="showOperationDurations">Whether valid authoritative durations are appended.</param>
     /// <param name="inspectCodeExploreOutput">Returns whether code_explore output should be included in future tool blocks.</param>
     /// <param name="limits">Configured transcript and presentation limits.</param>
+    /// <param name="blockSpacing">Shared visible-text boundary when composing a child transcript.</param>
     internal ConversationTranscript(
         string initialText,
         bool showOperationDurations = true,
         Func<bool>? inspectCodeExploreOutput = null,
-        TuiResourceLimits? limits = null)
+        TuiResourceLimits? limits = null,
+        PresentationBlockSpacing? blockSpacing = null)
     {
         ArgumentNullException.ThrowIfNull(initialText);
         _limits = limits ?? new();
         _limits.Validate();
         _text = new StringBuilder(initialText);
+        _blockSpacing = blockSpacing ?? new();
         _blockSpacing.Observe(initialText);
         _showOperationDurations = showOperationDurations;
         _inspectCodeExploreOutput = inspectCodeExploreOutput ?? (() => false);
@@ -82,6 +85,14 @@ internal sealed class ConversationTranscript
         ArgumentOutOfRangeException.ThrowIfNegative(startIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(startIndex, _text.Length);
         return _text.ToString(startIndex, _text.Length - startIndex);
+    }
+
+    /// <summary>Transfers projected text to a retained surface without keeping a second text history.</summary>
+    internal string DrainText()
+    {
+        var text = _text.ToString();
+        _text.Clear();
+        return text;
     }
 
     /// <summary>Applies one event through the single conversation-append boundary.</summary>

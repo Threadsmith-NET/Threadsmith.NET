@@ -273,6 +273,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     Isolation.Mode)
                 {
                     SchemaVersion = 2,
+                    RunId = mutationSet.RunId,
                 },
                 cancellationToken);
             return state.Preview;
@@ -755,6 +756,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         NormalizeRelativePath(mutation.RelativePath))
                     {
                         SchemaVersion = 3,
+                        RunId = state.MutationSet.RunId,
                         Type = mutation.Type,
                         DestinationRelativePath = mutation.DestinationRelativePath is null
                             ? null
@@ -767,7 +769,10 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 new ApprovalGranted(
                     state.MutationSet.SessionId,
                     DateTimeOffset.UtcNow,
-                    state.ApprovalId),
+                    state.ApprovalId)
+                {
+                    RunId = state.MutationSet.RunId,
+                },
                 cancellationToken);
             return new MutationCommitResult(
                 mutationSetId,
@@ -978,7 +983,10 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     state.MutationSet.SessionId,
                     DateTimeOffset.UtcNow,
                     mutationSetId,
-                    restored),
+                    restored)
+                {
+                    RunId = state.MutationSet.RunId,
+                },
                 cancellationToken);
             return new MutationRollbackResult(mutationSetId, restored, report);
         }
@@ -1237,6 +1245,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 isolationMode)
             {
                 SchemaVersion = 2,
+                RunId = staged.MutationSet.RunId,
             },
             cancellationToken);
         if (staged.MutationSet.RequiredApproval != MutationApprovalLevel.PolicyAutoApproved)
@@ -1711,7 +1720,10 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 state.MutationSet.SessionId,
                 DateTimeOffset.UtcNow,
                 state.MutationSet.MutationSetId,
-                []),
+                [])
+            {
+                RunId = state.MutationSet.RunId,
+            },
             cancellationToken);
     }
 

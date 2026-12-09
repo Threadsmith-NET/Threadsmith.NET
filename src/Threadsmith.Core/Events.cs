@@ -273,7 +273,12 @@ public sealed record ApprovalRequested(
 public sealed record ApprovalGranted(
     SessionId SessionId,
     DateTimeOffset OccurredAt,
-    ApprovalId ApprovalId) : DomainEvent(SessionId, OccurredAt);
+    ApprovalId ApprovalId) : DomainEvent(SessionId, OccurredAt)
+{
+    /// <summary>Gets the owning mutation run, or null for legacy and non-mutation approvals.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunId? RunId { get; init; }
+}
 
 /// <summary>Approval was explicitly denied.</summary>
 public sealed record ApprovalDenied(
@@ -435,7 +440,12 @@ public sealed record MutationSetProposed(
     MutationApprovalLevel RequiredApproval = MutationApprovalLevel.EntireSet,
     ApprovalId ApprovalId = default,
     WorkspaceIsolationMode IsolationMode = WorkspaceIsolationMode.TrackedInPlace)
-    : DomainEvent(SessionId, OccurredAt);
+    : DomainEvent(SessionId, OccurredAt)
+{
+    /// <summary>Gets the owning run, or null when absent from a legacy event.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunId? RunId { get; init; }
+}
 
 /// <summary>A mutation was applied.</summary>
 public sealed record MutationApplied(
@@ -445,6 +455,10 @@ public sealed record MutationApplied(
     MutationSetId MutationSetId = default,
     string? RelativePath = null) : DomainEvent(SessionId, OccurredAt)
 {
+    /// <summary>Gets the owning run, or null when absent from a legacy event.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunId? RunId { get; init; }
+
     /// <summary>Applied mutation operation.</summary>
     public MutationType Type { get; init; } = MutationType.ReplaceText;
 
@@ -457,7 +471,12 @@ public sealed record MutationSetRolledBack(
     SessionId SessionId,
     DateTimeOffset OccurredAt,
     MutationSetId MutationSetId,
-    IReadOnlyList<string> RestoredFiles) : DomainEvent(SessionId, OccurredAt);
+    IReadOnlyList<string> RestoredFiles) : DomainEvent(SessionId, OccurredAt)
+{
+    /// <summary>Gets the owning run, or null when absent from a legacy event.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunId? RunId { get; init; }
+}
 
 /// <summary>A build started.</summary>
 public sealed record BuildStarted(

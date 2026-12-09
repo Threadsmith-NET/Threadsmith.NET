@@ -54,6 +54,12 @@ public static partial class Milestone5Tests
         await using var events = new DomainEventStream();
         var projections = new InMemoryProjectionStore();
         await using var subscription = events.Subscribe(projections.ApplyAsync);
+        var observed = new ConcurrentQueue<IDomainEvent>();
+        await using var capture = events.Subscribe((item, _) =>
+        {
+            observed.Enqueue(item);
+            return Task.CompletedTask;
+        });
         await events.PublishAsync(new SessionCreated(
             repository.SessionId,
             DateTimeOffset.UtcNow,
@@ -107,6 +113,13 @@ public static partial class Milestone5Tests
             "session",
             repository.SessionId.Value.ToString("D")));
         Assert.True(projection?.Mutation?.IsRolledBack);
+
+        // Initial preview, preview toggle, commit and rollback all retain the original mutation owner.
+        Assert.Equal(2, observed.OfType<MutationSetProposed>().Count());
+        Assert.All(observed.OfType<MutationSetProposed>(), item => Assert.Equal(set.RunId, item.RunId));
+        Assert.Equal(set.RunId, Assert.Single(observed.OfType<MutationApplied>()).RunId);
+        Assert.Equal(set.RunId, Assert.Single(observed.OfType<ApprovalGranted>()).RunId);
+        Assert.Equal(set.RunId, Assert.Single(observed.OfType<MutationSetRolledBack>()).RunId);
     }
 
     /// <summary>Rollback attributes restored and removed endpoints to the host mutation.</summary>

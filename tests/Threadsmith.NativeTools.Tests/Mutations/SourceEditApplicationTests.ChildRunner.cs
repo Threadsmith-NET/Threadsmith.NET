@@ -107,6 +107,7 @@ public sealed partial class SourceEditApplicationTests
             await Task.WhenAny(review.Task, run).WaitAsync(ct);
             Assert.True(review.Task.IsCompletedSuccessfully, "The child terminated without requesting exact review.");
             var proposed = await review.Task.WaitAsync(ct);
+            Assert.Equal(assignment.ChildRunId, proposed.RunId);
             Assert.False(run.IsCompleted);
             Assert.Equal("class Example { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
             if (approve)

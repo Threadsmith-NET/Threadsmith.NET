@@ -492,6 +492,15 @@ public sealed partial class InteractionCoordinator
                         continue;
                     }
 
+                    // Review authority is session-owned even when the preview is displayed in a child pane.
+                    if (domainEvent is MutationSetProposed { RequiredApproval: not MutationApprovalLevel.PolicyAutoApproved } proposedMutation)
+                    {
+                        pendingDecisions.Add(new InteractiveDecision(
+                            proposedMutation.MutationSetId,
+                            proposedMutation.ApprovalId,
+                            proposedMutation.RequiredApproval));
+                    }
+
                     delegations.Observe(domainEvent);
                     if (agents is not null && await agents.ObserveAsync(domainEvent, token))
                     {
@@ -809,12 +818,6 @@ public sealed partial class InteractionCoordinator
                     {
                         case ContextAssembled assembled:
                             latestContextInspection = assembled.Inspection;
-                            break;
-                        case MutationSetProposed proposed when proposed.RequiredApproval != MutationApprovalLevel.PolicyAutoApproved:
-                            pendingDecisions.Add(new InteractiveDecision(
-                                proposed.MutationSetId,
-                                proposed.ApprovalId,
-                                proposed.RequiredApproval));
                             break;
                         case RunSteeringPaused paused:
                             readySteeringPauses.Add(paused);

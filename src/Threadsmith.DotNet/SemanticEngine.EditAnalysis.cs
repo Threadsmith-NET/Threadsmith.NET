@@ -27,7 +27,7 @@ public sealed partial class SemanticEngine
     private readonly Dictionary<ProjectId, EditProjectBasis> _editDiagnosticBases = [];
     private readonly LinkedList<ProjectId> _compilerOriginOrder = [];
     private readonly HashSet<ProjectId> _editedProjects = [];
-    private readonly HashSet<string> _editedDocumentPaths = new(StringComparerForCurrentPlatform());
+    private readonly HashSet<string> _editedDocumentPaths = [with(StringComparerForCurrentPlatform())];
     private EditCandidate? _editCandidate;
     private long _editDiagnosticPasses;
     private long _editCandidatePromotions;
@@ -143,6 +143,7 @@ public sealed partial class SemanticEngine
                 .GroupBy(endpoint => Path.GetFullPath(endpoint.RelativePath, repositoryPath), StringComparerForCurrentPlatform())
                 .Select(group => group.FirstOrDefault(endpoint => endpoint.AfterSha256 is not null) ?? group.First())
                 .ToArray();
+
             foreach (var endpoint in semanticEndpoints)
             {
                 var path = Path.GetFullPath(endpoint.RelativePath, repositoryPath);
@@ -189,7 +190,7 @@ public sealed partial class SemanticEngine
             if (_editOptions.Analyzers.Enabled)
             {
                 // Recheck earlier applied documents against this final snapshot as well.
-                documents.UnionWith(_editedDocumentPaths.SelectMany(path => source.GetDocumentIdsWithFilePath(path))
+                documents.UnionWith(GetEditAnalyzerDocumentIds(source, _editedDocumentPaths)
                     .Where(id => scope.Contains(id.ProjectId)));
             }
 
@@ -232,9 +233,21 @@ public sealed partial class SemanticEngine
         lock (_gate)
         {
             // Close admission on the observed deadline or a generation change.
-            return !IsEditCandidateCurrent(candidate)
-                ? candidate.Result with { Obsolete = true }
-                : observedCompletion ? candidate.Result : candidate.Result with { Pending = true };
+            if (!IsEditCandidateCurrent(candidate))
+            {
+                // Close admission on the observed deadline or a generation change.
+                return candidate.Result with { Obsolete = true };
+            }
+            else if (observedCompletion)
+            {
+                // Close admission on the observed deadline or a generation change.
+                return candidate.Result;
+            }
+            else
+            {
+                // Close admission on the observed deadline or a generation change.
+                return candidate.Result with { Pending = true };
+            }
         }
     }
 
@@ -357,14 +370,14 @@ public sealed partial class SemanticEngine
             }
 
             // Rebuild committed-only coverage from verified endpoints in the replacement graph.
-            var documents = previous.AppliedEndpoints.Keys.SelectMany(path => _solution.GetDocumentIdsWithFilePath(path)).ToHashSet();
+            var documents = GetEditAnalyzerDocumentIds(_solution, previous.AppliedEndpoints.Keys).ToHashSet();
             var scoped = previous.ScopedProjectRefresh;
             var projectScoped = scoped?.Generation == _solutionGeneration;
             var omissions = GraphReplacementOmissions.Skip(projectScoped ? 1 : 0).ToList();
             var (projects, projectsOmitted) = scoped is not null && projectScoped
                 ? GetEditProjectScope(_solution, documents.Select(id => id.ProjectId).Concat(scoped.ChangedProjects), omissions)
                 : (_solution.ProjectIds.ToArray(), 0);
-            documents.UnionWith(_editedDocumentPaths.SelectMany(path => _solution.GetDocumentIdsWithFilePath(path))
+            documents.UnionWith(GetEditAnalyzerDocumentIds(_solution, _editedDocumentPaths)
                 .Where(id => projects.Contains(id.ProjectId)));
             replacement = new(
                 previous.Command,
@@ -401,6 +414,14 @@ public sealed partial class SemanticEngine
         }
 
         _ = RunEditChecksAsync(replacement, Timeout.InfiniteTimeSpan, CancellationToken.None);
+    }
+
+    /// <summary>Resolves edited paths to source documents in the captured graph, excluding configuration and additional inputs.</summary>
+    internal static IEnumerable<DocumentId> GetEditAnalyzerDocumentIds(Solution solution, IEnumerable<string> paths)
+    {
+        // Roslyn's path index also contains analyzer-config and additional documents, which have no source syntax tree.
+        return paths.SelectMany(path => solution.GetDocumentIdsWithFilePath(path))
+            .Where(id => solution.GetDocument(id) is not null);
     }
 
     private async Task<bool> RunEditChecksAsync(EditCandidate candidate, TimeSpan allowance, CancellationToken cancellationToken)
@@ -809,14 +830,40 @@ public sealed partial class SemanticEngine
         }
 
         // Reuse either cached slot only when its dependent version matches the requested snapshot.
-        var before = basis?.Baseline.Version == baselineVersion ? basis.Baseline.Evidence
-            : basis?.Candidate.Version == baselineVersion ? basis.Candidate.Evidence
-            : await GetEditProjectFindingsAsync(baselineProject, candidate.RepositoryPath, null, token);
+        SemanticEngine.EditDiagnosticEvidence before;
+        if (basis?.Baseline.Version == baselineVersion)
+        {
+            before = basis.Baseline.Evidence;
+        }
+        else if (basis?.Candidate.Version == baselineVersion)
+        {
+            before = basis.Candidate.Evidence;
+        }
+        else
+        {
+            before = await GetEditProjectFindingsAsync(baselineProject, candidate.RepositoryPath, null, token);
+        }
+
         var version = await project.GetDependentVersionAsync(token);
-        var after = baselineVersion == version ? before
-            : basis?.Baseline.Version == version ? basis.Baseline.Evidence
-            : basis?.Candidate.Version == version ? basis.Candidate.Evidence
-            : await GetEditProjectFindingsAsync(project, candidate.RepositoryPath, before, token);
+
+        Threadsmith.DotNet.SemanticEngine.EditDiagnosticEvidence after;
+        if (baselineVersion == version)
+        {
+            after = before;
+        }
+        else if (basis?.Baseline.Version == version)
+        {
+            after = basis.Baseline.Evidence;
+        }
+        else if (basis?.Candidate.Version == version)
+        {
+            after = basis.Candidate.Evidence;
+        }
+        else
+        {
+            after = await GetEditProjectFindingsAsync(project, candidate.RepositoryPath, before, token);
+        }
+
         var beforeCounts = CountEditFindings(before.Findings.Where(item => item.Diagnostic.Severity == Core.DiagnosticSeverity.Error));
         var afterCounts = CountEditFindings(after.Findings.Where(item => item.Diagnostic.Severity == Core.DiagnosticSeverity.Error));
         initial ??= !candidate.PreviouslyEdited.Contains(id) && !before.Truncated ? CountEditFindings(before.Findings) : null;
@@ -838,11 +885,22 @@ public sealed partial class SemanticEngine
                 preceding[finding.Fingerprint]--;
             }
 
-            return finding with
+            if (knownInitial)
             {
-                New = !unchanged && !before.Truncated,
-                Diagnostic = finding.Diagnostic with { Origin = initial is null ? "unknown" : knownInitial ? "initial" : "introduced" },
-            };
+                return finding with
+                {
+                    New = !unchanged && !before.Truncated,
+                    Diagnostic = finding.Diagnostic with { Origin = initial is null ? "unknown" : "initial" },
+                };
+            }
+            else
+            {
+                return finding with
+                {
+                    New = !unchanged && !before.Truncated,
+                    Diagnostic = finding.Diagnostic with { Origin = initial is null ? "unknown" : "introduced" },
+                };
+            }
         }).ToArray();
 
         // Record evidence limits alongside the full counts used for admission.
@@ -868,7 +926,8 @@ public sealed partial class SemanticEngine
             after.Truncated,
             omissions,
             new(new(baselineVersion, before), new(version, after)),
-            initial) { NewWarnings = projected.Count(item => item.New && item.Diagnostic.Severity == Core.DiagnosticSeverity.Warning) };
+            initial)
+        { NewWarnings = projected.Count(item => item.New && item.Diagnostic.Severity == Core.DiagnosticSeverity.Warning) };
     }
 
     private async Task<EditDiagnosticEvidence> GetEditProjectFindingsAsync(Project project, string repositoryPath, EditDiagnosticEvidence? before, CancellationToken token)
@@ -965,11 +1024,17 @@ public sealed partial class SemanticEngine
         return new([.. retained], errors, warnings, compilerErrors, filtered, errors + warnings > retained.Count);
     }
 
-    private static int EditFindingPriority(EditFinding finding) => finding.Diagnostic.Severity == Core.DiagnosticSeverity.Error ? 0
+    private static int EditFindingPriority(EditFinding finding)
+    {
+        return finding.Diagnostic.Severity == Core.DiagnosticSeverity.Error ? 0
         : finding.Diagnostic.Severity == Core.DiagnosticSeverity.Warning ? finding.New ? 1 : 2
         : finding.New ? 3 : 4;
+    }
 
-    private static IOrderedEnumerable<EditFinding> OrderEditFindings(IEnumerable<EditFinding> findings) => findings.OrderBy(EditFindingPriority);
+    private static IOrderedEnumerable<EditFinding> OrderEditFindings(IEnumerable<EditFinding> findings)
+    {
+        return findings.OrderBy(EditFindingPriority);
+    }
 
     private int EditDiagnosticRetentionLimit => _editOptions.MaximumRetainedDiagnostics == 0 ? int.MaxValue : _editOptions.MaximumRetainedDiagnostics;
 
@@ -979,8 +1044,10 @@ public sealed partial class SemanticEngine
 
     private SourceEditDiagnostic[] MergeEditDiagnostics(IEnumerable<SourceEditDiagnostic> compiler, IEnumerable<SourceEditDiagnostic> analyzers)
     {
-        return [.. compiler.Concat(analyzers).OrderBy(item => item.Severity == Core.DiagnosticSeverity.Error ? 0 : item.Severity == Core.DiagnosticSeverity.Warning ? 1 : 2)
-            .ThenBy(item => item.Origin == "introduced" ? 0 : 1).Take(EditDiagnosticReportLimit)];
+        return [
+            .. compiler.Concat(analyzers).OrderBy(item => item.Severity == Core.DiagnosticSeverity.Error ? 0 : item.Severity == Core.DiagnosticSeverity.Warning ? 1 : 2)
+            .ThenBy(item => item.Origin == "introduced" ? 0 : 1).Take(EditDiagnosticReportLimit),
+        ];
     }
 
     private static string BoundEditText(string value, int maximum)

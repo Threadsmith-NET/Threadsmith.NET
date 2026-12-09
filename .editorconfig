@@ -383,6 +383,28 @@ dotnet_diagnostic.VSTHRD100.severity = error
 dotnet_diagnostic.VSTHRD200.severity = error
 
 # ---------------------------------------------------------------------------
+# SonarAnalyzer.CSharp: prefer existing Microsoft analyzer equivalents
+# ---------------------------------------------------------------------------
+
+# Compared against SonarAnalyzer.CSharp 10.38.0.16364. Disable only the Sonar
+# diagnostic, not its Microsoft counterpart or the rest of the Sonar rules.
+# IDE0044, IDE0037 and CA1822 are already errors above; CA2013 and CA2200
+# are enabled as warnings by the .NET 11 SDK.
+# Similar titles alone are not enough: retain rules with additional coverage
+# or a Microsoft counterpart that is not currently enforced.
+
+# S2325: stateless members should be static -> CA1822.
+dotnet_diagnostic.S2325.severity = none
+# S2933: constructor-only field assignments should be readonly -> IDE0044.
+dotnet_diagnostic.S2933.severity = none
+# S2995: do not use ReferenceEquals with value types -> CA2013.
+dotnet_diagnostic.S2995.severity = none
+# S3441: infer redundant anonymous-type property names -> IDE0037.
+dotnet_diagnostic.S3441.severity = none
+# S3445: preserve the stack trace when rethrowing -> CA2200.
+dotnet_diagnostic.S3445.severity = none
+
+# ---------------------------------------------------------------------------
 # Intentional scope-specific exceptions
 # ---------------------------------------------------------------------------
 

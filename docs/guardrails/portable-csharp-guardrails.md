@@ -317,4 +317,12 @@ G-1 owns nullable analysis and the test-project exception for null suppression.
 ### G-29: Test class and file naming
 Name test classes `{Subject}Tests` and files `{Subject}Tests.cs`, where the subject is the class, feature, or contract under test. Name dummy/stub files by role, such as `Dummy{Thing}.cs`, `Stub{Thing}.cs`, or `Test{Thing}.cs`.
 
+## Formatting
+
+### F-1 Readibility
+All c# code should be formatted for readability.
+- In functions/methods > 10 lines, ensure that code is broken into logical groups
+- Each logical group is separate by a blank line AND a clear, concise comment describing the purpose of the block
+- Examples of logical block include but are not limited to: conditionals, blocks of variable declarations, try/catch/finally blocks, larger LINQ or conditional expressions, loops, etc.
+
 ---

@@ -46,8 +46,8 @@ The shipped defaults are:
 
 | Role | Instruction focus |
 |---|---|
-| `explorer` | Answer concrete codebase questions: locate implementations, trace execution or data flow, identify relevant files and contracts, or gather evidence for planning. Return source references and uncertainties. This is the default; use implementer to plan changes and specialist reviewers for their review tasks. |
-| `implementer` | Act as an Implementation Planner: inspect the codebase and dependencies, then produce a comprehensive change plan in ASD-STE100 Simplified Technical English (STE). Reuse existing patterns and code; report missing information rather than assume it. |
+| `explorer` | No edits or writes. Use `toolAccess:"readOnly"` for inspection, or `toolAccess:"inherit"` for non-mutating `run_process` investigation under the parent's permissions. Answer concrete codebase questions: locate implementations, trace execution or data flow, identify relevant files and contracts, or gather evidence for planning. Return source references and uncertainties. This is the default; use implementer to plan or implement changes and specialist reviewers for their review tasks. |
+| `implementer` | Explicitly assign a plan only with `toolAccess:"readOnly"`, or a subset of changes and files to implement with `toolAccess:"inherit"`. Reuse existing patterns; report changes, actual validation, and limits in ASD-STE100 Simplified Technical English (STE). The parent must prevent overlapping file edits across itself and all children. |
 | `securityReviewer` | Review security risks and possible mitigations. |
 | `testReviewer` | Review test coverage and useful assertions. |
 | `performanceReviewer` | Review performance behavior and possible measurements. |

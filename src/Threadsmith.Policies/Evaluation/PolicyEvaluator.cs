@@ -17,6 +17,8 @@ public static class PolicyEvaluator
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(facts);
         matcher ??= DefaultMatcher;
+
+        // Keep matching and rule resolution inside the fail-closed boundary.
         try
         {
             if (facts.Platform != snapshot.Platform || facts.Shell != snapshot.Shell)
@@ -43,50 +45,7 @@ public static class PolicyEvaluator
                     []);
             }
 
-            // Apply explicit overrides before checking ordinary-rule agreement and required machine matches.
-            var remaining = matching;
-            if (matching.Any(rule => !rule.Overrides.IsEmpty))
-            {
-                var replaced = matching.SelectMany(rule => rule.Overrides).ToHashSet(StringComparer.Ordinal);
-                remaining = [.. matching.Where(rule => !replaced.Contains(rule.Id))];
-            }
-
-            if (remaining.Length == 0 && (!snapshot.AlwaysAskForUncoveredCommands || matching.Length != 0))
-            {
-                return Denied(PolicyReasons.Unmatched);
-            }
-
-            if (remaining.Any(rule => rule.Policy != remaining[0].Policy))
-            {
-                return Denied(PolicyReasons.Conflict);
-            }
-
-            if (snapshot.RequireEnforcedMatch && constraints.Length == 0)
-            {
-                return Denied(PolicyReasons.ClosedSet);
-            }
-
-            // Tighten the agreed outcome with machine constraints before deriving identity and approval choices.
-            var outcome = remaining.Length == 0 ? PolicyOutcome.ApprovalRequiredSession : remaining[0].Policy;
-            foreach (var constraint in constraints)
-            {
-                if (Rank(constraint.Policy) > Rank(outcome))
-                {
-                    outcome = constraint.Policy;
-                }
-            }
-
-            ImmutableArray<string> ids = [.. remaining.Concat(constraints).Select(rule => rule.Id).Order(StringComparer.Ordinal)];
-            var fingerprint = PolicyJson.Fingerprint(new { snapshot.Fingerprint, ids, outcome });
-            var choices = Choices(outcome);
-            return new PolicyDecision(
-                outcome != PolicyOutcome.AlwaysDeny,
-                outcome is not (PolicyOutcome.Allow or PolicyOutcome.AlwaysDeny),
-                outcome == PolicyOutcome.AlwaysDeny ? PolicyReasons.ExplicitDenial : PolicyReasons.Matched,
-                outcome,
-                ids,
-                fingerprint,
-                choices);
+            return ResolveMatches(snapshot, matching, constraints);
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidDataException or RegexMatchTimeoutException or NotSupportedException)
         {
@@ -95,25 +54,87 @@ public static class PolicyEvaluator
     }
 
     /// <summary>Returns the exact host-permitted choices for an outcome.</summary>
-    public static ImmutableArray<PolicyApprovalChoice> Choices(PolicyOutcome outcome) => outcome switch
+    public static ImmutableArray<PolicyApprovalChoice> Choices(PolicyOutcome outcome)
     {
-        PolicyOutcome.ApprovalAlwaysRequired => [PolicyApprovalChoice.Once, PolicyApprovalChoice.Deny],
-        PolicyOutcome.ApprovalRequiredSession => [PolicyApprovalChoice.Once, PolicyApprovalChoice.Session, PolicyApprovalChoice.Deny],
-        PolicyOutcome.ApprovalRequired => [PolicyApprovalChoice.Once, PolicyApprovalChoice.Session, PolicyApprovalChoice.Always, PolicyApprovalChoice.Deny],
-        _ => [],
-    };
+        return outcome switch
+        {
+            PolicyOutcome.ApprovalAlwaysRequired => [PolicyApprovalChoice.Once, PolicyApprovalChoice.Deny],
+            PolicyOutcome.ApprovalRequiredSession => [PolicyApprovalChoice.Once, PolicyApprovalChoice.Session, PolicyApprovalChoice.Deny],
+            PolicyOutcome.ApprovalRequired => [PolicyApprovalChoice.Once, PolicyApprovalChoice.Session, PolicyApprovalChoice.Always, PolicyApprovalChoice.Deny],
+            _ => [],
+        };
+    }
 
-    private static bool MatchesValidated(IPolicyMatcher matcher, ImmutableArray<PolicyMatcher> nodes, CommandFacts facts) =>
-        matcher is PolicyMatcherCatalog catalog ? catalog.MatchesValidated(nodes, facts) : matcher.Matches(nodes, facts);
-
-    private static int Rank(PolicyOutcome outcome) => outcome switch
+    private static PolicyDecision ResolveMatches(PolicySnapshot snapshot, PolicyRule[] matching, PolicyRule[] constraints)
     {
-        PolicyOutcome.AlwaysDeny => 4,
-        PolicyOutcome.ApprovalAlwaysRequired => 3,
-        PolicyOutcome.ApprovalRequiredSession => 2,
-        PolicyOutcome.ApprovalRequired => 1,
-        _ => 0,
-    };
+        // Remove explicitly overridden ordinary rules before checking agreement.
+        var remaining = matching;
+        if (matching.Any(rule => !rule.Overrides.IsEmpty))
+        {
+            var replaced = matching.SelectMany(rule => rule.Overrides).ToHashSet(StringComparer.Ordinal);
+            remaining = [.. matching.Where(rule => !replaced.Contains(rule.Id))];
+        }
 
-    private static PolicyDecision Denied(string reason) => new(false, false, reason, null, [], string.Empty, []);
+        // Require ordinary permission or uncovered approval, agreement, and any mandatory machine match.
+        if (remaining.Length == 0 && (!snapshot.AlwaysAskForUncoveredCommands || matching.Length != 0))
+        {
+            return Denied(PolicyReasons.Unmatched);
+        }
+
+        if (remaining.Any(rule => rule.Policy != remaining[0].Policy))
+        {
+            return Denied(PolicyReasons.Conflict);
+        }
+
+        if (snapshot.RequireEnforcedMatch && constraints.Length == 0)
+        {
+            return Denied(PolicyReasons.ClosedSet);
+        }
+
+        return CreateMatchedDecision(snapshot, remaining, constraints);
+    }
+
+    private static PolicyDecision CreateMatchedDecision(PolicySnapshot snapshot, PolicyRule[] remaining, PolicyRule[] constraints)
+    {
+        // Machine constraints can only tighten the ordinary or uncovered outcome.
+        var outcome = constraints.Aggregate(
+            remaining.Length == 0 ? PolicyOutcome.ApprovalRequiredSession : remaining[0].Policy,
+            static (current, constraint) => Rank(constraint.Policy) > Rank(current) ? constraint.Policy : current);
+
+        // Bind the decision identity and approval choices to the final rules and outcome.
+        ImmutableArray<string> ids = [.. remaining.Concat(constraints).Select(rule => rule.Id).Order(StringComparer.Ordinal)];
+        var fingerprint = PolicyJson.Fingerprint(new { snapshot.Fingerprint, ids, outcome });
+        var choices = Choices(outcome);
+
+        return new PolicyDecision(
+            outcome != PolicyOutcome.AlwaysDeny,
+            outcome is not (PolicyOutcome.Allow or PolicyOutcome.AlwaysDeny),
+            outcome == PolicyOutcome.AlwaysDeny ? PolicyReasons.ExplicitDenial : PolicyReasons.Matched,
+            outcome,
+            ids,
+            fingerprint,
+            choices);
+    }
+
+    private static bool MatchesValidated(IPolicyMatcher matcher, ImmutableArray<PolicyMatcher> nodes, CommandFacts facts)
+    {
+        return matcher is PolicyMatcherCatalog catalog ? catalog.MatchesValidated(nodes, facts) : matcher.Matches(nodes, facts);
+    }
+
+    private static int Rank(PolicyOutcome outcome)
+    {
+        return outcome switch
+        {
+            PolicyOutcome.AlwaysDeny => 4,
+            PolicyOutcome.ApprovalAlwaysRequired => 3,
+            PolicyOutcome.ApprovalRequiredSession => 2,
+            PolicyOutcome.ApprovalRequired => 1,
+            _ => 0,
+        };
+    }
+
+    private static PolicyDecision Denied(string reason)
+    {
+        return new(false, false, reason, null, [], string.Empty, []);
+    }
 }

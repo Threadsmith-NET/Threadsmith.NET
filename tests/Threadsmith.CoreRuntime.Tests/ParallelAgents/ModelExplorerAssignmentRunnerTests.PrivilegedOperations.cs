@@ -22,7 +22,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     /// <summary>Real artifact and process tools retain child scope, approval and executable policy.</summary>
     [Theory]
     [Trait("Category", "Integration")]
-    [InlineData("explorer")]
+    [InlineData("implementer")]
     [InlineData("Custom.Writer")]
     public async Task ToolAuthority_RealArtifactAndProcessRespectPermissions(string agentId)
     {
@@ -47,7 +47,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             var customCatalog = new StubAgentCatalog();
             customCatalog.Packages[agentId] = package;
             using var shippedCatalog = new AgentCatalog([new(SkillScope.Maintained, Path.Combine(AppContext.BaseDirectory, "agents"), "application:agents", IsMaintained: true)], Path.Combine(root, "agent-policy.json"));
-            IAgentCatalog catalog = agentId == "explorer" ? shippedCatalog : customCatalog;
+            IAgentCatalog catalog = agentId == "implementer" ? shippedCatalog : customCatalog;
             package = await catalog.ResolveAsync(new(agentId), ct);
             var policy = CreateOperationPolicy(root, shell);
             var artifact = Path.Combine(root, "report.md");

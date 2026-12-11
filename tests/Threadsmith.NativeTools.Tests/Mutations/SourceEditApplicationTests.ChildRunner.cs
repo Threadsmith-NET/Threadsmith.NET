@@ -16,7 +16,7 @@ public sealed partial class SourceEditApplicationTests
     /// <summary>A delegated model reaches real exact review and receives a transactional edit receipt.</summary>
     [Theory]
     [Trait("Category", "Integration")]
-    [InlineData("explorer", true)]
+    [InlineData("implementer", true)]
     [InlineData("Custom.Editor", true)]
     [InlineData("Custom.Editor", false)]
     public async Task ChildScope_ModelRunnerUsesRealEditorAndExactReview(string agentId, bool approve)
@@ -39,7 +39,7 @@ public sealed partial class SourceEditApplicationTests
             Requirements = new() { MinimumHostVersion = "1.0.0", MaximumHostVersion = "1.999.999", OptionalTools = ["edit_source"], InheritAvailableTools = true },
         };
         using var shippedCatalog = new AgentCatalog([new(SkillScope.Maintained, Path.Combine(AppContext.BaseDirectory, "agents"), "application:agents", IsMaintained: true)], Path.Combine(fixture.Repository, "agent-policy.json"));
-        IAgentCatalog catalog = agentId == "explorer" ? shippedCatalog : new ChildEditCatalog(package);
+        IAgentCatalog catalog = agentId == "implementer" ? shippedCatalog : new ChildEditCatalog(package);
         package = await catalog.ResolveAsync(new(agentId), ct);
         var profile = new ModelProfile
         {

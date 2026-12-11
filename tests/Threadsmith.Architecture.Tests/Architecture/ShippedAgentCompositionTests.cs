@@ -48,10 +48,13 @@ public sealed class ShippedAgentCompositionTests
                 var bytes = await File.ReadAllBytesAsync(Path.Combine(candidate.Provenance.PackageRoot, "persona.md"), cancellationToken);
                 Assert.Equal(SHA256.HashData(bytes), SHA256.HashData(Encoding.UTF8.GetBytes(snapshot.Persona)));
 
-                // Only non-review agents can request source edits in the shipped roster.
-                string[] expectedTools = candidate.AgentId.Value is "explorer" or "implementer"
-                    ? ["write_file", "edit_source", "run_process"]
-                    : ["write_file", "run_process"];
+                // Explorer cannot write; only Implementer can request source edits.
+                string[] expectedTools = candidate.AgentId.Value switch
+                {
+                    "explorer" => ["run_process"],
+                    "implementer" => ["write_file", "edit_source", "run_process"],
+                    _ => ["write_file", "run_process"],
+                };
                 Assert.Equal(expectedTools, snapshot.Requirements.OptionalTools);
                 Assert.Empty(snapshot.Requirements.RequiredTools);
                 await catalog.RevalidateAsync(snapshot, cancellationToken);

@@ -11,8 +11,8 @@ public sealed class ShippedAgentPackageTests
 {
     private static readonly Dictionary<string, string> _personaHashes = new(StringComparer.Ordinal)
     {
-        ["explorer"] = "7360bfc4075890cb5953b8f6f2a63be536827c8142a06e850c9bbb0f3a0354ae",
-        ["implementer"] = "db563f16f7243ce26968a63c1f4e45cc277f6a5c2203e8ddf8ee8cefb9a10829",
+        ["explorer"] = "ce0be83a6507fea3f9ccf70b4081b3a068b5018a3eb75a714d653683a36f3003",
+        ["implementer"] = "623b925a9f5ec9271fe3353296e6d0917597a5b68bbe0304a9ed0ff4b7553bcf",
         ["securityReviewer"] = "4f2756defca0a81983a9521883f771c8203df60208d46b9d7518fe6107ba5cab",
         ["testReviewer"] = "7a4ec5390d7c69b38d1eaa7a1eba906e5381c2a89cc02e79b4544161567537af",
         ["performanceReviewer"] = "2924d28c96a7a2066c91cc54561d5f5e7bfffeff5842f05ddd2ee1a984b832cf",
@@ -41,10 +41,13 @@ public sealed class ShippedAgentPackageTests
             var snapshot = await catalog.ResolveAsync(candidate.AgentId, cancellationToken);
             Assert.Equal(_personaHashes[candidate.AgentId.Value], Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(snapshot.Persona))));
 
-            // Only non-review agents can request source edits in the shipped roster.
-            string[] expectedTools = candidate.AgentId.Value is "explorer" or "implementer"
-                ? ["write_file", "edit_source", "run_process"]
-                : ["write_file", "run_process"];
+            // Explorer cannot write; only Implementer can request source edits.
+            string[] expectedTools = candidate.AgentId.Value switch
+            {
+                "explorer" => ["run_process"],
+                "implementer" => ["write_file", "edit_source", "run_process"],
+                _ => ["write_file", "run_process"],
+            };
             Assert.Equal(expectedTools, snapshot.Requirements.OptionalTools);
             Assert.Empty(snapshot.Requirements.RequiredTools);
             Assert.True(snapshot.Requirements.InheritAvailableTools);

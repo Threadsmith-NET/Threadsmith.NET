@@ -108,6 +108,12 @@ When repository options and a request are supplied together, Threadsmith opens t
 dotnet run --project src\Threadsmith.App
 ```
 
+### YOLO permission bypass
+
+`--yolo` starts the running host with a session-only permission bypass. In TUIKit, **Ctrl+Alt+Y** toggles it only while idle; requests during a turn are rejected rather than deferred. A **YOLO** label flashes at 500 ms intervals inside the lower-right composer corner. The choice survives `/new` but is never written to configuration or restored after restart/resume without an explicit new `--yolo` argument.
+
+**Danger:** YOLO lets enabled filesystem, shell, and web tools act without their normal permission checks or approval prompts, including access to sensitive files and internal HTTP(S) services. It does not enable tools or expand an existing child's frozen assignment. The parent can create assignments without its normal filesystem permission ceiling, but child mutations stay within the assigned roots and reject symbolic-link/junction traversal. Root searches intentionally include ignored/generated directories and may perform substantially more I/O. Input/output bounds, cancellation, overwrite opt-in, repository-relative source-edit endpoints, transaction integrity, and compiler admission remain. Read the [complete warning and scope](../README.md#yolo-mode-dangerous) before enabling it. Turn it off while idle to restore existing restrictions; no grants are saved by the toggle.
+
 ### Effective configuration preflight
 
 For an isolated startup check, set the process environment variable `THREADSMITH_STATE_ROOT` to an absolute disposable directory and use a disposable repository with `--repository`. Host profile, local application data and machine configuration resolve beneath its `profile`, `local` and `machine` subdirectories. This launch-only setting cannot be supplied by repository JSON or `--set`. It does not redirect repository data or explicitly configured output paths: use disposable configuration and log paths too. With no override, normal storage locations are unchanged. An isolated profile has no saved provider credentials; startup can use the offline model without copying personal secrets.
@@ -2057,7 +2063,7 @@ Interactive mode binds the localhost callback listener before opening the system
 
 Threadsmith provides governed execution, not a general operating-system sandbox.
 
-Hard boundaries include:
+In normal mode (YOLO off), enforced boundaries include:
 
 - normalized repository containment for configured, selected, and mutated paths;
 - rejection or skipping of symbolic links, junctions, prohibited paths, and reserved/inaccessible entries as appropriate;
@@ -2070,6 +2076,8 @@ Hard boundaries include:
 - transactional mutation with rollback;
 - tracked process-tree termination on cancellation and timeout;
 - sanitization and bounding of terminal, model, extension, diagnostic, and repository-provided content.
+
+[YOLO mode](#yolo-permission-bypass) intentionally disables the listed filesystem, process, and web permission checks for enabled tools; do not rely on those permission boundaries while it is active. It retains operation-integrity and resource limits, not a sandbox.
 
 `AssemblyLoadContext`, scripting restrictions, and in-process policy checks reduce risk but do not isolate hostile native or managed code from the operating system. Use trusted repositories, models, extensions, build logic, and automation settings.
 

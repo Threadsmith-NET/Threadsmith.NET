@@ -78,9 +78,11 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IRepositoryMemo
             if (!cacheHit)
             {
                 await using var populate = _conceptConnection.CreateCommand();
+#pragma warning disable S2077 // Table identifiers contain only a host prefix and validated enum/Boolean integer components; words are parameters.
                 populate.CommandText = $"DROP TABLE IF EXISTS temp.{table}; CREATE VIRTUAL TABLE temp.{table} USING spellfix1;";
                 await populate.ExecuteNonQueryAsync(cancellationToken);
                 populate.CommandText = $"INSERT INTO {table}(word, rank) VALUES($word, 1);";
+#pragma warning restore S2077
                 var word = populate.Parameters.Add("$word", SqliteType.Text);
                 foreach (var concept in snapshot.Vocabulary)
                 {
@@ -94,7 +96,9 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IRepositoryMemo
             var connection = _conceptConnection ?? throw new InvalidOperationException("The native vocabulary was not initialized.");
             await using var command = connection.CreateCommand();
             command.Parameters.Clear();
+#pragma warning disable S2077 // The table identifier uses only host-generated integer components; query text and distance remain parameters.
             command.CommandText = $"SELECT word, distance FROM {table} WHERE word MATCH $query AND top = 3 AND distance <= $distance ORDER BY distance, word;";
+#pragma warning restore S2077
             var queryParameter = command.Parameters.Add("$query", SqliteType.Text);
             command.Parameters.AddWithValue("$distance", maximumDistance);
             var matches = new List<MemoryTermMatch>();

@@ -105,7 +105,7 @@ internal static class InteractiveFrontendRunner
     {
         // Attach runtime services to the terminal surface created during early startup.
         var surface = context.EarlySurface ?? throw new InvalidOperationException("Interactive startup requires the early terminal surface.");
-        await surface.AttachStartupServicesAsync(context.ImageArtifacts, context.ToolStatisticsHealth, processCancellation.Token);
+        await surface.AttachStartupServicesAsync(context.ImageArtifacts, context.ToolStatisticsHealth, context.YoloMode, processCancellation.Token);
         var coordinator = CreateCoordinator(context, themes, display, surface, surface.SetThemeAsync);
 
         // Read the question-bell preference from trusted configuration only.

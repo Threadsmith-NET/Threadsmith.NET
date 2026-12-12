@@ -89,7 +89,7 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
         var files = new List<RepositoryFileEntry>();
         var truncated = false;
         var singleFile = File.Exists(root);
-        IEnumerable<string> candidates = singleFile ? [root] : EnumerateFiles(root);
+        IEnumerable<string> candidates = singleFile ? [root] : EnumerateFiles(root, context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true);
 
         // Recheck each candidate's read authority before counting it toward the delivered listing.
         foreach (var path in candidates)
@@ -106,7 +106,7 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
             var scopedPath = repositoryListing || scratchpadListing
                 ? displayPath
                 : singleFile ? Path.GetFileName(path) : Path.GetRelativePath(root, path).Replace('\\', '/');
-            if ((!singleFile && scopedPath.Split('/').Any(segment => segment is ".git" or "bin" or "obj"))
+            if ((!singleFile && context.Invocation.PolicyBinding?.YoloMode.IsEnabled != true && scopedPath.Split('/').Any(segment => segment is ".git" or "bin" or "obj"))
                 || ToolPathRules.ContainsReservedWindowsDeviceName(scopedPath))
             {
                 continue;
@@ -139,7 +139,7 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
     }
 
     /// <summary>Enumerates files without descending into the exact directory names excluded by listing.</summary>
-    internal static FileSystemEnumerable<string> EnumerateFiles(string root)
+    internal static FileSystemEnumerable<string> EnumerateFiles(string root, bool includeExcludedDirectories = false)
     {
         return new FileSystemEnumerable<string>(
             root,
@@ -152,12 +152,12 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
             })
         {
             ShouldIncludePredicate = static (ref entry) => !entry.IsDirectory,
-            ShouldRecursePredicate = static (ref entry) =>
+            ShouldRecursePredicate = (ref entry) =>
             {
                 var name = entry.FileName;
-                return !name.SequenceEqual(".git")
+                return includeExcludedDirectories || (!name.SequenceEqual(".git")
                     && !name.SequenceEqual("bin")
-                    && !name.SequenceEqual("obj");
+                    && !name.SequenceEqual("obj"));
             },
         };
     }
@@ -696,9 +696,15 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
             : null;
         var searchPath = ToolPathRules.NormalizeAndValidateForTool(input.Path ?? ".", context.Invocation, Definition.Id, caseContext: caseContext);
         var scratchpadSearch = ToolPathRules.IsWithinScratchpad(input.Path ?? ".", context.Invocation, caseContext: caseContext);
+        var yolo = context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true;
         var repositoryPath = scratchpadSearch
             ? context.Invocation.Scratchpad.RootPath!
-            : ToolPathRules.NormalizeAndValidate(".", context.Invocation, caseContext: caseContext);
+            : yolo ? context.Invocation.RepositoryPath : ToolPathRules.NormalizeAndValidate(".", context.Invocation, caseContext: caseContext);
+        if (yolo && !RepositoryPathPolicy.ContainsPath(repositoryPath, searchPath))
+        {
+            repositoryPath = Directory.Exists(searchPath) ? searchPath : Path.GetDirectoryName(searchPath) ?? repositoryPath;
+        }
+
         if (!File.Exists(searchPath) && !Directory.Exists(searchPath))
         {
             throw new FileNotFoundException("The search path does not exist.", searchPath);
@@ -733,9 +739,9 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
             cancellationToken.ThrowIfCancellationRequested();
             var relative = Path.GetRelativePath(repositoryPath, path)
                 .Replace('\\', '/');
-            if (relative.Split('/').Any(IsManagedSearchExcludedDirectory)
+            if ((!yolo && relative.Split('/').Any(IsManagedSearchExcludedDirectory))
                 || ToolPathRules.ContainsReservedWindowsDeviceName(relative)
-                || ToolPathRules.IsProhibited(relative, context.Invocation.ProhibitedPaths, context.Invocation.RepositoryPath, caseContext)
+                || (!yolo && ToolPathRules.IsProhibited(relative, context.Invocation.ProhibitedPaths, context.Invocation.RepositoryPath, caseContext))
                 || IsUnsupportedSearchFile(path)
                 || !MatchesSearchGlob(input.Glob, relative))
             {
@@ -771,8 +777,10 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
                         break;
                     }
 
-                    matches.Add(new TextSearchMatch(relative, lineNumber, column + 1, line));
-                    sources.Add(new ToolProvenanceSource("file", relative, $"L{lineNumber}"));
+                    var projectedPath = !scratchpadSearch && !RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, path)
+                        ? path : relative;
+                    matches.Add(new TextSearchMatch(projectedPath, lineNumber, column + 1, line));
+                    sources.Add(new ToolProvenanceSource("file", projectedPath, $"L{lineNumber}"));
                 }
             }
             catch (IOException)
@@ -848,7 +856,8 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
         SearchTextInput input,
         ToolInvocationContext context)
     {
-        return [ToolPathRules.NormalizeAndValidateForTool(input.Path ?? ".", context, Definition.Id)];
+        // Declare the requested resource; policy admission and execution validate it at their own boundaries.
+        return [input.Path ?? "."];
     }
 
     private int ResolveMaximumMatches(SearchTextInput input)
@@ -893,17 +902,18 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
             "--iglob=!**/*.sqlite",
             "--iglob=!**/*.sqlite3",
         };
-        if (scratchpadSearch)
+        var yolo = context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true;
+        if (scratchpadSearch || yolo)
         {
             arguments.Add("--no-ignore");
         }
 
-        foreach (var excludedDirectory in _searchExcludedDirectories)
+        foreach (var excludedDirectory in yolo ? [] : _searchExcludedDirectories)
         {
             arguments.Add($"--iglob=!**/{excludedDirectory}/**");
         }
 
-        foreach (var prohibitedPath in scratchpadSearch ? [] : context.Invocation.ProhibitedPaths)
+        foreach (var prohibitedPath in scratchpadSearch || yolo ? [] : context.Invocation.ProhibitedPaths)
         {
             if (TryCreateRipgrepExclusionGlob(prohibitedPath, out var exclusionGlob))
             {
@@ -1044,7 +1054,9 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
                 relative = Path.GetRelativePath(repositoryPath, matchedPath).Replace('\\', '/');
                 projectedRelative = scratchpadSearch
                     ? Path.GetRelativePath(repositoryPath, matchedPath).Replace('\\', '/')
-                    : NormalizeProjectedRipgrepPath(projectedRelative);
+                    : !RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, matchedPath)
+                        ? Path.GetFullPath(NormalizeProjectedRipgrepPath(projectedRelative), repositoryPath)
+                        : NormalizeProjectedRipgrepPath(projectedRelative);
                 if (matches.Count == maximumMatches)
                 {
                     truncated = true;
@@ -1143,10 +1155,11 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
         RepositoryPathCaseContext caseContext,
         CancellationToken cancellationToken)
     {
-        if (scratchpadSearch)
+        var yolo = context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true;
+        if (scratchpadSearch || yolo)
         {
             return new SearchFileSet(
-                File.Exists(searchPath) ? [searchPath] : EnumerateSearchFiles(searchPath),
+                File.Exists(searchPath) ? [searchPath] : EnumerateSearchFiles(searchPath, yolo),
                 false);
         }
 
@@ -1351,7 +1364,7 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
             || extension.Equals(".sqlite3", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static IEnumerable<string> EnumerateSearchFiles(string repositoryPath)
+    private static IEnumerable<string> EnumerateSearchFiles(string repositoryPath, bool includeExcludedDirectories = false)
     {
         var files = new FileSystemEnumerable<string>(
             repositoryPath,
@@ -1364,10 +1377,10 @@ public sealed class SearchTextTool : Tool<SearchTextInput, SearchTextOutput>
             })
         {
             ShouldIncludePredicate = static (ref entry) => !entry.IsDirectory,
-            ShouldRecursePredicate = static (ref entry) =>
+            ShouldRecursePredicate = (ref entry) =>
             {
                 var name = entry.FileName.ToString();
-                return !IsManagedSearchExcludedDirectory(name)
+                return (includeExcludedDirectories || !IsManagedSearchExcludedDirectory(name))
                     && !ToolPathRules.ContainsReservedWindowsDeviceName(name);
             },
         };
@@ -1839,8 +1852,12 @@ public sealed partial class RunProcessTool : Tool<RunProcessInput, ProcessExecut
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
-        var prepared = input.PreparedCommand ?? throw new UnauthorizedAccessException(ShellCommandPreparation.DenialReasonCode);
-        if (input.Command != prepared.OriginalCommand)
+        var prepared = (context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true
+            ? Prepare(input, context.Invocation).PreparedCommand : input.PreparedCommand)
+            ?? throw new UnauthorizedAccessException(ShellCommandPreparation.DenialReasonCode);
+        if (input.Command != prepared.OriginalCommand
+            || prepared.IsRaw != (context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true)
+            || !RepositoryPathPolicy.PathsEqual(prepared.WorkingDirectory, Path.GetFullPath(input.WorkingDirectory ?? ".", context.Invocation.RepositoryPath)))
         {
             throw new UnauthorizedAccessException(ShellCommandPreparation.DenialReasonCode);
         }
@@ -1904,17 +1921,21 @@ public sealed partial class RunProcessTool : Tool<RunProcessInput, ProcessExecut
     /// <summary>Freezes the validated shell request before approval and execution.</summary>
     internal RunProcessInput Prepare(RunProcessInput input, ToolInvocationContext context)
     {
-        if (input.PreparedCommand is not null)
+        var raw = context.PolicyBinding?.YoloMode.IsEnabled == true;
+        var candidate = input.WorkingDirectory ?? ".";
+        if (input.PreparedCommand is { } prepared
+            && prepared.IsRaw == raw && prepared.OriginalCommand == input.Command
+            && RepositoryPathPolicy.PathsEqual(prepared.WorkingDirectory, Path.GetFullPath(candidate, context.RepositoryPath)))
         {
             return input;
         }
 
-        var candidate = input.WorkingDirectory ?? ".";
         var scratchpad = ToolPathRules.IsWithinScratchpad(candidate, context);
-        var directory = scratchpad ? ToolPathRules.NormalizeScratchpadPath(candidate, context) : ToolPathRules.NormalizeAndValidate(candidate, context);
+        var directory = raw ? Path.GetFullPath(candidate, context.RepositoryPath)
+            : scratchpad ? ToolPathRules.NormalizeScratchpadPath(candidate, context) : ToolPathRules.NormalizeAndValidate(candidate, context);
         var additions = scratchpad ? ScriptFilePolicy.TemporaryEnvironment(context.Scratchpad.RootPath ?? throw new UnauthorizedAccessException(ShellCommandPreparation.DenialReasonCode), context.RepositoryPath) : new Dictionary<string, string>();
         var environment = PreparationEnvironment.Concat(additions).ToDictionary(pair => pair.Key, pair => pair.Value, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        return input with { PreparedCommand = ShellCommandPreparation.Prepare(input.Command, _shellExecutable, directory, environment) };
+        return input with { PreparedCommand = ShellCommandPreparation.Prepare(input.Command, _shellExecutable, directory, environment, raw) };
     }
 
     /// <inheritdoc />

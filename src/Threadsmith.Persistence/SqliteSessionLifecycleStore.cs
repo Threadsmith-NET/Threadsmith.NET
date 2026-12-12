@@ -332,6 +332,7 @@ public sealed class SqliteSessionLifecycleStore : ISessionLifecycleStore
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
+#pragma warning disable S2077 // Only a Boolean-selected literal suffix is concatenated; all catalog and usage values are parameters.
         command.CommandText = """
             INSERT INTO session_catalog(
                 session_id, repository_identity, repository_display_name, created_at, updated_at,
@@ -355,6 +356,7 @@ public sealed class SqliteSessionLifecycleStore : ISessionLifecycleStore
                 inherited_input_tokens=excluded.inherited_input_tokens,
                 inherited_output_tokens=excluded.inherited_output_tokens, schema_version=excluded.schema_version
             """ + (insertOnly ? " WHERE false;" : ";");
+#pragma warning restore S2077
         var selection = entry.ModelSelection;
         command.Parameters.AddWithValue("$session", entry.SessionId.Value.ToString("D"));
         command.Parameters.AddWithValue("$repository", entry.RepositoryIdentity);

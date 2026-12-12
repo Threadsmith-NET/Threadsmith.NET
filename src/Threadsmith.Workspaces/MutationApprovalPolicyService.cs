@@ -117,6 +117,9 @@ public sealed class MutationApprovalPolicyService : IMutationApprovalPolicy
     }
 
     /// <inheritdoc />
+    public bool BypassesMutationPermissions => _policyBinding?.YoloMode.IsEnabled == true;
+
+    /// <inheritdoc />
     public MutationApprovalPolicy CurrentPolicy
     {
         get
@@ -245,6 +248,11 @@ public sealed class MutationApprovalPolicyService : IMutationApprovalPolicy
     public bool RequiresApproval(MutationRiskAssessment risk)
     {
         ArgumentNullException.ThrowIfNull(risk);
+        if (BypassesMutationPermissions)
+        {
+            return false;
+        }
+
         return CurrentPolicy switch
         {
             MutationApprovalPolicy.ReviewAll => true,
@@ -294,11 +302,17 @@ public sealed class MutationApprovalPolicyService : IMutationApprovalPolicy
             // case-insensitive filesystems.
             if (!RepositoryPathPolicy.TryNormalizeContainedPath(fullRoot, fullPath, out var containedPath, caseContext: caseContext)
                 || RepositoryPathPolicy.PathsEqual(fullRoot, containedPath, caseContext: caseContext)
-                || relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries)
-                    .Any(segment => string.Equals(segment, ".git", StringComparison.OrdinalIgnoreCase)))
+                || (!BypassesMutationPermissions && relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+                    .Any(segment => string.Equals(segment, ".git", StringComparison.OrdinalIgnoreCase))))
             {
                 throw new MutationPolicyException(
                     "Mutations must stay inside the authorized repository and may not modify Git metadata.");
+            }
+
+            // YOLO bypasses permission exclusions, but never the repository-relative endpoint contract.
+            if (BypassesMutationPermissions)
+            {
+                continue;
             }
 
             // Apply authority-control exclusions and effective mutation scope to the contained path.

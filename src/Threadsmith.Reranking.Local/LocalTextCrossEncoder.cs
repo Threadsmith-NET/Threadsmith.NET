@@ -11,8 +11,10 @@ public sealed class LocalTextCrossEncoder : ITextCrossEncoder, IAsyncDisposable
     private const int MaximumBatchSize = LocalTextCrossEncoderEngine.MaximumBatchSize;
     private const string ModelId = "cross-encoder-ms-marco-minilm-l6-v2:233902d25c440f23af6f7d6e94d2946bac0bee0a:bert-lower-complete-pair:raw-logit:512:8:recall-sentence-ends128:v3";
     private readonly TimeSpan _disposalTimeout;
+#pragma warning disable S2930 // Retained for admission races and abandoned native workers; DisposeAsync cancels but cannot safely dispose these synchronization objects.
     private readonly SemaphoreSlim _inferenceGate = new(1, 1);
     private readonly CancellationTokenSource _shutdown = new();
+#pragma warning restore S2930
     private readonly string _assetDirectory;
     private readonly int _cpuThreads;
     private readonly Action? _inferenceStarted;

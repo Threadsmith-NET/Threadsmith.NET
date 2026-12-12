@@ -59,6 +59,7 @@ public sealed partial class SessionApplication :
     private readonly IModelProvider? _goalAssessmentProvider;
     private readonly IImageArtifactStore? _imageArtifacts;
     private readonly IReceiptEvidenceStore? _receiptEvidenceStore;
+    private readonly SessionYoloMode? _yoloMode;
 
     private readonly ConcurrentDictionary<RunId, RunRegistration> _runs = new();
     private readonly ConcurrentDictionary<SemanticAdmissionKey, SemaphoreSlim> _semanticAdmissionGates = new();
@@ -221,7 +222,8 @@ public sealed partial class SessionApplication :
         IReceiptEvidenceStore? receiptEvidenceStore = null,
         IModelProvider? goalAssessmentProvider = null,
         TimeProvider? outputClock = null,
-        ISessionLifecycleStore? sessionLifecycleStore = null)
+        ISessionLifecycleStore? sessionLifecycleStore = null,
+        SessionYoloMode? yoloMode = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         _receiptEvidenceStore = receiptEvidenceStore;
@@ -240,6 +242,7 @@ public sealed partial class SessionApplication :
 
         _events = events;
         _sessionLifecycleStore = sessionLifecycleStore;
+        _yoloMode = yoloMode;
         _outputClock = outputClock ?? TimeProvider.System;
         _userQuestions = userQuestions;
         _model = model;
@@ -315,6 +318,8 @@ public sealed partial class SessionApplication :
         SubmitRequestCommand command,
         CancellationToken cancellationToken = default)
     {
+        // Freeze before semantic admission; the registration takes an overlapping lease before this one ends.
+        using var admissionLease = _yoloMode?.EnterTurn();
         if (command.Images.Count == 0)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(command.Request);
@@ -678,6 +683,7 @@ public sealed partial class SessionApplication :
         registration.IntelligenceHistoryDepth = command.IntelligenceHistoryDepth;
         if (!_runs.TryAdd(runId, registration))
         {
+            registration.TurnLease?.Dispose();
             registration.CancellationLifetime.Dispose();
             registration = null;
             return false;
@@ -703,7 +709,10 @@ public sealed partial class SessionApplication :
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken),
             task,
             new RunStateMachine(sessionId, runId, _events, phase),
-            budget);
+            budget)
+        {
+            TurnLease = _yoloMode?.EnterTurn(),
+        };
     }
 
     private async Task ExecuteRunAsync(
@@ -913,6 +922,11 @@ public sealed partial class SessionApplication :
                 catch (Exception exception)
                 {
                     _logger.LogWarning(exception, "Evidence residency cleanup failed for run {RunId}", runId.Value);
+                }
+                finally
+                {
+                    // Release only after all cleanup attempts, even if cleanup reporting fails.
+                    registration.TurnLease?.Dispose();
                 }
 
                 if (failure is not null)
@@ -1295,6 +1309,8 @@ public sealed partial class SessionApplication :
             Machine = machine;
             Budget = new RunRequestBudget(budget);
         }
+
+        public IDisposable? TurnLease { get; init; }
 
         public LiveSession? RoundGoal { get; set; }
 

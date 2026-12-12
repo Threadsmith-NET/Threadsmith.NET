@@ -51,6 +51,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         "F12 — let the terminal select text; press again to return mouse control",
         "Ctrl+Enter — insert a line break without sending",
         "Ctrl+T — toggle thinking when the conversation composer is empty",
+        "Ctrl+Alt+Y — toggle session-only YOLO permission bypass while idle",
         "Esc — close this help",
     ];
 
@@ -71,6 +72,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private readonly ComposerPane _composerPane;
     private readonly CachedTextRun _terminalTooSmall = new();
     private readonly ToolStatisticsHealthIndicator _statisticsIndicator = new();
+    private readonly YoloModeIndicator _yoloIndicator = new();
+    private readonly TimeProvider _yoloClock;
     private readonly Action _interrupt;
     private readonly bool _suppressStyles;
 
@@ -172,6 +175,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private InteractionActivity? _activity;
     private IReadOnlyList<InteractionActivity> _toolActivities = [];
     private ActiveInputLease? _activeInput;
+    private SessionYoloMode? _yoloMode;
 
     // Display text, formatting caches, and lifecycle counters.
     private string _prompt = DefaultPrompt;
@@ -188,7 +192,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private InteractionActivity? _formattedActivity;
 
     /// <summary>Initializes a new instance of the <see cref="TuiKitSurface"/> class.</summary>
-    internal TuiKitSurface(ConfiguredTheme theme, Action interrupt, ITerminalBackend? backend = null, Func<CancellationToken, Task<string?>>? readClipboard = null, TuiResourceLimits? limits = null, IImageArtifactStore? images = null, Func<CancellationToken, Task<ClipboardCapture>>? captureClipboard = null, bool deferWorkspace = false)
+    internal TuiKitSurface(ConfiguredTheme theme, Action interrupt, ITerminalBackend? backend = null, Func<CancellationToken, Task<string?>>? readClipboard = null, TuiResourceLimits? limits = null, IImageArtifactStore? images = null, Func<CancellationToken, Task<ClipboardCapture>>? captureClipboard = null, bool deferWorkspace = false, TimeProvider? timeProvider = null)
     {
         // Validate configuration and select the terminal backend.
         ArgumentNullException.ThrowIfNull(theme);
@@ -196,6 +200,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         limits ??= new();
         limits.Validate();
         _limits = limits;
+        _yoloClock = timeProvider ?? TimeProvider.System;
         _theme = theme;
         _backend = backend ?? new TuiKitConsoleBackend();
 
@@ -861,6 +866,24 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             }
 
             HandleControlC();
+            return true;
+        }
+
+        // Consume the shortcut immediately, even during a turn or modal; never queue a deferred toggle.
+        if (key.Code == KeyCode.Character && key.Rune == 'y'
+            && key.Modifiers == (KeyModifiers.Ctrl | KeyModifiers.Alt))
+        {
+            var idle = _workspaceInitialized && CanEdit && !_app.Modals.IsActive && lease is null
+                && _read is { Task.IsCompleted: false } && CurrentPurpose == ComposerPurpose.Conversation;
+            if (idle && _yoloMode?.TryToggle() == true)
+            {
+                _app.Notify(_yoloMode.IsEnabled ? "YOLO enabled" : "YOLO disabled", NotificationSeverity.Info);
+            }
+            else
+            {
+                _app.Notify("YOLO can only change while idle", NotificationSeverity.Warning);
+            }
+
             return true;
         }
 
@@ -1677,6 +1700,9 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             {
                 _prompt.Draw(surface, 2, 0, " Read-Only ", background);
             }
+
+            // Blink on the existing frame loop, immediately before the composer bottom-right corner.
+            _owner._yoloIndicator.Render(surface, _owner._yoloMode?.IsEnabled == true, _owner._yoloClock.GetUtcNow(), background);
 
             // Draw the current expand/collapse affordance on the pane border.
             var toggle = WorkspaceLayout.ComposerToggle(_owner._backend.Size);

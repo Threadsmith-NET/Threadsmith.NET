@@ -491,12 +491,14 @@ public sealed class SqliteConversationStore : IConversationStore
     {
         var messages = new List<ConversationMessage>();
         await using var command = connection.CreateCommand();
+#pragma warning disable S2077 // Columns and clauses are literal alternatives only; session/message IDs and limits remain parameters.
         command.CommandText = $"""
             SELECT message_id, run_id, sequence, role, {(includeBodies ? "body" : "NULL")}, artifact_id, content_hash,
                    estimated_tokens, sensitivity, repository_revision, occurred_at, schema_version, images_json, {(includeReceipts ? "receipt_json" : "NULL")}
             FROM conversation_messages WHERE session_id = $session
             """ + (messageIds is null ? string.Empty : " AND message_id IN (SELECT value FROM json_each($messages))")
             + (historyWindow is null ? " ORDER BY sequence;" : " ORDER BY sequence DESC LIMIT $limit;");
+#pragma warning restore S2077
         if (messageIds is not null)
         {
             command.Parameters.AddWithValue("$messages", JsonSerializer.Serialize(messageIds.Select(id => id.Value.ToString("D"))));

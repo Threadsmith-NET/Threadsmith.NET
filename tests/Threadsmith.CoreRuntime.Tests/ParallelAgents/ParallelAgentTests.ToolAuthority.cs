@@ -139,6 +139,45 @@ public sealed partial class ParallelAgentTests
         Assert.False(policy.Evaluate(tool, input, child with { AllowedExecutables = [] }).IsAllowed);
     }
 
+    /// <summary>A YOLO parent can assign beyond normal roots, but its child can mutate only the frozen assignment.</summary>
+    [Fact]
+    public void ToolAuthority_YoloParentDoesNotRestrictOrExpandFrozenChildScope()
+    {
+        // Use disjoint parent permission and assignment roots, without executing a tool or touching disk.
+        var binding = new SessionPolicyBinding();
+        var tool = new ScopeProbeTool("write_file", ToolCategory.FileWrite, ToolSideEffect.WritesFiles);
+        var package = StubAgentCatalog.CreatePackage("Custom.Auditor");
+        package = package with { Requirements = package.Requirements with { OptionalTools = ["write_file"] } };
+        var assignment = CreateAssignment(AgentRole.Explorer, "assigned/A.cs") with
+        {
+            Mode = AgentRunMode.SharedWorkspace,
+            Package = package,
+            Policy = CreatePolicy() with { AllowedToolIds = ["write_file"] },
+        };
+        var plan = CreatePlan(assignment);
+        var parent = new ToolInvocationContext
+        {
+            RepositoryPath = Environment.CurrentDirectory,
+            TrustLevel = RepositoryTrustLevel.FullyTrustedAutomation,
+            ApprovedRoots = ["normal-only"],
+            AllowedToolIds = ["write_file"],
+            RequestedBy = "model",
+            PolicyBinding = binding,
+        };
+
+        // Normal policy denies the disjoint assignment; YOLO derives exactly its frozen file root.
+        Assert.Throws<UnauthorizedAccessException>(() => AgentToolPolicy.Scope(parent, plan, assignment, parent.RepositoryPath));
+        Assert.True(binding.YoloMode.TrySetEnabled(true));
+        var child = AgentToolPolicy.Scope(parent, plan, assignment, parent.RepositoryPath);
+        Assert.Equal(["assigned/A.cs"], child.ChildMutationRoots);
+        var policy = new DefaultPolicyEngine();
+        Assert.True(policy.Evaluate(tool, "assigned/A.cs", child).IsAllowed);
+        Assert.False(policy.Evaluate(tool, "assigned/B.cs", child).IsAllowed);
+        Assert.True(policy.Evaluate(tool, "assigned/B.cs", parent).IsAllowed);
+        Assert.True(binding.YoloMode.TrySetEnabled(false));
+        Assert.Throws<UnauthorizedAccessException>(() => AgentToolPolicy.Scope(parent, plan, assignment, parent.RepositoryPath));
+    }
+
     private sealed class UnusedProcessManager : IProcessManager
     {
         public IReadOnlyList<ActiveProcessInfo> ActiveProcesses => [];

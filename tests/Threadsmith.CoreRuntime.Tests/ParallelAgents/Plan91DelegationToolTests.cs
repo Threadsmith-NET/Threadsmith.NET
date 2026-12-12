@@ -643,6 +643,41 @@ public sealed partial class Plan91DelegationToolTests
         Assert.Empty(events.Published);
     }
 
+    /// <summary>Planning uses the YOLO parent's unrestricted roots without widening already frozen assignments.</summary>
+    [Fact]
+    public void YoloDelegationPlanningBypassesParentRootsOnlyForNewAssignments()
+    {
+        // Capture the ordinary parent tool surface with a deliberately narrow read-root permission.
+        var repository = Path.GetFullPath(Environment.CurrentDirectory);
+        var workspaceId = WorkspaceId.New();
+        var baseline = new WorkspaceBaseline(workspaceId, repository, DateTimeOffset.UtcNow, [], TrustLevel: RepositoryTrustLevel.TrustedBuild);
+        var registry = new ToolRegistry([new ReadFileTool(TestPromptLoader.Instance, new SecretOutputSanitizer())]);
+        var snapshots = new ConversationToolSnapshotStore();
+        var context = CreateExecutionContext(workspaceId, ConversationSensitivity.None, registry, snapshots, approvedRoots: ["normal-only"]);
+        var binding = new SessionPolicyBinding();
+        context = context with { Invocation = context.Invocation with { PolicyBinding = binding } };
+        var factory = new DelegateAgentsPlanFactory(new StubWorkspaceResolver(baseline), new SessionModelPreferences(ModelProfileId.New(), ReasoningLevel.None), snapshots, TestPromptLoader.Instance);
+        var input = new DelegateAgentsInput
+        {
+            Agents = [new DelegateAgentRequest { Role = AgentRole.Explorer, Task = "Inspect evidence.", Context = "Inspect only.", ToolAccess = DelegateAgentToolAccess.ReadOnly }],
+        };
+        var frozen = factory.Create(input, context);
+        Assert.Equal(["normal-only"], Assert.Single(frozen.Assignments).Scope.Directories);
+
+        // New YOLO assignments are not capped by the parent's normal approved roots.
+        Assert.True(binding.YoloMode.TrySetEnabled(true));
+        var unrestricted = factory.Create(input, context);
+        var assignment = Assert.Single(unrestricted.Assignments);
+        Assert.Empty(assignment.Scope.Directories);
+        Assert.Equal(["."], AgentToolPolicy.Scope(context.Invocation, unrestricted, assignment, repository).ChildMutationRoots);
+        var prior = Assert.Single(frozen.Assignments);
+        Assert.Equal(["normal-only"], AgentToolPolicy.Scope(context.Invocation, frozen, prior, repository).ChildMutationRoots);
+
+        // Turning off resumes the original parent permission without persisting any grants.
+        Assert.True(binding.YoloMode.TrySetEnabled(false));
+        Assert.Equal(["normal-only"], Assert.Single(factory.Create(input, context).Assignments).Scope.Directories);
+    }
+
     private static ToolExecutionContext CreateExecutionContext(
         WorkspaceId workspaceId,
         ConversationSensitivity sensitivity,

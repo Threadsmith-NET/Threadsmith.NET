@@ -20,7 +20,7 @@ internal static class WebSearchRequestContract
     /// <summary>Supported locale shapes; language support is validated separately.</summary>
     internal const string LocalePattern = "^(?:[A-Za-z]{2,3}(?:-[A-Za-z]{2})?|[Zz][Hh]-[Hh][Aa][Nn][SsTt])$";
 
-    private static readonly Regex _locale = new(LocalePattern, RegexOptions.CultureInvariant);
+    private static readonly Regex _locale = new(LocalePattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     // Brave's search-language values differ from regional locale tags. Keep the provider
     // enumeration at this boundary rather than forwarding arbitrary model strings to HTTP.
@@ -67,11 +67,20 @@ internal static class WebSearchRequestContract
     /// <summary>Maps language/region hints to a supported search language and optional supported country.</summary>
     internal static (string Language, string? Country) ResolveLocale(string locale)
     {
-        if (locale.Length > 10 || !_locale.IsMatch(locale))
+        // Keep matching bounded and translate failure before credentials or network access.
+        try
         {
-            throw new ToolArgumentValidationException("locale must be a supported language or language-region hint, such as en, en-US, pt-BR, or zh-Hant; omit it for the provider default.");
+            if (locale.Length > 10 || !_locale.IsMatch(locale))
+            {
+                throw new ToolArgumentValidationException("locale must be a supported language or language-region hint, such as en, en-US, pt-BR, or zh-Hant; omit it for the provider default.");
+            }
+        }
+        catch (RegexMatchTimeoutException exception)
+        {
+            throw new ToolArgumentValidationException("locale validation exceeded its matching budget.", exception);
         }
 
+        // Resolve the accepted locale against the provider's supported language and country sets.
         var normalized = locale.ToLowerInvariant();
         var parts = normalized.Split('-');
         var language = _languages.Contains(normalized) ? normalized : parts[0] switch

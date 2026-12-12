@@ -113,6 +113,18 @@ public enum PresentationTextRole
 
     /// <summary>Memory content actually included in submitted context.</summary>
     Memory,
+
+    /// <summary>Transient toast status text.</summary>
+    ToastStatus,
+
+    /// <summary>Transient toast success text.</summary>
+    ToastSuccess,
+
+    /// <summary>Transient toast warning text.</summary>
+    ToastWarning,
+
+    /// <summary>Transient toast error text.</summary>
+    ToastError,
 }
 
 /// <summary>Represents one terminal-neutral text fragment and its semantic rendering role.</summary>

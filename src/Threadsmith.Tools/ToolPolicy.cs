@@ -121,8 +121,14 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
                 reason);
         }
 
+        var yolo = HasYoloPermissionBypass(tool.Definition, context);
+        if (yolo)
+        {
+            requiredApproval = ApprovalLevel.None;
+        }
+
         var scratchpadAccess = IsEligibleScratchpadAccess(tool, input, context);
-        if (!scratchpadAccess && ConfiguredTool.Unwrap(tool) is not (RunProcessTool or CSharpScriptTool) && ResourcesTargetScratchpad(tool, input, context))
+        if (!yolo && !scratchpadAccess && ConfiguredTool.Unwrap(tool) is not (RunProcessTool or CSharpScriptTool) && ResourcesTargetScratchpad(tool, input, context))
         {
             return new ToolPolicyDecision(
                 false,
@@ -131,7 +137,7 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
         }
 
         if ((context.TrustLevel < tool.Definition.RequiredTrust
-                || (context.SecurityPolicy is { } trustPolicy && trustPolicy.MaximumTrust < tool.Definition.RequiredTrust)) && !scratchpadAccess)
+                || (context.SecurityPolicy is { } trustPolicy && trustPolicy.MaximumTrust < tool.Definition.RequiredTrust)) && !scratchpadAccess && !yolo)
         {
             var reason = $"{tool.Definition.Id} requires {tool.Definition.RequiredTrust}; "
                 + $"current trust is {context.TrustLevel}.";
@@ -156,7 +162,8 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
                 }
 
                 // Only the compiled direct-write capability can use its separate folder grant.
-                _ = ConfiguredTool.Unwrap(tool) is WriteFileTool writeFile
+                _ = yolo ? Path.GetFullPath(resourcePath, context.RepositoryPath)
+                    : ConfiguredTool.Unwrap(tool) is WriteFileTool writeFile
                     ? writeFile.ValidatePath(resourcePath, context)
                                         : ConfiguredTool.Unwrap(tool) is ReadFileTool or ListFilesTool
                         ? ScriptFilePolicy.ValidateRead(resourcePath, context)
@@ -170,7 +177,7 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
             }
         }
 
-        if (tool.GetExecutable(input, context) is { } executable)
+        if (!yolo && tool.GetExecutable(input, context) is { } executable)
         {
             if (Path.IsPathFullyQualified(executable)
                 || executable.Contains('/')
@@ -220,7 +227,7 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
                 "The tool is not allow-listed for network access in this execution context.");
         }
 
-        foreach (var networkHost in networkHosts)
+        foreach (var networkHost in yolo ? [] : networkHosts)
         {
             if (context.SecurityPolicy is { NetworkHostRestriction.IsDefault: false } networkPolicy
                 && !networkPolicy.NetworkHostRestriction.Contains(networkHost, StringComparer.OrdinalIgnoreCase))
@@ -249,6 +256,11 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
             try
             {
                 var preparedInput = process.Prepare(processInput, context);
+                if (yolo)
+                {
+                    return new ToolPolicyDecision(true, ApprovalLevel.None, "Session YOLO command admitted.") { PreparedRun = preparedInput };
+                }
+
                 var prepared = preparedInput.PreparedCommand ?? throw new UnauthorizedAccessException(ShellCommandPreparation.DenialReasonCode);
                 var snapshot = context.SecurityPolicy?.CommandPolicies.GetValueOrDefault(prepared.Shell)
                     ?? throw new UnauthorizedAccessException(ShellCommandPreparation.DenialReasonCode);
@@ -299,6 +311,12 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
             AdmittedSecrets = references is null ? null : new(ConfiguredTool.Unwrap(tool), input, context, references),
         };
     }
+
+    /// <summary>Identifies session permission bypass without changing tool or assignment availability.</summary>
+    internal static bool HasYoloPermissionBypass(ToolDefinition definition, ToolInvocationContext context) =>
+        context.PolicyBinding?.YoloMode.IsEnabled == true
+        && definition.Source.Equals("Built-in", StringComparison.OrdinalIgnoreCase)
+        && definition.Id is "read_file" or "list_files" or "search" or "write_file" or "edit_source" or "run_process" or "web_search" or "web_request";
 
     private static bool IsEligibleScratchpadAccess(ITool tool, object input, ToolInvocationContext context)
     {
@@ -390,6 +408,12 @@ internal static class ToolPathRules
         bool inspectFileSystem = true,
         RepositoryPathCaseContext? caseContext = null)
     {
+        if (context.PolicyBinding?.YoloMode.IsEnabled == true
+            && toolId is "read_file" or "list_files" or "search" or "write_file")
+        {
+            return Path.GetFullPath(candidatePath, context.RepositoryPath);
+        }
+
         caseContext ??= new RepositoryPathCaseContext(context.RepositoryPath);
         if ((toolId.Equals("list_files", StringComparison.Ordinal)
                 || toolId.Equals("search", StringComparison.Ordinal)

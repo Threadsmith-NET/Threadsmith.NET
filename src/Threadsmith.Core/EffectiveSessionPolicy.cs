@@ -121,6 +121,9 @@ public sealed class SessionPolicyBinding
     private EffectiveSessionPolicy? _current;
     private int _maximumTrust = (int)RepositoryTrustLevel.FullyTrustedAutomation;
 
+    /// <summary>Gets the memory-only permission bypass shared by this host session.</summary>
+    public SessionYoloMode YoloMode { get; } = new();
+
     /// <summary>Signals revocation to memory-only authority holders, never to model projections.</summary>
     public event Action<Guid?>? AuthorityInvalidated;
 

@@ -15,6 +15,9 @@ internal static class TuiKitInput
 
             // Legacy terminals encode Ctrl+Alt+V as ESC followed by the Ctrl+V control byte.
             22 when key.Modifiers == KeyModifiers.Alt => KeyEvent.Char('v', KeyModifiers.Ctrl | KeyModifiers.Alt),
+
+            // Legacy Ctrl+Alt+Y likewise arrives as ESC followed by the Ctrl+Y control byte.
+            25 when key.Modifiers == KeyModifiers.Alt => KeyEvent.Char('y', KeyModifiers.Ctrl | KeyModifiers.Alt),
             27 => KeyEvent.Special(KeyCode.Escape, key.Modifiers),
             127 => KeyEvent.Special(KeyCode.Backspace, key.Modifiers),
             _ => key,

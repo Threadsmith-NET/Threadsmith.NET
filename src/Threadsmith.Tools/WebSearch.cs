@@ -404,10 +404,18 @@ public sealed class BraveWebSearchClient : IWebSearchClient
 
     private static string NormalizeText(string? value, int maximumCharacters)
     {
-        var plain = Regex.Replace(value ?? string.Empty, "<[^>]*>", " ", RegexOptions.CultureInvariant);
-        plain = new string([.. plain.Where(character => !char.IsControl(character) || char.IsWhiteSpace(character))]);
-        plain = Regex.Replace(plain, @"\s+", " ", RegexOptions.CultureInvariant).Trim();
-        return plain.Length <= maximumCharacters ? plain : plain[..maximumCharacters];
+        // Bound normalization of untrusted provider text and reject incomplete normalization.
+        try
+        {
+            var plain = Regex.Replace(value ?? string.Empty, "<[^>]*>", " ", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            plain = new string([.. plain.Where(character => !char.IsControl(character) || char.IsWhiteSpace(character))]);
+            plain = Regex.Replace(plain, @"\s+", " ", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)).Trim();
+            return plain.Length <= maximumCharacters ? plain : plain[..maximumCharacters];
+        }
+        catch (RegexMatchTimeoutException exception)
+        {
+            throw new InvalidOperationException("The web-search provider text exceeded the normalization matching budget.", exception);
+        }
     }
 
     private void ValidateFinalUri(Uri? uri)

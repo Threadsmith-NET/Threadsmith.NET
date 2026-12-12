@@ -131,9 +131,9 @@ public sealed class SqliteToolStatisticsWorker : IToolTelemetryProducer, IToolSt
             {
                 // Only this named storage thread blocks here. Async entry would move database
                 // work to the pool and violate thread ownership.
-#pragma warning disable VSTHRD002 // Deliberate asynchronous-channel-to-synchronous-thread bridge.
+#pragma warning disable VSTHRD002, S4462 // Deliberate asynchronous-channel-to-synchronous dedicated storage-thread bridge.
                 var hasWork = _queue.Reader.WaitToReadAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
-#pragma warning restore VSTHRD002
+#pragma warning restore VSTHRD002, S4462
                 if (!hasWork)
                 {
                     break;

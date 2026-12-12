@@ -371,6 +371,12 @@ public sealed class DelegateAgentsPlanFactory
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
         var roots = context.ApprovedRoots.Count == 0 ? ["."] : context.ApprovedRoots;
+        if (context.PolicyBinding?.YoloMode.IsEnabled == true && !context.IsChildAgent)
+        {
+            roots = ["."];
+        }
+
+        // Freeze the current parent's authority without rewriting earlier assignment scopes.
         string[] directories =
         [
             .. roots.Select(root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(root, repositoryRoot)))

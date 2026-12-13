@@ -20,6 +20,13 @@ Run `Threadsmith.App --tui` from a small repository you can safely inspect. Bare
 4. If mutation testing is appropriate, use a disposable clean repository. Confirm direct edits use ordinary `edit_source` calls without required executable plans, show the exact staged diff when mutation policy requires authorization, and rejection leaves the repository unchanged. Advisory compiler findings must not prevent an authorized intermediate edit. Check plain-text coverage summaries and unknown counts for pending/unavailable analysis; edit-only completion must start no build/test work. Explicitly request build/tests separately and inspect actual results.
 5. Cancel an active request with `Esc Esc` and confirm the shell returns to a usable composer without late output being presented as current.
 
+## YOLO mode (disposable environment only)
+
+1. Start without `--yolo`; confirm no YOLO label. In an ordinary idle MAIN composer, press Ctrl+Alt+Y and confirm a transient TUIKit `YOLO enabled` toast appears, with no enabled/disabled message on the output-pane border. Confirm `YOLO` is right-aligned immediately inside the bottom-right corner, alternating visible/hidden every 500 ms. Repeat with a terminal using legacy ESC + Ctrl+Y keyboard encoding as well as enhanced keyboard reporting. Resize and expand/collapse the composer; the label must track the corner without overwriting it or the draft.
+2. During a request, semantic admission, steering, approval, or child-agent work, press Ctrl+Alt+Y. Confirm the mode does not change, a warning toast explains the idle-only restriction, and the shortcut is not replayed after completion/cancellation. Toggle off while idle and confirm a transient `YOLO disabled` toast, the label disappears, and existing permission checks return.
+3. In a disposable environment with deliberately restrictive grants, verify an already-enabled file/process/web tool can execute without permission prompts under YOLO. Confirm a disabled tool remains disabled. Do not use real secrets, production endpoints, or destructive commands for this check.
+4. Start with `--yolo` and confirm the label appears without a shortcut. `/new` must retain the current choice; exit and restart/resume without `--yolo` and confirm it is off. Configuration and saved consent must not gain YOLO grants.
+
 ## Management, agents, and usage
 
 1. Select a theme with `/theme`, then toggle several hooks, extensions, tools, and configured MCP connections in their respective dialogs. Confirm each change applies immediately, failures show actual state, and Esc retains completed changes.

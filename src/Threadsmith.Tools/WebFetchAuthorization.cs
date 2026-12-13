@@ -772,7 +772,12 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
                 throw StaleReference("web fetch");
             }
 
-            var uri = WebFetchUrlPolicy.Normalize(request.Reference, _options.Current.MaximumUrlCharacters);
+            var uri = WebFetchUrlPolicy.Normalize(request.Reference, _options.Current.MaximumUrlCharacters, context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true);
+            if (context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true)
+            {
+                return new WebFetchAuthorization(uri, WebFetchSourceKind.DirectUrl, new HashSet<string>(StringComparer.Ordinal));
+            }
+
             var digest = WebFetchUrlPolicy.Digest(uri);
             if (_invocationGrants.TryGetValue(context.ToolInvocationId, out var invocationGrant)
                 && invocationGrant.SessionId == context.SessionId
@@ -1082,7 +1087,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
         lock (_gate)
         {
             PruneCore();
-            return _activeRuns.ContainsKey((sessionId, runId))
+            return _options.IsYoloEnabled || _activeRuns.ContainsKey((sessionId, runId))
                 || _directGrants.Values.Any(grant => grant.SessionId == sessionId)
                 || _sessionRequestGrants.Keys.Any(scope => scope.Session == sessionId)
                 || _sessionHostGrants.Keys.Any(scope => scope.SessionId == sessionId)
@@ -1236,7 +1241,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
 
         return IsOpaqueReference(request.Reference)
             ? null
-            : WebFetchUrlPolicy.Normalize(request.Reference, _options.Current.MaximumUrlCharacters).AbsoluteUri;
+            : WebFetchUrlPolicy.Normalize(request.Reference, _options.Current.MaximumUrlCharacters, context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true).AbsoluteUri;
     }
 
     /// <summary>Opens a non-GET decision without turning existing read grants into write authority.</summary>
@@ -1335,7 +1340,7 @@ public sealed class WebFetchAuthorizationAuthority : IProgressiveToolActivationP
         var opaque = IsOpaqueReference(reference);
         var digest = opaque
             ? null
-            : WebFetchUrlPolicy.Digest(WebFetchUrlPolicy.Normalize(reference, _options.Current.MaximumUrlCharacters));
+            : WebFetchUrlPolicy.Digest(WebFetchUrlPolicy.Normalize(reference, _options.Current.MaximumUrlCharacters, context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true));
         var repositoryIdentity = OutboundConsentStore.DeriveRepositoryIdentity(context.Invocation.RepositoryPath);
         var policyFingerprint = CreatePolicyFingerprint(context.Invocation);
         if (!HasCurrentMessageRouteConsent(context.Invocation.RepositoryPath))
@@ -1641,7 +1646,8 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
 
         if (!WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference))
         {
-            _ = WebFetchUrlPolicy.Normalize(input.Reference, int.MaxValue);
+            // Input validation checks syntax only; Resolve enforces the current session's destination policy.
+            _ = WebFetchUrlPolicy.Normalize(input.Reference, int.MaxValue, allowUnrestrictedDestinations: true);
         }
     }
 
@@ -1690,7 +1696,8 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
         }
 
         // Preserve all existing GET routes; non-GET authority is obtained independently below.
-        if (input.Method == "GET" && !WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference)
+        if (context.Invocation.PolicyBinding?.YoloMode.IsEnabled != true
+            && input.Method == "GET" && !WebFetchAuthorizationAuthority.IsOpaqueReference(input.Reference)
             && !_authorization.HasDirectGrant(context, input.Reference)
             && !_authorization.HasHostGrant(context, input.Reference))
         {
@@ -1762,13 +1769,14 @@ public sealed class WebFetchTool : Tool<WebFetchRequest, WebFetchResponse>, IHos
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var authorization = input.Method == "GET"
+        var authorization = input.Method == "GET" || context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true
             ? _authorization.Resolve(context, input)
             : await AuthorizeRequestAsync(input, context, cancellationToken);
         if (context.Invocation.SecurityPolicy is { } policy)
         {
             context.Invocation.PolicyBinding?.Validate(policy);
-            if (!policy.NetworkHostRestriction.IsDefault
+            if (context.Invocation.PolicyBinding?.YoloMode.IsEnabled != true
+                && !policy.NetworkHostRestriction.IsDefault
                 && !policy.NetworkHostRestriction.Contains(authorization.Url.IdnHost, StringComparer.OrdinalIgnoreCase))
             {
                 throw new UnauthorizedAccessException("The mandatory outbound policy denies this host; scoped consent cannot override it.");

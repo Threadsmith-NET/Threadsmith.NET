@@ -3,7 +3,7 @@ namespace Threadsmith.Core;
 /// <summary>Applies invocation-local mutation ceilings in addition to ordinary repository policy.</summary>
 public static class MutationPathScopePolicy
 {
-    /// <summary>Rejects any supplied endpoint outside the frozen scope without narrowing inspection access.</summary>
+    /// <summary>Rejects endpoints outside the frozen scope or traversing links, without narrowing parent or inspection access.</summary>
     public static void ValidatePaths(MutationPathScope? scope, string repositoryPath, IEnumerable<string> paths)
     {
         if (scope is null)
@@ -34,6 +34,9 @@ public static class MutationPathScopePolicy
             {
                 throw new UnauthorizedAccessException("The operation is outside the child assignment mutation scope.");
             }
+
+            // A lexical child root cannot authorize a link that publishes into another assignment.
+            ScopedFilePaths.RejectLinks(destination, repository, allowMissing: true, caseContext);
         }
     }
 }

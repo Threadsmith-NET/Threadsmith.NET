@@ -396,6 +396,9 @@ internal static class ShellRunner
 /// <summary>Collects immutable shell dependencies produced by earlier startup phases.</summary>
 internal sealed record ShellRunContext
 {
+    /// <summary>Gets the live host-session permission choice, never included in resume commands.</summary>
+    internal SessionYoloMode? YoloMode { get; init; }
+
     /// <summary>Gets the host-only command approval projection.</summary>
     internal CommandPolicyCoordinator? CommandPolicies { get; init; }
 

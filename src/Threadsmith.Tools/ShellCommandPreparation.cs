@@ -14,7 +14,8 @@ internal sealed record PreparedShellCommand(
     string Shell,
     string Identity,
     ImmutableArray<CommandFacts> Actions,
-    PreparedProcessLaunch Launch);
+    PreparedProcessLaunch Launch,
+    bool IsRaw = false);
 
 /// <summary>Identifies named commands for policy while preserving variable, argument, and redirection syntax.</summary>
 internal static class ShellCommandPreparation
@@ -26,8 +27,14 @@ internal static class ShellCommandPreparation
     internal const string UnquotedMetacharacterDenialPrefix = "CommandExecutionDeniedUnquotedMetacharacter:";
 
     /// <summary>Analyzes and binds every command before any part can execute.</summary>
-    internal static PreparedShellCommand Prepare(string command, string shellName, string workingDirectory, IReadOnlyDictionary<string, string> additions)
+    internal static PreparedShellCommand Prepare(string command, string shellName, string workingDirectory, IReadOnlyDictionary<string, string> additions, bool raw = false)
     {
+        // Raw mode skips policy parsing, but retains the bounded shell-launch contract.
+        if (string.IsNullOrWhiteSpace(command) || command.Length > 32768 || command.Contains('\0'))
+        {
+            throw Denied();
+        }
+
         var shell = Path.GetFileNameWithoutExtension(shellName).ToLowerInvariant();
         var platform = OperatingSystem.IsWindows() ? Windows : OperatingSystem.IsMacOS() ? MacOS : Linux;
         if (shell is not (WindowsPowerShell or PowerShell or Cmd or Bash or Sh or Zsh)
@@ -45,9 +52,12 @@ internal static class ShellCommandPreparation
 
         var resolver = new ProcessLaunchResolver(environment);
         var shellPath = resolver.Resolve(shellName);
-        ValidateInterpreter(shell, shellPath, environment);
+        if (!raw)
+        {
+            ValidateInterpreter(shell, shellPath, environment);
+        }
 
-        var parsed = Parse(command, shell);
+        var parsed = raw ? [] : Parse(command, shell);
         var text = new StringBuilder();
         var actions = ImmutableArray.CreateBuilder<CommandFacts>();
         foreach (var item in parsed)
@@ -122,7 +132,7 @@ internal static class ShellCommandPreparation
             text.Append(item.Separator);
         }
 
-        var preparedText = text.ToString();
+        var preparedText = raw ? command : text.ToString();
         ImmutableArray<string> startup = shell switch
         {
             WindowsPowerShell or PowerShell => ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", preparedText],
@@ -135,7 +145,7 @@ internal static class ShellCommandPreparation
         var rawCommandLine = shell == Cmd ? "/d /s /c \"" + preparedText + "\"" : null;
         var launch = new PreparedProcessLaunch(shellPath, startup, environment, rawCommandLine);
         var identity = PolicyJson.Fingerprint(new { command, workingDirectory, shell, launch.FileName, launch.Arguments, launch.CommandLine, Environment = environment.OrderBy(pair => pair.Key, StringComparer.Ordinal), Actions = actions.ToImmutable() });
-        return new PreparedShellCommand(command, workingDirectory, shell, identity, actions.ToImmutable(), launch);
+        return new PreparedShellCommand(command, workingDirectory, shell, identity, actions.ToImmutable(), launch, raw);
     }
 
     /// <summary>Parses named commands and variable setup without asking a shell to evaluate input.</summary>

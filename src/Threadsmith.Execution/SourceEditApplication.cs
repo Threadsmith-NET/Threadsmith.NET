@@ -17,6 +17,7 @@ public sealed class SourceEditApplication :
     ICommandHandler<SetMutationPreviewCommand, MutationPreview>
 {
     private readonly ITransactionalWorkspaceResolver _workspaces;
+    private readonly SessionPolicyBinding? _policyBinding;
     private readonly ICommandHandler<GetMutationReviewCommand, StagedMutationSet>? _reviews;
     private readonly ICommandHandler<SetMutationPreviewCommand, MutationPreview>? _previews;
     private readonly ICommandHandler<RollbackMutationSetCommand, MutationRollbackResult> _rollbacks;
@@ -61,13 +62,15 @@ public sealed class SourceEditApplication :
         ICommandHandler<SetMutationPreviewCommand, MutationPreview>? previews = null,
         EditAnalysisOptions? editAnalysisOptions = null,
         TimeProvider? timeProvider = null,
-        ILogger<SourceEditApplication>? logger = null)
+        ILogger<SourceEditApplication>? logger = null,
+        SessionPolicyBinding? policyBinding = null)
     {
         ArgumentNullException.ThrowIfNull(workspaces);
         ArgumentNullException.ThrowIfNull(rollbacks);
         ArgumentNullException.ThrowIfNull(effects);
         ArgumentNullException.ThrowIfNull(artifacts);
         _workspaces = workspaces;
+        _policyBinding = policyBinding;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _reviews = reviews;
         _previews = previews;
@@ -125,7 +128,7 @@ public sealed class SourceEditApplication :
         }
 
         var workspace = _workspaces.GetWorkspace(command.WorkspaceId);
-        if (workspace.Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation)
+        if (_policyBinding?.YoloMode.IsEnabled != true && workspace.Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation)
         {
             throw new UnauthorizedAccessException("Source editing requires mutation trust.");
         }

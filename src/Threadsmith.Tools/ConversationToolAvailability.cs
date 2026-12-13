@@ -97,7 +97,7 @@ internal static class ConversationToolAvailability
         var scratchpadEligible = context.Scratchpad.IsActive
             && definition.Id is "list_files" or "search" or "read_file" or "write_file"
             && definition.Source.Equals("Built-in", StringComparison.OrdinalIgnoreCase);
-        if ((!scratchpadEligible && (context.TrustLevel < definition.RequiredTrust
+        if ((!scratchpadEligible && !DefaultPolicyEngine.HasYoloPermissionBypass(definition, context) && (context.TrustLevel < definition.RequiredTrust
                 || (context.SecurityPolicy is { } trustPolicy && trustPolicy.MaximumTrust < definition.RequiredTrust)))
             || context.DenyAllTools
             || context.DeniedToolIds.Contains(definition.Id, StringComparer.OrdinalIgnoreCase)

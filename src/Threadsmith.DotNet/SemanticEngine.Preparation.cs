@@ -11,9 +11,11 @@ using Threadsmith.Core;
 public sealed partial class SemanticEngine
 {
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Workspace, IReadOnlyDictionary<ProjectId, SemanticReferenceFailure>> _referenceFailures = [];
+#pragma warning disable S2930 // Shutdown cancels engine work but racing admission/publication can still acquire, release, or read these objects; retain their managed lifetime.
     private readonly SemaphoreSlim _preparationPublication = new(1, 1);
     private readonly SemaphoreSlim _transition = new(1, 1);
     private readonly CancellationTokenSource _engineLifetime = new();
+#pragma warning restore S2930
     private readonly SemanticPreparationLimits _preparationLimits;
     private readonly ConcurrentQueue<string> _preparationDiagnostics = new();
     private readonly List<ProjectCompilationSample> _preparationSlowSamples = [];

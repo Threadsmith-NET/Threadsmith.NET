@@ -688,6 +688,12 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
 
         activity?.SetTag("threadsmith.tool.policy_allowed", true);
 
+        // Carry host preparation independently of optional command-policy approval metadata.
+        if (policyDecision.PreparedRun is { } admittedRun)
+        {
+            input = admittedRun;
+        }
+
         // Bind command consent to the prepared action identity and current grant epoch.
         Threadsmith.Policies.Contracts.PolicyApprovalRequest? commandApproval = null;
         long? rememberedCommandEpoch = null;

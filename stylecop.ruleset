@@ -42,4 +42,15 @@
   <Rules AnalyzerId="Microsoft.CodeAnalysis.NetAnalyzers" RuleNamespace="Microsoft.CodeAnalysis.NetAnalyzers">
     <Rule Id="CA1826" Action="Warning" />
   </Rules>
+  <Rules AnalyzerId="SonarAnalyzer.CSharp" RuleNamespace="SonarAnalyzer.CSharp">
+    <Rule Id="S3984" Action="Error" />
+    <Rule Id="S4586" Action="Error" />
+    <Rule Id="S1862" Action="Error" />
+    <Rule Id="S4830" Action="Error" />
+    <Rule Id="S4462" Action="Error" />
+    <Rule Id="S2930" Action="Error" />
+    <Rule Id="S2201" Action="Error" />
+    <Rule Id="S6444" Action="Error" />
+    <Rule Id="S2077" Action="Error" />
+  </Rules>
 </RuleSet>

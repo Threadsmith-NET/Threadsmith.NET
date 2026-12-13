@@ -451,6 +451,8 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             command.Parameters.AddWithValue("$memoryId", id.Value.ToString());
         }
 
+#pragma warning disable S2077 // Only the literal filter clauses above are inserted; ownership and memory IDs remain parameters.
         command.CommandText = command.CommandText.Replace(" ORDER BY", filter + " ORDER BY", StringComparison.Ordinal);
+#pragma warning restore S2077
     }
 }

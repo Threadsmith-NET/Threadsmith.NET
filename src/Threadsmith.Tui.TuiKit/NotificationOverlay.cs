@@ -4,7 +4,7 @@ using Threadsmith.Interaction.Presentation;
 using TUIKit;
 using TUIKit.Modals;
 
-/// <summary>Keeps native toast placement and expiration while applying current host theme roles.</summary>
+/// <summary>Keeps native toast placement and expiration while applying current host toast theme roles.</summary>
 internal sealed class NotificationOverlay : ISurface
 {
     private readonly ISurface _surface;
@@ -53,10 +53,10 @@ internal sealed class NotificationOverlay : ISurface
     {
         var role = _notifications[row].Severity switch
         {
-            NotificationSeverity.Success => PresentationTextRole.Success,
-            NotificationSeverity.Warning => PresentationTextRole.Warning,
-            NotificationSeverity.Error => PresentationTextRole.Error,
-            _ => PresentationTextRole.Status,
+            NotificationSeverity.Success => PresentationTextRole.ToastSuccess,
+            NotificationSeverity.Warning => PresentationTextRole.ToastWarning,
+            NotificationSeverity.Error => PresentationTextRole.ToastError,
+            _ => PresentationTextRole.ToastStatus,
         };
         var style = _style(role);
         return cell.IsContinuation ? Cell.Continuation(style) : Cell.Glyph(cell.Grapheme, style, cell.Width);

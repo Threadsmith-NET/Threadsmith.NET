@@ -1280,7 +1280,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (Baseline.TrustLevel < RepositoryTrustLevel.TrustedRead)
+            if (!_mutationApprovalPolicy.BypassesMutationPermissions && Baseline.TrustLevel < RepositoryTrustLevel.TrustedRead)
             {
                 throw new UnauthorizedAccessException(
                     "Mutation staging requires TrustedRead. Reopen the repository after granting read trust.");
@@ -1342,8 +1342,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 preview,
                 Isolation.RepositoryPath,
                 _mutationApprovalPolicy.LargeDiffThreshold);
-            var requiresApproval = mutationSet.RequireExplicitReview || _mutationApprovalPolicy.RequiresApproval(
-                risk);
+            var requiresApproval = !_mutationApprovalPolicy.BypassesMutationPermissions
+                && (mutationSet.RequireExplicitReview || _mutationApprovalPolicy.RequiresApproval(risk));
             mutationSet = mutationSet with
             {
                 RequiredApproval = requiresApproval
@@ -1431,7 +1431,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             ? baselinePolicy with { MutationConsentRevision = currentPolicy.MutationConsentRevision }
             : _baselineSecurityPolicy;
         _mutationApprovalPolicy.ValidatePolicyGeneration(capturePolicy);
-        if (Baseline.TrustLevel < RepositoryTrustLevel.TrustedRead)
+        if (!_mutationApprovalPolicy.BypassesMutationPermissions && Baseline.TrustLevel < RepositoryTrustLevel.TrustedRead)
         {
             throw new UnauthorizedAccessException("Recovery capture requires TrustedRead.");
         }
@@ -1735,7 +1735,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             throw new UnauthorizedAccessException("The mutation approval level is invalid.");
         }
 
-        if (Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation)
+        if (!_mutationApprovalPolicy.BypassesMutationPermissions && Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation)
         {
             throw new UnauthorizedAccessException(
                 "Mutation commit requires TrustedMutation. Reopen the repository with mutation trust and recapture the baseline.");
@@ -2097,6 +2097,11 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             throw new UnauthorizedAccessException("Mutation paths cannot traverse outside the repository.");
         }
 
+        if (_mutationApprovalPolicy.BypassesMutationPermissions)
+        {
+            return normalized;
+        }
+
         if (RepositoryPathPolicy.IsProhibited(normalized, Baseline.ProhibitedPaths ?? [], Isolation.RepositoryPath))
         {
             throw new UnauthorizedAccessException($"Path '{normalized}' is prohibited by repository policy.");
@@ -2140,7 +2145,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 break;
             }
 
-            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            if (!_mutationApprovalPolicy.BypassesMutationPermissions
+                && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
             {
                 throw new UnauthorizedAccessException(
                     $"Path '{relativePath}' crosses a symbolic link or junction.");
@@ -2257,7 +2263,11 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         CancellationToken cancellationToken)
     {
         var fullPath = ResolveConfinedPath(NormalizeRelativePath(relativePath), mustExist: false);
-        ScopedFilePaths.RejectLinks(fullPath, Isolation.RepositoryPath);
+        if (!_mutationApprovalPolicy.BypassesMutationPermissions)
+        {
+            ScopedFilePaths.RejectLinks(fullPath, Isolation.RepositoryPath);
+        }
+
         FileAttributes attributes;
         try
         {
@@ -2304,8 +2314,9 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     {
         cancellationToken.ThrowIfCancellationRequested();
         var policy = _mutationApprovalPolicy.SecurityPolicy;
-        if (Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation
-            || policy is { MaximumTrust: < RepositoryTrustLevel.TrustedMutation }
+        if ((!_mutationApprovalPolicy.BypassesMutationPermissions
+                && (Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation
+                    || policy is { MaximumTrust: < RepositoryTrustLevel.TrustedMutation }))
             || policy?.AllowsTool("edit_source") == false)
         {
             throw new UnauthorizedAccessException("Interrupted effect recovery requires current source-edit mutation authority.");
@@ -2320,7 +2331,11 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         cancellationToken.ThrowIfCancellationRequested();
         ValidateEditPaths([relativePath]);
         var path = NormalizeRelativePath(relativePath);
-        ScopedFilePaths.RejectLinks(ResolveConfinedPath(path, mustExist: false), Isolation.RepositoryPath);
+        var fullPath = ResolveConfinedPath(path, mustExist: false);
+        if (!_mutationApprovalPolicy.BypassesMutationPermissions)
+        {
+            ScopedFilePaths.RejectLinks(fullPath, Isolation.RepositoryPath);
+        }
     }
 
     private void CheckRecoveryAuthority(MutationEffectSnapshot snapshot, bool requireDistinctDestinations, CancellationToken cancellationToken)

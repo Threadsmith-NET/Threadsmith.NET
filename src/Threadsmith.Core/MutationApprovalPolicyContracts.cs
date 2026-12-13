@@ -61,6 +61,9 @@ public interface IMutationApprovalPolicy
     /// <summary>Gets the immutable authority captured by newly staged mutations.</summary>
     EffectiveSessionPolicy? SecurityPolicy => null;
 
+    /// <summary>Gets whether the current session bypasses mutation permission checks, without granting durable consent.</summary>
+    bool BypassesMutationPermissions => false;
+
     /// <summary>Rejects approvals staged under an obsolete authority generation.</summary>
     void ValidatePolicyGeneration(EffectiveSessionPolicy? capturedPolicy)
     {

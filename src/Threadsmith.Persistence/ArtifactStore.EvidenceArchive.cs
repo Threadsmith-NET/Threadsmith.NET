@@ -184,6 +184,7 @@ public sealed partial class ArtifactStore
             EvidenceArchiveOrder.ChildContext => ("relevance DESC, evidence_id", "relevance < $relevance OR (relevance = $relevance AND evidence_id > $id)"),
             _ => throw new ArgumentOutOfRangeException(nameof(query)),
         };
+#pragma warning disable S2077 // Only enum-selected literal ordering/continuation clauses are interpolated; all query values remain parameters.
         command.CommandText = $"""
             SELECT session_id, evidence_id, metadata, content_hash, length, total_lines, is_decision, relevance, collected_at FROM evidence_archive
             WHERE stage_id = '' AND session_id = $session
@@ -191,6 +192,7 @@ public sealed partial class ArtifactStore
                 AND ($first = 1 OR ({continuation}))
             ORDER BY {order} LIMIT 32;
             """;
+#pragma warning restore S2077
         command.Parameters.AddWithValue("$session", query.SessionId.Value.ToString("D"));
         command.Parameters.AddWithValue("$run", (object?)query.RunId?.Value.ToString("D") ?? DBNull.Value);
         command.Parameters.AddWithValue("$all", query.AllRuns ? 1 : 0);

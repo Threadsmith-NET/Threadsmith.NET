@@ -566,7 +566,7 @@ public sealed partial class SourceEditApplicationTests
             Application = CreateApplication();
         }
 
-        public SourceEditApplication CreateApplication(IMutationEffectStore? effects = null, ISourceEditAnalyzer? analyzer = null, ISemanticRefreshCoordinator? refresh = null, EditAnalysisOptions? editOptions = null, TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILogger<SourceEditApplication>? logger = null)
+        public SourceEditApplication CreateApplication(IMutationEffectStore? effects = null, ISourceEditAnalyzer? analyzer = null, ISemanticRefreshCoordinator? refresh = null, EditAnalysisOptions? editOptions = null, TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILogger<SourceEditApplication>? logger = null, SessionPolicyBinding? policyBinding = null)
         {
             return new(
             _workspaces,
@@ -585,7 +585,8 @@ public sealed partial class SourceEditApplicationTests
             previews: _workspaces,
             editAnalysisOptions: editOptions,
             timeProvider: timeProvider ?? new FakeTimeProvider(DateTimeOffset.UtcNow),
-            logger: logger);
+            logger: logger,
+            policyBinding: policyBinding);
         }
 
         public ApplySourceEditCommand Replace(string expected, string replacement, bool requireReview)

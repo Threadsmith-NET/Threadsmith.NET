@@ -2,6 +2,7 @@ namespace Threadsmith.CoreRuntime.Tests.Runtime;
 
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging.Abstractions;
+using Threadsmith.Context;
 using Threadsmith.Core;
 using Threadsmith.Execution;
 using Threadsmith.Models;
@@ -25,6 +26,7 @@ public static class SessionApplicationSemanticAdmissionTests
             return Task.CompletedTask;
         });
         var refresh = new BlockingSemanticRefreshCoordinator();
+        var yoloMode = new SessionYoloMode();
         var budgetFactoryCalls = 0;
         var application = new SessionApplication(
             events,
@@ -39,9 +41,10 @@ public static class SessionApplicationSemanticAdmissionTests
                 Interlocked.Increment(ref budgetFactoryCalls);
                 return new ExecutionBudget(new BudgetDimensions(NonBudgetTestTokenLimit, 10, TimeSpan.MaxValue));
             },
-            semanticRefreshCoordinator: refresh);
+            semanticRefreshCoordinator: refresh,
+            yoloMode: yoloMode);
         var sessionId = await application.HandleAsync(new CreateSessionCommand("semantic admission"));
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 
         var submission = application.HandleAsync(
             new SubmitRequestCommand(sessionId, "inspect the repository"),
@@ -49,6 +52,8 @@ public static class SessionApplicationSemanticAdmissionTests
         await refresh.Entered.WaitAsync(TestContext.Current.CancellationToken);
 
         Assert.False(submission.IsCompleted);
+        Assert.False(yoloMode.TryToggle());
+        Assert.False(yoloMode.TrySetEnabled(true));
         Assert.False(application.HasActiveWork);
         Assert.Equal(0, Volatile.Read(ref budgetFactoryCalls));
         Assert.Equal(sessionId, refresh.SessionId);
@@ -60,6 +65,8 @@ public static class SessionApplicationSemanticAdmissionTests
 #pragma warning disable VSTHRD003 // This is the submission task intentionally started above the admission gate.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => submission);
 #pragma warning restore VSTHRD003
+        Assert.True(yoloMode.TryToggle());
+        Assert.True(yoloMode.IsEnabled);
         Assert.False(application.HasActiveWork);
         Assert.Equal(0, Volatile.Read(ref budgetFactoryCalls));
     }
@@ -76,6 +83,7 @@ public static class SessionApplicationSemanticAdmissionTests
             return Task.CompletedTask;
         });
         var refresh = new FailingSemanticRefreshCoordinator();
+        var yoloMode = new SessionYoloMode();
         var budgetFactoryCalls = 0;
         var application = new SessionApplication(
             events,
@@ -90,13 +98,15 @@ public static class SessionApplicationSemanticAdmissionTests
                 Interlocked.Increment(ref budgetFactoryCalls);
                 return new ExecutionBudget(new BudgetDimensions(NonBudgetTestTokenLimit, 10, TimeSpan.MaxValue));
             },
-            semanticRefreshCoordinator: refresh);
+            semanticRefreshCoordinator: refresh,
+            yoloMode: yoloMode);
         var sessionId = await application.HandleAsync(new CreateSessionCommand("semantic admission"));
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             application.HandleAsync(new SubmitRequestCommand(sessionId, "inspect the repository")));
 
         Assert.Equal("Semantic refresh failed.", exception.Message);
+        Assert.True(yoloMode.TryToggle());
         Assert.False(application.HasActiveWork);
         Assert.Equal(0, Volatile.Read(ref budgetFactoryCalls));
         Assert.DoesNotContain(observedEvents, item => item is TaskIntentRecorded);
@@ -370,6 +380,119 @@ public static class SessionApplicationSemanticAdmissionTests
         Assert.Equal(2, refresh.EnsureCount);
         Assert.Equal(1, Volatile.Read(ref budgetFactoryCalls));
         Assert.True(await application.HandleAsync(new WaitForRunCommand(runId)));
+    }
+
+    /// <summary>Terminal publication cannot release mode freezing before final evidence cleanup.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public static async Task YoloLeaseSurvivesTerminalPublicationUntilFinalCleanup(bool cancel, bool fail)
+    {
+        // Pause model work and evidence release independently of terminal publication.
+        var token = TestContext.Current.CancellationToken;
+        await using var events = new DomainEventStream();
+        var mode = new SessionYoloMode();
+        var provider = new BlockingModelProvider { Fail = fail };
+        var evidence = new CleanupEvidenceStore();
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var subscription = events.Subscribe((item, _) =>
+        {
+            if (item is RunCompleted)
+            {
+                completed.TrySetResult();
+            }
+
+            return Task.CompletedTask;
+        });
+        var application = new SessionApplication(
+            events,
+            provider,
+            new ExecutionBudget(new BudgetDimensions(NonBudgetTestTokenLimit, 10, TimeSpan.MaxValue)),
+            new SecretOutputSanitizer(),
+            NullLogger<SessionApplication>.Instance,
+            evidenceStore: evidence,
+            correctiveMessages: new CorrectiveMessageFactory(TestPromptLoader.Instance),
+            prompts: TestPromptLoader.Instance,
+            yoloMode: mode);
+        var session = await application.HandleAsync(new CreateSessionCommand("yolo lifetime"), token);
+        var run = await application.HandleAsync(new SubmitRequestCommand(session, "inspect"), token);
+        await provider.Entered.WaitAsync(token);
+        Assert.False(mode.TryToggle());
+
+        // Cancellation requests cannot release a lease while run-owned effects remain.
+        if (cancel)
+        {
+            await application.HandleAsync(new CancelRunCommand(session, run), token);
+        }
+        else
+        {
+            provider.Release();
+        }
+
+        try
+        {
+            await evidence.Entered.Task.WaitAsync(token);
+            await completed.Task.WaitAsync(token);
+            Assert.False(mode.TryToggle());
+            Assert.True(application.HasActiveWork);
+        }
+        finally
+        {
+            evidence.Release.TrySetResult();
+        }
+
+        // Every terminal outcome unfreezes changes only after completion waiters settle.
+        if (cancel)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => application.HandleAsync(new WaitForRunCommand(run), token));
+        }
+        else if (fail)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => application.HandleAsync(new WaitForRunCommand(run), token));
+        }
+        else
+        {
+            Assert.True(await application.HandleAsync(new WaitForRunCommand(run), token));
+        }
+
+        Assert.True(mode.TryToggle());
+        Assert.True(mode.IsEnabled);
+    }
+
+    private sealed class CleanupEvidenceStore : IEvidenceStore
+    {
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task AddAsync(Evidence evidence, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task AddBatchAsync(IReadOnlyList<Evidence> evidence, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<bool> TryAddBatchAsync(IReadOnlyList<Evidence> evidence, Func<bool> tryCommit, CancellationToken cancellationToken = default) => Task.FromResult(tryCommit());
+
+        public IReadOnlyList<Evidence> Snapshot(SessionId sessionId) => [];
+
+        public IReadOnlyList<Evidence> SnapshotForRun(SessionId sessionId, RunId runId, bool includeRunNeutral = true) => [];
+
+        public void CopySession(SessionId sourceSessionId, SessionId destinationSessionId)
+        {
+            // No resident evidence is needed to exercise cleanup ownership.
+        }
+
+        public void QueueInvalidation(SessionId sessionId, string key, string reason)
+        {
+            // The fixture has no resident evidence to invalidate.
+        }
+
+        public Task<int> ApplyInvalidationsAsync(SessionId sessionId, CancellationToken cancellationToken = default) => Task.FromResult(0);
+
+        public async Task ReleaseRunAsync(SessionId sessionId, RunId runId, CancellationToken cancellationToken = default)
+        {
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(TestContext.Current.CancellationToken);
+        }
     }
 
     private sealed class BlockingSemanticRefreshCoordinator : ISemanticRefreshCoordinator
@@ -789,6 +912,8 @@ public static class SessionApplicationSemanticAdmissionTests
 
     private sealed class BlockingModelProvider : IModelProvider
     {
+        public bool Fail { get; init; }
+
         private readonly TaskCompletionSource _entered =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -818,6 +943,11 @@ public static class SessionApplicationSemanticAdmissionTests
             {
                 _entered.TrySetResult();
                 await _release.Task.WaitAsync(cancellationToken);
+                if (Fail)
+                {
+                    throw new InvalidOperationException("Model failed.");
+                }
+
                 yield return new ModelChunk { Text = "complete" };
             }
         }

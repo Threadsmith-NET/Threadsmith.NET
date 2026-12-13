@@ -43,6 +43,11 @@ internal static class ScriptFilePolicy
         }
 
         var normalized = Path.GetFullPath(path, context.RepositoryPath);
+        if (context.PolicyBinding?.YoloMode.IsEnabled == true)
+        {
+            return normalized;
+        }
+
         if (RepositoryPathPolicy.GetPathComparer(normalized).Equals(normalized, ReferencePath))
         {
             ScopedFilePaths.RejectLinks(normalized, AppContext.BaseDirectory);

@@ -19,6 +19,7 @@ internal static class CommandLineParser
         var repositoryOptionsSpecified = false;
         var useInteractiveTerminal = false;
         var frontend = InteractiveFrontendKind.None;
+        var yolo = false;
         var showHelp = false;
         var showVersion = false;
         string? codexAuthenticationAction = null;
@@ -58,6 +59,13 @@ internal static class CommandLineParser
                 }
 
                 useInteractiveTerminal = true;
+                continue;
+            }
+
+            // YOLO is a host-only, nonpersistent launch choice, never request text.
+            if (string.Equals(args[index], "--yolo", StringComparison.OrdinalIgnoreCase))
+            {
+                yolo = true;
                 continue;
             }
 
@@ -269,6 +277,7 @@ internal static class CommandLineParser
             RequestedTrust = requestedTrust,
             RepositoryOptionsSpecified = repositoryOptionsSpecified,
             InteractiveFrontend = frontend,
+            Yolo = yolo,
             ShowHelp = showHelp,
             ShowVersion = showVersion,
             CodexAuthenticationAction = codexAuthenticationAction,
@@ -381,6 +390,9 @@ internal static class CommandLineParser
 /// <summary>Immutable command-line options used by later startup phases.</summary>
 internal sealed record CommandLineOptions
 {
+    /// <summary>Gets the session-only permission bypass requested for this host launch.</summary>
+    internal bool Yolo { get; init; }
+
     /// <summary>Gets the transient inclusion choice for displayable reasoning; defaults off.</summary>
     internal bool IncludeReasoningText { get; init; }
 

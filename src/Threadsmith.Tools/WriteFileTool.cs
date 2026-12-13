@@ -156,14 +156,18 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
             }
         }
 
-        AuthorityControlPathGuard.Validate(destination, repository, context.SecurityPolicy?.ControlPaths, context.SecurityPolicy?.ControlDirectories);
         if (!AgentToolPolicy.IsAllowed(Definition, context))
         {
             throw new UnauthorizedAccessException("The child assignment does not authorize artifact writes.");
         }
 
         AgentToolPolicy.ValidateMutationPath(destination, context);
+        if (context.PolicyBinding?.YoloMode.IsEnabled == true)
+        {
+            return destination;
+        }
 
+        AuthorityControlPathGuard.Validate(destination, repository, context.SecurityPolicy?.ControlPaths, context.SecurityPolicy?.ControlDirectories);
         var scratchpadDestination = ToolPathRules.IsWithinScratchpad(destination, context, caseContext: caseContext);
         if (Path.GetExtension(destination).ToLowerInvariant() is ".cs" or ".csx" && !scratchpadDestination)
         {

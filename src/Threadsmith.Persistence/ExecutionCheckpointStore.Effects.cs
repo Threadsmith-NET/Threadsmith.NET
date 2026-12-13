@@ -190,11 +190,13 @@ public sealed partial class ExecutionCheckpointStore
             {
                 await connection.OpenAsync(cancellationToken);
                 await using var command = connection.CreateCommand();
+#pragma warning disable S2077 // Both private-helper callers supply literal filters; repository/session/run values and the cursor are parameters.
                 command.CommandText = $"""
                     SELECT intent_json, receipt_json, rowid FROM mutation_effects
                     WHERE {filter} AND rowid > $after
                     ORDER BY rowid LIMIT 32;
                     """;
+#pragma warning restore S2077
                 foreach (var (name, value) in parameters)
                 {
                     command.Parameters.AddWithValue(name, value);

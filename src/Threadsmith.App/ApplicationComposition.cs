@@ -506,7 +506,8 @@ internal static class ApplicationComposition
             reviews: mutationCoordinator,
             previews: mutationCoordinator,
             editAnalysisOptions: host.OperationalLimits.Semantic.EditAnalysis,
-            logger: host.LoggerFactory.CreateLogger<SourceEditApplication>());
+            logger: host.LoggerFactory.CreateLogger<SourceEditApplication>(),
+            policyBinding: host.PolicyBinding);
         var sourceEditTool = new SourceEditTool(sourceEdits, host.PromptLoader, host.OperationalLimits.Workspace);
 
         // Compose the main session loop over shared context, tools, models, and mutation authority.
@@ -578,7 +579,8 @@ internal static class ApplicationComposition
             imageArtifacts: persistence.ArtifactStore,
             userQuestions: userQuestions,
             receiptEvidenceStore: persistence.ArtifactStore,
-            sessionLifecycleStore: persistence.SessionLifecycleStore);
+            sessionLifecycleStore: persistence.SessionLifecycleStore,
+            yoloMode: host.PolicyBinding.YoloMode);
 
         // The foundation-owned coordinator may prepare work before session composition, but publication
         // delegates to this sole run-lifetime authority once it exists.

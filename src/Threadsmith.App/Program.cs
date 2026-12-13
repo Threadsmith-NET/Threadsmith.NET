@@ -70,10 +70,11 @@ public static class Program
         if (commandLine.ShowHelp)
         {
             await Console.Out.WriteLineAsync(
-                "Threadsmith.NET\nUsage: threadsmith [--tui[=tuikit|original]] [--repository PATH] [--solution PATH] [--trust LEVEL] [--resume SESSION-ID] [--resume-database PATH] [--resume-artifacts PATH] [--thinking on|off] [--raw-model-log PATH] [REQUEST]\n"
+                "Threadsmith.NET\nUsage: threadsmith [--tui[=tuikit|original]] [--repository PATH] [--solution PATH] [--trust LEVEL] [--resume SESSION-ID] [--resume-database PATH] [--resume-artifacts PATH] [--thinking on|off] [--raw-model-log PATH] [--yolo] [REQUEST]\n"
                 + "       threadsmith --mcp ACTION [PROFILE] [CAPABILITY] [key=value ...] [--confirm] [--revoke-current] [--allow-local-cleanup]\n"
                 + "       threadsmith [--tui[=tuikit|original]] --codex-login | --codex-status | --codex-logout\n"
-                + "       threadsmith --version");
+                + "       threadsmith --version\n"
+                + "--yolo: session-only permission bypass; Ctrl+Alt+Y toggles while idle. Retained across /new, never restored after host restart.");
             return 0;
         }
 
@@ -282,6 +283,7 @@ public static class Program
         IConfigurationRoot? configuration = null;
         IConfigurationRoot? trustedConfiguration = null;
         var policyBinding = new SessionPolicyBinding();
+        policyBinding.YoloMode.TrySetEnabled(commandLine.Yolo);
         try
         {
             configuration = progress.Run("configuration.load", "Load configuration", () => ConfigurationBootstrap.Build(args, paths, commandLine), cancellationToken);
@@ -542,6 +544,7 @@ public static class Program
                 new ShellRunContext
                 {
                     EarlySurface = surface,
+                    YoloMode = policyBinding.YoloMode,
                     ImageArtifacts = foundation.ArtifactStore,
                     ToolStatisticsHealth = foundation.ToolStatistics,
                     SemanticStartupProgress = foundation.SemanticEngines.StartupProgress,

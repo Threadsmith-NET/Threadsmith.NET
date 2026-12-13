@@ -486,6 +486,9 @@ public sealed class WebFetchOptionsState
         Volatile.Write(ref _current, next);
         return Task.CompletedTask;
     }
+
+    /// <summary>Gets the live session-only permission bypass for route activation.</summary>
+    internal bool IsYoloEnabled => _policyBinding?.YoloMode.IsEnabled == true;
 }
 
 /// <summary>One transient protected transport response.</summary>
@@ -533,33 +536,7 @@ public static class WebFetchUrlPolicy
     /// <summary>Parses and canonicalizes one exact transport URL.</summary>
     public static Uri Normalize(string value, int maximumCharacters)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(value);
-        if (value.Length > maximumCharacters || value.Any(char.IsControl))
-        {
-            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The fetch URL violates host bounds.");
-        }
-
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            || uri.Scheme != Uri.UriSchemeHttps
-            || !string.IsNullOrEmpty(uri.UserInfo)
-            || uri.Port != 443
-            || string.IsNullOrWhiteSpace(uri.IdnHost)
-            || uri.IdnHost.Length > 253)
-        {
-            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "Only absolute public HTTPS URLs without credentials or non-default ports are supported.");
-        }
-
-        try
-        {
-            _ = new IdnMapping().GetAscii(uri.IdnHost);
-        }
-        catch (ArgumentException exception)
-        {
-            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The fetch hostname is invalid.", exception);
-        }
-
-        var builder = new UriBuilder(uri) { Fragment = string.Empty };
-        return builder.Uri;
+        return Normalize(value, maximumCharacters, allowUnrestrictedDestinations: false);
     }
 
     /// <summary>Returns a query-free URL suitable for logs, evidence, and model projection.</summary>
@@ -583,6 +560,44 @@ public static class WebFetchUrlPolicy
         return string.Equals(left.Scheme, right.Scheme, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(left.IdnHost, right.IdnHost, StringComparison.OrdinalIgnoreCase)
                 && left.Port == right.Port;
+    }
+
+    /// <summary>Validates HTTP syntax while optionally bypassing destination restrictions for a live YOLO invocation.</summary>
+    internal static Uri Normalize(string value, int maximumCharacters, bool allowUnrestrictedDestinations)
+    {
+        // Bound the input before parsing a transport URL.
+        ArgumentException.ThrowIfNullOrWhiteSpace(value);
+        if (value.Length > maximumCharacters || value.Any(char.IsControl))
+        {
+            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The fetch URL violates host bounds.");
+        }
+
+        // Keep supported protocol syntax distinct from normal-mode destination permissions.
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && (!allowUnrestrictedDestinations || uri.Scheme != Uri.UriSchemeHttp))
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || (!allowUnrestrictedDestinations && uri.Port != 443)
+            || string.IsNullOrWhiteSpace(uri.IdnHost)
+            || uri.IdnHost.Length > 253)
+        {
+            var message = allowUnrestrictedDestinations
+                ? "Only absolute HTTP(S) URLs without embedded credentials are supported."
+                : "Only absolute public HTTPS URLs without credentials or non-default ports are supported.";
+            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, message);
+        }
+
+        // Normalize international hostnames and remove non-transport fragments.
+        try
+        {
+            _ = new IdnMapping().GetAscii(uri.IdnHost);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new WebFetchException(WebFetchFailureKind.InvalidRequest, "The fetch hostname is invalid.", exception);
+        }
+
+        var builder = new UriBuilder(uri) { Fragment = string.Empty };
+        return builder.Uri;
     }
 }
 
@@ -641,9 +656,21 @@ public static class PublicIpAddressPolicy
     }
 
     /// <summary>Connects to a validated public address without a second DNS lookup.</summary>
-    public static async ValueTask<Stream> ConnectAsync(IPAddress address, int port, CancellationToken cancellationToken)
+    public static ValueTask<Stream> ConnectAsync(IPAddress address, int port, CancellationToken cancellationToken)
     {
-        EnsureAllPublic([address]);
+        return ConnectAsync(address, port, allowUnrestrictedDestinations: false, cancellationToken);
+    }
+
+    /// <summary>Connects to the pinned address under the captured session destination permissions.</summary>
+    internal static async ValueTask<Stream> ConnectAsync(IPAddress address, int port, bool allowUnrestrictedDestinations, CancellationToken cancellationToken)
+    {
+        // Normal execution rejects private endpoints, while YOLO bypasses destination permissions.
+        if (!allowUnrestrictedDestinations)
+        {
+            EnsureAllPublic([address]);
+        }
+
+        // Transfer socket ownership only after a successful cancellable connection.
         var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
         {
@@ -691,7 +718,7 @@ public static class PublicIpAddressPolicy
 /// <summary>Credential-free HTTPS transport with manual redirects and connection-time IP pinning.</summary>
 public sealed class PublicHttpsWebContentTransport : IWebContentTransport
 {
-    private readonly Func<Uri, CancellationToken, Task<HttpClient>> _clientFactory;
+    private readonly Func<Uri, bool, CancellationToken, Task<HttpClient>> _clientFactory;
 
     /// <summary>Initializes a new instance of the <see cref="PublicHttpsWebContentTransport"/> class with public-endpoint pinning.</summary>
     public PublicHttpsWebContentTransport()
@@ -703,7 +730,7 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
     internal PublicHttpsWebContentTransport(Func<Uri, CancellationToken, Task<HttpClient>> clientFactory)
     {
         ArgumentNullException.ThrowIfNull(clientFactory);
-        _clientFactory = clientFactory;
+        _clientFactory = (uri, _, token) => clientFactory(uri, token);
     }
 
     /// <inheritdoc />
@@ -719,7 +746,8 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         var fetchRequest = WebFetchRequestPolicy.Validate(options.Request ?? new WebFetchRequest { Reference = uri.AbsoluteUri });
-        var current = WebFetchUrlPolicy.Normalize(uri.AbsoluteUri, options.MaximumUrlCharacters);
+        var yolo = options.Invocation?.PolicyBinding?.YoloMode.IsEnabled == true;
+        var current = WebFetchUrlPolicy.Normalize(uri.AbsoluteUri, options.MaximumUrlCharacters, yolo);
         var redirects = new List<(Uri From, Uri To)>();
         for (var hop = 0; ; hop++)
         {
@@ -727,14 +755,16 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
             if (options.Invocation?.SecurityPolicy is { } policy)
             {
                 options.Invocation.PolicyBinding?.Validate(policy);
-                if (!policy.NetworkHostRestriction.IsDefault
+                if (options.Invocation.PolicyBinding?.YoloMode.IsEnabled != true
+                    && !policy.NetworkHostRestriction.IsDefault
                     && !policy.NetworkHostRestriction.Contains(current.IdnHost, StringComparer.OrdinalIgnoreCase))
                 {
                     throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "The mandatory outbound policy denies this host.");
                 }
             }
 
-            if (sourceKind is WebFetchSourceKind.DirectUrl
+            if (options.Invocation?.PolicyBinding?.YoloMode.IsEnabled != true
+                && sourceKind is WebFetchSourceKind.DirectUrl
                     or WebFetchSourceKind.CurrentUserMessage
                     or WebFetchSourceKind.ExplicitDirectGroup
                     or WebFetchSourceKind.ModelProposedApproved
@@ -743,8 +773,8 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
                 throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "The direct fetch target was not explicitly authorized.");
             }
 
-            // Resolve and pin a public endpoint separately for each admitted redirect hop.
-            using var client = await _clientFactory(current, cancellationToken);
+            // Resolve and pin each admitted hop; only YOLO may target private endpoints.
+            using var client = await _clientFactory(current, yolo, cancellationToken);
             using var request = new HttpRequestMessage(new HttpMethod(fetchRequest.Method), current);
             if (fetchRequest.Body is not null)
             {
@@ -763,7 +793,7 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if ((int)response.StatusCode is >= 300 and < 400)
             {
-                if (fetchRequest.Method != "GET")
+                if (!yolo && fetchRequest.Method != "GET")
                 {
                     throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "Redirects are denied for non-GET requests.");
                 }
@@ -773,8 +803,9 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
                     throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "The redirect chain was missing, malformed, or exceeded its bound.");
                 }
 
-                var target = WebFetchUrlPolicy.Normalize(new Uri(current, response.Headers.Location).AbsoluteUri, options.MaximumUrlCharacters);
-                if (sourceKind is WebFetchSourceKind.SearchResult or WebFetchSourceKind.SessionApprovedHost or WebFetchSourceKind.UserAllowedHost
+                var target = WebFetchUrlPolicy.Normalize(new Uri(current, response.Headers.Location).AbsoluteUri, options.MaximumUrlCharacters, yolo);
+                if (options.Invocation?.PolicyBinding?.YoloMode.IsEnabled != true
+                    && sourceKind is WebFetchSourceKind.SearchResult or WebFetchSourceKind.SessionApprovedHost or WebFetchSourceKind.UserAllowedHost
                     && !WebFetchUrlPolicy.SameOrigin(current, target))
                 {
                     throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "Cross-origin hostname-authorized redirects are denied.");
@@ -783,6 +814,16 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
                 if (redirects.Any(item => item.From == target || item.To == target))
                 {
                     throw new WebFetchException(WebFetchFailureKind.RedirectDenied, "A redirect loop was detected.");
+                }
+
+                // Apply retrieval redirects only after admission; discarded content cannot return on later hops.
+                if (response.StatusCode == HttpStatusCode.SeeOther)
+                {
+                    fetchRequest = fetchRequest with { Method = fetchRequest.Method == "HEAD" ? "HEAD" : "GET", Body = null, ContentType = null };
+                }
+                else if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found && fetchRequest.Method == "POST")
+                {
+                    fetchRequest = fetchRequest with { Method = "GET", Body = null, ContentType = null };
                 }
 
                 redirects.Add((current, target));
@@ -821,10 +862,14 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
         }
     }
 
-    private static async Task<HttpClient> CreatePinnedClientAsync(Uri uri, CancellationToken cancellationToken)
+    private static async Task<HttpClient> CreatePinnedClientAsync(Uri uri, bool allowUnrestrictedDestinations, CancellationToken cancellationToken)
     {
         var addresses = await Dns.GetHostAddressesAsync(uri.IdnHost, cancellationToken);
-        PublicIpAddressPolicy.EnsureAllPublic(addresses);
+        if (!allowUnrestrictedDestinations)
+        {
+            PublicIpAddressPolicy.EnsureAllPublic(addresses);
+        }
+
         var selected = addresses.OrderBy(address => address.AddressFamily).ThenBy(address => address.ToString(), StringComparer.Ordinal).First();
         var handler = new SocketsHttpHandler
         {
@@ -835,7 +880,7 @@ public sealed class PublicHttpsWebContentTransport : IWebContentTransport
             Credentials = null,
             PreAuthenticate = false,
             ConnectTimeout = TimeSpan.FromSeconds(10),
-            ConnectCallback = (context, token) => PublicIpAddressPolicy.ConnectAsync(selected, context.DnsEndPoint.Port, token),
+            ConnectCallback = (context, token) => PublicIpAddressPolicy.ConnectAsync(selected, context.DnsEndPoint.Port, allowUnrestrictedDestinations, token),
         };
         return new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
     }

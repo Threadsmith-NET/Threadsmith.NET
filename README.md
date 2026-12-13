@@ -33,6 +33,16 @@ Threadsmith is a governed execution environment, not a general operating-system 
 
 If you spend the time to properly configure the command policies, you can really lock the system down and only allow the specific behaviors that you need. In my opinion, in most cases a sandbox isn't needed. I've personally tested this with an abliterated model with instructions to pretend that it was on an episode of "Agents Gone Wild" and the model wasn't able to "escape". 
 
+## YOLO mode (dangerous)
+
+Launch with `--yolo`, or press **Ctrl+Alt+Y** in the TUIKit frontend while idle, to toggle a session-only permission bypass. Changes are rejected during a turn, including admission and cleanup; they are never deferred. A flashing **YOLO** label appears inside the lower-right composer border, alternating every 500 ms.
+
+YOLO bypasses filesystem permission checks for `read_file`, `list_files`, `search`, `write_file`, and `edit_source`; `run_process` command policies, approval, and executable allowlists; and web-search/fetch consent and domain restrictions, including non-GET approval. Web requests may reach private HTTP(S) addresses and arbitrary ports, and non-GET requests may follow redirects. **Enabled tools can read or overwrite sensitive files, execute arbitrary commands, and send data or destructive requests without a permission prompt.** Use only in an environment whose data and credentials you are prepared to expose.
+
+YOLO removes the parent's normal filesystem permission ceiling when creating assignments, but each child remains bounded by its frozen assignment scope and tool capabilities. Child file mutations reject symbolic links and junctions that could escape those roots; parent YOLO operations retain their link-access bypass. Root searches intentionally include normally ignored/generated directories, so searches can do substantially more work.
+
+YOLO does **not** enable tools, expand an existing child's assignment, or bypass cancellation, input/output limits, overwrite opt-in, source preconditions, transactional integrity, or compiler admission. `edit_source` still takes repository-relative transaction endpoints; use the existing direct-write or shell tools for operations outside that contract. The setting lives only in the running host session: it survives `/new` but is not saved in configuration or restored on restart/resume unless `--yolo` is explicitly supplied again. Turning it off restores the existing restrictions without saving new grants.
+
 ## Who is Threadsmith for?
 
 Short answer: me—and, I hope, other developers who value .NET, strong typing, and compiler-aware agentic engineering. The project grew from the belief that better structure and better evidence can help agents produce cleaner code with fewer avoidable runtime and integration errors. The approach is especially relevant to substantial C# codebases, but its underlying ideas can apply to other languages and toolchains too.

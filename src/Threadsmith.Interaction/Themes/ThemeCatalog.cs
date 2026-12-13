@@ -184,6 +184,10 @@ internal static class BuiltInThemes
             new(PresentationTextRole.MarkdownQuote, new TuiTextStyle(TuiColor.Parse("grey"), Decorations: TuiTextDecoration.Dim | TuiTextDecoration.Italic)),
             new(PresentationTextRole.MarkdownListMarker, new TuiTextStyle(TuiColor.Parse("brightcyan"), Decorations: TuiTextDecoration.Bold)),
             new(PresentationTextRole.MarkdownTableBorder, new TuiTextStyle(TuiColor.Parse("grey"), Decorations: TuiTextDecoration.Dim)),
+            new(PresentationTextRole.ToastStatus, new TuiTextStyle(TuiColor.Parse("cyan"), TuiColor.Parse("#123A3F"))),
+            new(PresentationTextRole.ToastSuccess, new TuiTextStyle(TuiColor.Parse("brightgreen"), TuiColor.Parse("#1B401B"), Decorations: TuiTextDecoration.Bold)),
+            new(PresentationTextRole.ToastWarning, new TuiTextStyle(TuiColor.Parse("brightyellow"), TuiColor.Parse("#40401B"), Decorations: TuiTextDecoration.Bold)),
+            new(PresentationTextRole.ToastError, new TuiTextStyle(TuiColor.Parse("brightred"), TuiColor.Parse("#401B1B"), Decorations: TuiTextDecoration.Bold)),
         ];
         return new ConfiguredTheme(
             "Markdown Friendly Dark",
@@ -204,6 +208,20 @@ internal static class BuiltInThemes
         bool accessible = false)
     {
         var emphasis = accessible ? TuiTextDecoration.Bold | TuiTextDecoration.Underline : TuiTextDecoration.Bold;
+
+        // Toast chips use severity-tinted backgrounds; the accessible theme uses black text on bright backgrounds.
+        var toastStatus = accessible
+            ? new TuiTextStyle(TuiColor.Parse("black"), TuiColor.Parse(accent), emphasis)
+            : new TuiTextStyle(TuiColor.Parse(foreground), TuiColor.Parse("#123A3F"));
+        var toastSuccess = accessible
+            ? new TuiTextStyle(TuiColor.Parse("black"), TuiColor.Parse(success), emphasis)
+            : new TuiTextStyle(TuiColor.Parse(success), TuiColor.Parse("#1B401B"), emphasis);
+        var toastWarning = accessible
+            ? new TuiTextStyle(TuiColor.Parse("black"), TuiColor.Parse("brightyellow"), emphasis)
+            : new TuiTextStyle(TuiColor.Parse("brightyellow"), TuiColor.Parse("#40401B"), emphasis);
+        var toastError = accessible
+            ? new TuiTextStyle(TuiColor.Parse("black"), TuiColor.Parse(failure), emphasis)
+            : new TuiTextStyle(TuiColor.Parse(failure), TuiColor.Parse("#401B1B"), emphasis);
         KeyValuePair<PresentationTextRole, TuiTextStyle>[] styles =
         [
             new(PresentationTextRole.TitleBarRole, new TuiTextStyle(TuiColor.Parse(accent), Decorations: emphasis)),
@@ -234,6 +252,10 @@ internal static class BuiltInThemes
             new(PresentationTextRole.DiffAdded, new TuiTextStyle(TuiColor.Parse(success))),
             new(PresentationTextRole.DiffRemoved, new TuiTextStyle(TuiColor.Parse(failure))),
             new(PresentationTextRole.DiffContext, new TuiTextStyle(TuiColor.Parse(foreground))),
+            new(PresentationTextRole.ToastStatus, toastStatus),
+            new(PresentationTextRole.ToastSuccess, toastSuccess),
+            new(PresentationTextRole.ToastWarning, toastWarning),
+            new(PresentationTextRole.ToastError, toastError),
         ];
         return new ConfiguredTheme(name, new TuiTheme(id, styles), TuiThemeUi.Default, true);
     }

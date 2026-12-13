@@ -132,7 +132,8 @@ public sealed class ToolStateManager : IToolStateManager
         _writeFileConfiguration = writeFileConfiguration;
         _policyBinding = policyBinding;
         _fetchAuthorization?.SetCurrentMessageConsentEvaluator(
-            repositoryRoot => _consentStore.HasCurrentMessageUrlConsent(repositoryRoot));
+            repositoryRoot => _policyBinding?.YoloMode.IsEnabled == true
+                || _consentStore.HasCurrentMessageUrlConsent(repositoryRoot));
 
         // Distinguish an absent preference from an explicitly empty repository allowlist.
         var enabledSection = configuration.GetSection("tools:enabled");
@@ -224,7 +225,9 @@ public sealed class ToolStateManager : IToolStateManager
     public bool CanSupplyRequiredTool(string toolId)
     {
         var definition = GetDefinition(toolId);
-        return HasAvailabilityConsent(definition);
+        return _policyBinding?.YoloMode.IsEnabled == true && definition.Id is "web_search" or "web_request"
+            ? IsEnabledCore(definition)
+            : HasAvailabilityConsent(definition);
     }
 
     /// <inheritdoc />
@@ -373,7 +376,7 @@ public sealed class ToolStateManager : IToolStateManager
                         AvailabilityReasonCode = policyReason is not null ? "policy_denied" : availability?.ReasonCode ?? (defaultDisabled ? "default_disabled" : null),
                         Essential = definition.Essential,
                         ConsentRequired = definition.RequiresOutboundConsent
-                            && !_consentStore.HasValidConsent(definition.Id, _repositoryRoot),
+                            && !HasOutboundConsent(definition),
                     };
                 })
                 .ToArray();
@@ -515,8 +518,14 @@ public sealed class ToolStateManager : IToolStateManager
 
     private bool HasAvailabilityConsent(ToolDefinition definition)
     {
-        return (!definition.RequiresOutboundConsent || _consentStore.HasValidConsent(definition.Id, _repositoryRoot))
+        return (!definition.RequiresOutboundConsent || HasOutboundConsent(definition))
             && (!IsMcpTool(definition) || _mcpApprovals.HasApproval(_repositoryRoot, GetPreferenceId(definition)));
+    }
+
+    private bool HasOutboundConsent(ToolDefinition definition)
+    {
+        return (_policyBinding?.YoloMode.IsEnabled == true && definition.Id is "web_search" or "web_request")
+            || _consentStore.HasValidConsent(definition.Id, _repositoryRoot);
     }
 
     private static bool IsMcpTool(ToolDefinition definition)

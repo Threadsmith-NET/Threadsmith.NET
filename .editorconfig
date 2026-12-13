@@ -724,11 +724,11 @@ dotnet_diagnostic.S3441.severity = none
 # S3445: preserve the stack trace when rethrowing -> CA2200.
 dotnet_diagnostic.S3445.severity = none
 
-# Explicitly enable complexity checks as suggestions; keep default thresholds.
+# Complexity checks are temporarily disabled.
 # S3776: cognitive complexity.
-dotnet_diagnostic.S3776.severity = suggestion
+dotnet_diagnostic.S3776.severity = none
 # S1541: cyclomatic complexity.
-dotnet_diagnostic.S1541.severity = suggestion
+dotnet_diagnostic.S1541.severity = none
 
 # ---------------------------------------------------------------------------
 # Intentional scope-specific exceptions

@@ -15,8 +15,10 @@ public sealed class LocalTextEmbeddingGenerator : ITextEmbeddingGenerator, IAsyn
     internal const int MaximumTokens = MiniLmEmbedderEngine.MaximumTokens;
     private const string SpaceId = "minilm-l12-v2:9bc18616990647530c139b95df1d1aa30cd115b7:mlnet-bert-default-wrapped:mean-mask-f32:l2-f32:256:v2";
     private readonly TimeSpan _disposalTimeout;
+#pragma warning disable S2930 // Retained for admission races and abandoned native workers; DisposeAsync cancels but cannot safely dispose these synchronization objects.
     private readonly SemaphoreSlim _inferenceGate = new(1, 1);
     private readonly CancellationTokenSource _shutdown = new();
+#pragma warning restore S2930
     private readonly string _assetDirectory;
     private readonly Action? _inferenceStarted;
     private MiniLmEmbedderEngine? _engine;

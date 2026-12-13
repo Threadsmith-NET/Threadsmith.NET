@@ -333,6 +333,12 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
     /// <summary>Attaches storage services once before the composer is available.</summary>
     internal Task AttachStartupServicesAsync(IImageArtifactStore? images, IToolStatisticsHealthSource? statistics, CancellationToken cancellationToken)
     {
+        return AttachStartupServicesAsync(images, statistics, null, cancellationToken);
+    }
+
+    /// <summary>Attaches the host's live session authority at the existing startup handoff.</summary>
+    internal Task AttachStartupServicesAsync(IImageArtifactStore? images, IToolStatisticsHealthSource? statistics, SessionYoloMode? yoloMode, CancellationToken cancellationToken)
+    {
         return EnqueueAsync(
             () =>
         {
@@ -344,6 +350,7 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
             _startupServicesAttached = true;
             _imageArtifacts = images;
             _toolStatisticsHealth = statistics;
+            _yoloMode = yoloMode;
         },
             cancellationToken);
     }

@@ -56,6 +56,12 @@ internal static class WorkspaceLayout
         return new(2, Math.Max(0, size.Height - 1), Math.Max(0, size.Width - 4), 1);
     }
 
+    /// <summary>Reserves four bottom-border cells immediately before the composer corner.</summary>
+    internal static Rect YoloIndicator(Size size)
+    {
+        return size.Width >= 6 && size.Height >= 2 ? new Rect(size.Width - 5, size.Height - 1, 4, 1) : default;
+    }
+
     /// <summary>Gets the exact editor rectangle within the composer border.</summary>
     internal static Rect ComposerContent(Size size)
     {

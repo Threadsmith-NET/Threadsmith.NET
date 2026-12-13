@@ -70,10 +70,10 @@ public static class AgentToolPolicy
             ];
         }
 
-        // Intersect assignment scope for mutation authority while retaining parent inspection locations.
+        // YOLO removes the parent's permission ceiling, never the frozen child assignment scope.
         var caseContext = new RepositoryPathCaseContext(repositoryPath);
         var mutationRoots = IntersectApprovedRoots(
-            parent.ApprovedRoots,
+            parent.PolicyBinding?.YoloMode.IsEnabled == true && !parent.IsChildAgent ? ["."] : parent.ApprovedRoots,
             frozenAssignment.Scope.Files.Concat(frozenAssignment.Scope.Directories),
             repositoryPath,
             caseContext);

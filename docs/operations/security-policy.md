@@ -65,7 +65,7 @@ Native validation's explicit `limits.validation.timeoutMilliseconds` remains an 
 | `skills:trustedSigners`, `allowlistedPackages`, `enabledSelectors`, `revokedDigests`, `deniedSkillIds`, `deniedPublishers`, `revokedSigners`, `organizationCatalogPath` | Trusted; existing empty grants/revocations and optional catalog | Existing skill catalogs and authorization/revocation stores |
 | `repository:configurationBytes` | Trusted; 1 MiB | Bounded ordinary and policy input loading |
 | `secretResolution:limits`, `limits:policyStores`, `context:deployedPrompts:limits` | Trusted; existing typed resource defaults | Secret resolver, policy stores, prompt loader |
-| `agents:delegateAgents`, `delegation`, `queueCapacity`, `maxActiveGlobal`, `maxActivePerParent`, `maxActiveImplementers`, `shutdownTimeoutSeconds` | Trusted; existing delegation option defaults | Delegation orchestration and child budget intersection |
+| `agents:delegateAgents`, `delegation`, `queueCapacity`, `maxActiveGlobal`, `maxActivePerParent`, `shutdownTimeoutSeconds` | Trusted; existing delegation option defaults; global and per-parent concurrency limits apply to all roles | Delegation orchestration and child budget intersection |
 | `tools:enabled`, `disabled`, `defaultEnabledOverrides` | Ordinary availability preferences | `ToolStateManager`; never overrides policy denial |
 | `tools:config:memories`, theme/output/ranking and retrieval settings | Ordinary; existing defaults and independent memory lifecycle | Existing memory/presentation consumers; not classified wholesale as authority |
 

@@ -550,11 +550,6 @@ public sealed record PermissionConfiguration
         [ConfigurationPermission(Shape = PermissionInputShape.Subtree, AdapterOwned = true)]
         public JsonElement? MaxActivePerParent { get; init; }
 
-        /// <summary>Configuration contract for agents:maxActiveImplementers.</summary>
-        [JsonPropertyName("maxActiveImplementers")]
-        [ConfigurationPermission(Shape = PermissionInputShape.Subtree, AdapterOwned = true)]
-        public JsonElement? MaxActiveImplementers { get; init; }
-
         /// <summary>Configuration contract for agents:shutdownTimeoutSeconds.</summary>
         [JsonPropertyName("shutdownTimeoutSeconds")]
         [ConfigurationPermission(Shape = PermissionInputShape.Subtree, AdapterOwned = true)]

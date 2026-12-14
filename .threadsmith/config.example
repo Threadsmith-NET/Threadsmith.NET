@@ -155,11 +155,10 @@
   "agents": {
     // Bounded fair admission queue across parents.
     "queueCapacity": 32,
-    // Concurrent child limits, including read-only implementer proposals.
+    // Concurrent child limits apply to all roles.
     // Worktree workers require separate approved ownership and host APIs.
     "maxActiveGlobal": 4,
     "maxActivePerParent": 3,
-    "maxActiveImplementers": 2,
     // Bounded host-shutdown join/cleanup backstop.
     "shutdownTimeoutSeconds": 30
     // Trusted user/machine agents.delegation settings use positive values as

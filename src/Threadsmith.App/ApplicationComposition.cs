@@ -644,7 +644,6 @@ internal static class ApplicationComposition
                 QueueCapacity = host.TrustedConfiguration.GetValue("agents:queueCapacity", 32),
                 MaximumActiveChildren = host.TrustedConfiguration.GetValue("agents:maxActiveGlobal", 4),
                 MaximumActiveChildrenPerParent = host.TrustedConfiguration.GetValue("agents:maxActivePerParent", 3),
-                MaximumActiveImplementers = host.TrustedConfiguration.GetValue("agents:maxActiveImplementers", 2),
                 ShutdownTimeout = TimeSpan.FromSeconds(
                     host.TrustedConfiguration.GetValue("agents:shutdownTimeoutSeconds", 30d)),
             };
@@ -656,7 +655,6 @@ internal static class ApplicationComposition
                     QueueCapacity = 0,
                     MaximumActiveChildren = 0,
                     MaximumActiveChildrenPerParent = 0,
-                    MaximumActiveImplementers = 0,
                     ShutdownTimeout = TimeSpan.Zero,
                 };
             }

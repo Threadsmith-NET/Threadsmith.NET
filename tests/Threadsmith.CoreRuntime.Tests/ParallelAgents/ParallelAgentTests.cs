@@ -12,48 +12,52 @@ using Xunit;
 public sealed partial class ParallelAgentTests
 {
     /// <summary>Verifies bounded scheduling executes children concurrently without creating an agent process.</summary>
-    [Fact]
-    public async Task Scheduler_RunsInProcessAndHonorsGlobalLimit()
+    [Theory]
+    [InlineData(AgentRole.Explorer)]
+    [InlineData(AgentRole.Implementer)]
+    public async Task Scheduler_RunsInProcessAndHonorsGlobalLimit(AgentRole role)
     {
-        // Arrange
+        // Arrange ordinary responses and a limit above the former role-specific ceiling.
         var plan = CreatePlan(
-            CreateAssignment(AgentRole.Explorer, "src/A.cs"),
-            CreateAssignment(AgentRole.Explorer, "src/B.cs"),
-            CreateAssignment(AgentRole.Explorer, "src/C.cs"));
-        var runner = new TrackingRunner(2);
+            CreateAssignment(role, "src/A.cs") with { OutputSchema = AgentAssignment.ResponseSchema },
+            CreateAssignment(role, "src/B.cs") with { OutputSchema = AgentAssignment.ResponseSchema },
+            CreateAssignment(role, "src/C.cs") with { OutputSchema = AgentAssignment.ResponseSchema },
+            CreateAssignment(role, "src/D.cs") with { OutputSchema = AgentAssignment.ResponseSchema });
+        var runner = new TrackingRunner(3);
         await using var scheduler = new AgentRunScheduler(
             new AgentSchedulerOptions
             {
                 QueueCapacity = 8,
-                MaximumActiveChildren = 2,
-                MaximumActiveChildrenPerParent = 2,
-                MaximumActiveImplementers = 1,
-                ShutdownTimeout = TimeSpan.FromSeconds(2),
+                MaximumActiveChildren = 3,
+                MaximumActiveChildrenPerParent = 4,
+                ShutdownTimeout = TimeSpan.Zero,
             },
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var processId = Environment.ProcessId;
 
-        // Act
+        // Act: scheduling enters each runner synchronously until its release barrier.
         var running = scheduler.RunAsync(plan, runner, TestContext.Current.CancellationToken);
+        Assert.Equal(3, runner.Active);
         await runner.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(2, runner.Active);
         runner.Release.TrySetResult();
         var outcomes = await running;
 
         // Assert
         Assert.Equal(processId, Environment.ProcessId);
-        Assert.Equal(3, outcomes.Count);
+        Assert.Equal(4, outcomes.Count);
         Assert.All(outcomes, item => Assert.Equal(AgentRunStatus.Completed, item.Status));
-        Assert.Equal(2, runner.MaximumActive);
+        Assert.Equal(3, runner.MaximumActive);
     }
 
     /// <summary>Verifies separate delegations from one parent share the same concurrency ceiling.</summary>
-    [Fact]
-    public async Task Scheduler_ConcurrentDelegations_HonorSharedParentLimit()
+    [Theory]
+    [InlineData(AgentRole.Explorer)]
+    [InlineData(AgentRole.Implementer)]
+    public async Task Scheduler_ConcurrentDelegations_HonorSharedParentLimit(AgentRole role)
     {
         // Arrange
-        var first = CreatePlan(CreateAssignment(AgentRole.Explorer, "src/A.cs"));
-        var second = CreatePlan(CreateAssignment(AgentRole.Explorer, "src/B.cs"));
+        var first = CreatePlan(CreateAssignment(role, "src/A.cs") with { OutputSchema = AgentAssignment.ResponseSchema });
+        var second = CreatePlan(CreateAssignment(role, "src/B.cs") with { OutputSchema = AgentAssignment.ResponseSchema });
         second = second with
         {
             Provenance = second.Provenance with
@@ -68,7 +72,6 @@ public sealed partial class ParallelAgentTests
                 QueueCapacity = 8,
                 MaximumActiveChildren = 2,
                 MaximumActiveChildrenPerParent = 1,
-                MaximumActiveImplementers = 1,
                 ShutdownTimeout = TimeSpan.FromSeconds(2),
             },
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
@@ -746,7 +749,10 @@ public sealed partial class ParallelAgentTests
                 }
 
                 await Release.Task.WaitAsync(cancellationToken);
-                return CreateFindingOutcome(assignment, plan.Provenance.Generation);
+                return CreateFindingOutcome(assignment, plan.Provenance.Generation) with
+                {
+                    Response = assignment.OutputSchema == AgentAssignment.ResponseSchema ? "Completed." : null,
+                };
             }
             finally
             {

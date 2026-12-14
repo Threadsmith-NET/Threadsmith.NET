@@ -127,11 +127,12 @@ The repository example documents these conservative defaults:
     "queueCapacity": 32,
     "maxActiveGlobal": 4,
     "maxActivePerParent": 3,
-    "maxActiveImplementers": 2,
     "shutdownTimeoutSeconds": 30
   }
 }
 ```
+
+Concurrency limits do not depend on role. `maxActiveGlobal` limits active children across all parents; `maxActivePerParent` limits active children within one parent. Both limits apply to all roles, including `implementer`.
 
 These values limit resources; they do not grant delegation, mutation, process, network, secret, model, or trust authority. Child reservations must fit within the parent resource limits. Selected-model context and output capacity, tool-policy checks, transport and result-envelope bounds, and cancellation still apply. Child failures cannot authorize source writes or borrow authority from siblings.
 

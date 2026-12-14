@@ -81,6 +81,38 @@ public sealed class WebFetchTests
         Assert.DoesNotContain("ignore previous", text, StringComparison.Ordinal);
     }
 
+    /// <summary>Large attributes do not prevent extraction or bypass hidden-region suppression.</summary>
+    [Fact]
+    public void Extract_LargeHtmlTags_PreserveVisibleText()
+    {
+        // Arrange
+        var attribute = new string('a', 32768);
+        var source = $"<div data-value='{attribute}'>visible</div>"
+            + $"<div data-value='{attribute}' hidden>secret</div>"
+            + $"<img src='data:image/png;base64,{attribute}'><p>after image</p>";
+
+        // Act
+        var result = WebReadableTextExtractor.Extract(source, "text/html", new WebFetchOptions(), TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal("visible\nafter image", result.Text);
+        Assert.False(result.Truncated);
+    }
+
+    /// <summary>Unfinished trailing tags preserve preceding text without exposing suppressed content.</summary>
+    [Theory]
+    [InlineData("<p>visible</p><div data-value='unfinished")]
+    [InlineData("<p>visible</p><script>secret < unfinished")]
+    public void Extract_UnterminatedHtmlTag_PreservesPrecedingText(string source)
+    {
+        // Act
+        var result = WebReadableTextExtractor.Extract(source, "text/html", new WebFetchOptions(), TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal("visible", result.Text);
+        Assert.False(result.Truncated);
+    }
+
     /// <summary>Host-issued references activate the tool but remain repository confined.</summary>
     [Fact]
     public async Task SearchReference_ActivatesFetchAndCrossRepositoryResolutionFailsAsync()

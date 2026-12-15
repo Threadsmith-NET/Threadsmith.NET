@@ -15,13 +15,12 @@ public sealed class FileReadTracker : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly StringComparer _pathComparer;
     private readonly Dictionary<RunId, Dictionary<string, string>> _observed = [];
-    private readonly Dictionary<string, SemaphoreSlim> _writeGates;
+    private readonly SemaphoreSlim _mutationGate = new(1, 1);
     private bool _disposed;
 
     private FileReadTracker(StringComparer pathComparer)
     {
         _pathComparer = pathComparer;
-        _writeGates = new(pathComparer);
     }
 
     /// <summary>Gets the tracker shared by the invocation's primary operation, or null when the invocation has no operation scope.</summary>
@@ -89,6 +88,47 @@ public sealed class FileReadTracker : IAsyncDisposable
         }
     }
 
+    /// <summary>Captures an independent snapshot of all paths observed by one run for expanded mutation checks.</summary>
+    public IReadOnlyDictionary<string, string> GetObservations(RunId runId)
+    {
+        lock (_gate)
+        {
+            var snapshot = _observed.TryGetValue(runId, out var files)
+                ? new Dictionary<string, string>(files, _pathComparer)
+                : new(_pathComparer);
+            return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(snapshot);
+        }
+    }
+
+    /// <summary>Advances an authored endpoint only if no newer, different observation has replaced its prior identity.</summary>
+    public void RecordWritten(RunId runId, string path, string? beforeSha256, string? afterSha256)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            // Do not let a delayed write receipt replace a newer read or another completed own write.
+            var current = GetObserved(runId, path);
+            if (current is not null && !string.Equals(current, beforeSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (afterSha256 is null)
+            {
+                Forget(runId, path);
+            }
+            else
+            {
+                RecordObserved(runId, path, afterSha256);
+            }
+        }
+    }
+
     /// <summary>Removes an agent run's observation, for example after it deleted or moved the file.</summary>
     public void Forget(RunId runId, string path)
     {
@@ -102,27 +142,18 @@ public sealed class FileReadTracker : IAsyncDisposable
         }
     }
 
-    /// <summary>Serializes tracked writes to one path so a digest check and its publication cannot interleave with another tracked write.</summary>
-    /// <returns>A lease that releases the path when disposed.</returns>
-    public async Task<IDisposable> AcquireWriteAsync(string path, CancellationToken cancellationToken = default)
+    /// <summary>Serializes source and artifact writes for this operation, including dynamically discovered rename endpoints.</summary>
+    /// <remarks>Acquire before the repository edit lease and hold through successful-write bookkeeping.</remarks>
+    /// <returns>A lease that releases mutation admission when disposed.</returns>
+    public async Task<IDisposable> AcquireMutationAsync(CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        SemaphoreSlim gate;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var key = Path.GetFullPath(path);
-            if (!_writeGates.TryGetValue(key, out var existing))
-            {
-                existing = new SemaphoreSlim(1, 1);
-                _writeGates.Add(key, existing);
-            }
-
-            gate = existing;
         }
 
-        await gate.WaitAsync(cancellationToken);
-        return new WriteLease(gate);
+        await _mutationGate.WaitAsync(cancellationToken);
+        return new WriteLease(_mutationGate);
     }
 
     /// <inheritdoc />
@@ -133,7 +164,6 @@ public sealed class FileReadTracker : IAsyncDisposable
         {
             _disposed = true;
             _observed.Clear();
-            _writeGates.Clear();
         }
 
         return ValueTask.CompletedTask;

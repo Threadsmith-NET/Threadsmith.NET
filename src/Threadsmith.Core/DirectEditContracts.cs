@@ -17,7 +17,7 @@ public sealed record ApplySourceEditCommand(
 
     /// <summary>
     /// Host-tracked full-file SHA-256 digests the requesting agent last read, keyed by repository-relative path.
-    /// A differing current file rejects the edit before materialization. Excluded from retry identity and persistence.
+    /// Differing endpoint identities reject the edit before staging, including files discovered by semantic expansion. Excluded from retry identity and persistence.
     /// </summary>
     [JsonIgnore]
     public IReadOnlyDictionary<string, string>? ObservedFileHashes { get; init; }

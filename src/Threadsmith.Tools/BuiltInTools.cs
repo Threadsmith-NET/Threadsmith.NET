@@ -399,6 +399,7 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
                     Image = artifact,
                     BytesRead = artifact.ByteLength,
                 };
+                FileReadTracker.For(context.Invocation)?.RecordObserved(context.RunId, path, artifact.ContentHash);
                 return new ToolExecution<ReadFileOutput>(output, [new ToolProvenanceSource("file", ToolPathRules.IsWithinScratchpad(path, context.Invocation) ? path : relativeImage)], Images: [artifact]);
             }
 

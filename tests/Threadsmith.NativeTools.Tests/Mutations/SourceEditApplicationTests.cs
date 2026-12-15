@@ -566,7 +566,7 @@ public sealed partial class SourceEditApplicationTests
             Application = CreateApplication();
         }
 
-        public SourceEditApplication CreateApplication(IMutationEffectStore? effects = null, ISourceEditAnalyzer? analyzer = null, ISemanticRefreshCoordinator? refresh = null, EditAnalysisOptions? editOptions = null, TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILogger<SourceEditApplication>? logger = null, SessionPolicyBinding? policyBinding = null)
+        public SourceEditApplication CreateApplication(IMutationEffectStore? effects = null, ISourceEditAnalyzer? analyzer = null, ISemanticRefreshCoordinator? refresh = null, EditAnalysisOptions? editOptions = null, TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILogger<SourceEditApplication>? logger = null, SessionPolicyBinding? policyBinding = null, ISemanticMutationEngine? semanticMutations = null)
         {
             return new(
             _workspaces,
@@ -578,6 +578,7 @@ public sealed partial class SourceEditApplicationTests
             Events,
             TestPromptLoader.Instance,
             new SecretOutputSanitizer(),
+            semanticMutations: semanticMutations,
             limits: _limits,
             analyzer: analyzer,
             semanticRefresh: refresh,

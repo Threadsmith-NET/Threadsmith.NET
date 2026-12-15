@@ -40,6 +40,18 @@ internal sealed class MutationMaterializer
         ITransactionalWorkspace workspace,
         CancellationToken cancellationToken = default)
     {
+        var operations = await MaterializeOperationsAsync(instruction, sessionId, runId, workspace, cancellationToken);
+        return await ResolveTextRangesAsync(operations, workspace, cancellationToken);
+    }
+
+    /// <summary>Expands semantic operations before endpoint capture and exact text-range resolution.</summary>
+    public async Task<MutationSet> MaterializeOperationsAsync(
+        MutationProposalSet instruction,
+        SessionId sessionId,
+        RunId runId,
+        ITransactionalWorkspace workspace,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(instruction);
         ArgumentNullException.ThrowIfNull(workspace);
         cancellationToken.ThrowIfCancellationRequested();
@@ -56,7 +68,7 @@ internal sealed class MutationMaterializer
         ValidatePaths(mutationSet);
         workspace.ValidateEditPaths(mutationSet.Mutations.SelectMany(mutation => mutation.DestinationRelativePath is null
             ? [mutation.RelativePath] : new[] { mutation.RelativePath, mutation.DestinationRelativePath }));
-        return await ResolveTextRangesAsync(mutationSet, workspace, cancellationToken);
+        return mutationSet;
     }
 
     /// <summary>Validates operation-specific arguments and resource limits before materialization.</summary>

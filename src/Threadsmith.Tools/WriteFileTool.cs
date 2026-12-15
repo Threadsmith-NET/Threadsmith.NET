@@ -125,9 +125,9 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
             throw new ToolArgumentValidationException($"write_file content exceeds the configured {_limits.WriteFileMaximumContentBytes} UTF-8 byte limit.");
         }
 
-        // Serialize tracked writes to this destination and reject content changed since this agent last read it.
+        // Share mutation admission with edit_source, including semantic renames with dynamically discovered paths.
         var reads = FileReadTracker.For(context.Invocation);
-        using var writeLease = reads is null ? null : await reads.AcquireWriteAsync(destination, cancellationToken);
+        using var writeLease = reads is null ? null : await reads.AcquireMutationAsync(cancellationToken);
         var observed = reads?.GetObserved(context.RunId, destination);
         Func<CancellationToken, Task>? verifyObserved = observed is null
             ? null
@@ -135,7 +135,7 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
 
         // Revalidate current destination authority at the shared atomic writer's publication boundary.
         await AtomicFileWriter.WriteAsync(destination, bytes, input.Overwrite, () => ValidatePath(destination, context.Invocation), verifyObserved, cancellationToken);
-        reads?.RecordObserved(context.RunId, destination, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.Span)));
+        reads?.RecordWritten(context.RunId, destination, observed, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.Span)));
 
         return new ToolExecution<WriteFileOutput>(new WriteFileOutput(destination, bytes.Length, sourceMessageId) { Artifact = artifact }, [], false);
     }

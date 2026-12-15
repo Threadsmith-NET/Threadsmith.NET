@@ -20,6 +20,7 @@ The asynchronous source-edit feedback path, build analyzers, semantic workspace,
 - Preserve the existing nonpersistent Roslyn workspace composition, analyzer loader, edit-feedback scheduler, and public contracts.
 - Remove direct `Microsoft.Extensions.Logging.Abstractions` references made redundant by the .NET 11 shared framework.
 - Retain the repository's `LangVersion=latest`, nullable, warnings-as-errors, and analyzer-severity policies.
+- Enable runtime-managed async for `.NETCoreApp` projects targeting .NET 11 through the shared `runtime-async=on` compiler feature in `Directory.Build.targets`. Evaluate the condition after project target frameworks are known; portable `netstandard2.0` analyzers and fixtures retain compiler-generated async state machines.
 
 ## Consequences
 

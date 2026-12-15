@@ -1,5 +1,11 @@
 <Project>
 
+  <!-- Enable runtime-managed async for .NET 11 after project target frameworks are known.
+       Portable netstandard2.0 analyzers and fixtures retain compiler-generated state machines. -->
+  <PropertyGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETCoreApp' and '$(TargetFrameworkVersion)' == 'v11.0'">
+    <Features>$(Features);runtime-async=on</Features>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(IsTestProject)' == 'true'">
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" PrivateAssets="all" />
     <Using Include="Microsoft.Extensions.Time.Testing" />

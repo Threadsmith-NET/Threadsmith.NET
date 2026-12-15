@@ -459,6 +459,7 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
                 NextSnapshotOffset = end < bytes.Length ? end : null,
                 ContentDigest = digest,
             };
+            FileReadTracker.For(context.Invocation)?.RecordObserved(context.RunId, path, digest);
             return new ToolExecution<ReadFileOutput>(snapshot, [new ToolProvenanceSource("file", ToolPathRules.IsWithinScratchpad(path, context.Invocation) ? path : relativePath)]);
         }
 
@@ -511,6 +512,7 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
             ? $"L{input.StartLine}"
             : $"L{input.StartLine}-L{endLine.Value}";
         var source = new ToolProvenanceSource("file", ToolPathRules.IsWithinScratchpad(path, context.Invocation) ? path : relative, sourceLocation);
+        FileReadTracker.For(context.Invocation)?.RecordObserved(context.RunId, path, sourceHash);
         return new ToolExecution<ReadFileOutput>(
             new ReadFileOutput(
                 relative,

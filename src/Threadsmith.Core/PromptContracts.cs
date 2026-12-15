@@ -317,6 +317,9 @@ public static class PromptFileNames
     /// <summary>Gets the stable filename for the write-file description.</summary>
     public const string ToolWriteFileDescription = "Tool-write_file-Description.md";
 
+    /// <summary>Gets the stable filename for write_file rejection after the destination changed since it was read.</summary>
+    public const string ToolWriteFileStaleRead = "Tool-write_file-StaleRead.md";
+
     /// <summary>Gets the stable filename for the ToolSearchDescription prompt asset.</summary>
     public const string ToolSearchDescription = "Tool-search-Description.md";
 
@@ -505,6 +508,9 @@ public static class PromptFileNames
 
     /// <summary>Gets the stable filename for bounded edit receipt recovery guidance.</summary>
     public const string ToolSourceEditReceiptTruncated = "Tool-edit_source-ReceiptTruncated.md";
+
+    /// <summary>Gets the stable filename for edit_source rejection after a target file changed since it was read.</summary>
+    public const string ToolSourceEditStaleRead = "Tool-edit_source-StaleRead.md";
 
     /// <summary>Gets the stable filename for the delegation tool guidance.</summary>
     public const string ToolDelegateAgentsDescription = "Tool-delegate_agents-Description.md";
@@ -1135,6 +1141,7 @@ public static class PromptFileNames
         ToolReadFileDescription,
         ToolReadActiveTurnEvidenceDescription,
         ToolWriteFileDescription,
+        ToolWriteFileStaleRead,
         ToolMemoriesDescription,
         ToolRepositoryIntelligenceDescription,
         ToolRepositoryArcheologyDescription,
@@ -1201,6 +1208,7 @@ public static class PromptFileNames
         ToolInspectSkillDiscoveryGuidance,
         ToolSourceEditDescription,
         ToolSourceEditReceiptTruncated,
+        ToolSourceEditStaleRead,
         ToolDelegateAgentsDescription,
         AdapterMcpExplicitReadPolicyDescription,
         AdapterMcpImportedToolFallbackDescription,
@@ -1448,6 +1456,7 @@ public static class PromptAssetCatalog
         {
             PromptFileNames.ToolSourceEditDescription,
             PromptFileNames.ToolSourceEditReceiptTruncated,
+            PromptFileNames.ToolSourceEditStaleRead,
             PromptFileNames.ToolDelegateAgentsDescription,
             PromptFileNames.CorrectionProviderInvocationInvalid,
             PromptFileNames.CorrectionEmptyResponse,
@@ -1756,6 +1765,8 @@ public static class PromptAssetCatalog
                     [PromptFileNames.ToolReadFileDescription] = Set("DefaultLines", "MaximumLines", "MaximumContentBytes", "MaximumFileBytes"),
                     [PromptFileNames.ToolReadActiveTurnEvidenceDescription] = Set(),
                     [PromptFileNames.ToolWriteFileDescription] = Set("MaximumContentBytes"),
+                    [PromptFileNames.ToolWriteFileStaleRead] = Set("DestinationPath"),
+                    [PromptFileNames.ToolSourceEditStaleRead] = Set("RelativePath"),
                     [PromptFileNames.ToolMemoriesDescription] = Set("MaximumTextCharacters"),
                     [PromptFileNames.ToolWebSearchDescription] = Set("MaximumQueryCharacters", "MaximumFreshnessDays"),
                     [PromptFileNames.ToolPrFetchDescription] = Set("Providers"),

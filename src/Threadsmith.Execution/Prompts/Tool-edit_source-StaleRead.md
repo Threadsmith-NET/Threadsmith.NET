@@ -1,0 +1,1 @@
+No edit was applied: '{{RelativePath}}' changed or was removed after you last read it. Another agent, the user, or an external process may have modified it. Read the current file again, check whether this edit is still needed (the change may already be present), and submit a new edit based on the current contents only if it is.

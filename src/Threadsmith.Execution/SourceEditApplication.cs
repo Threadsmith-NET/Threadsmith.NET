@@ -30,6 +30,7 @@ public sealed class SourceEditApplication :
     private readonly IDomainEventStream _events;
     private readonly IExecutionArtifactPublisher _artifacts;
     private readonly IOutputSanitizer _sanitizer;
+    private readonly IPromptLoader _prompts;
     private readonly ILogger<SourceEditApplication> _logger;
     private readonly ConcurrentDictionary<RunId, (SessionId SessionId, WorkspaceId WorkspaceId)> _runs = new();
     private readonly ConcurrentDictionary<WorkspaceId, (SessionId SessionId, RunId RunId, MutationSetId MutationSetId, Guid EffectId)> _rollbackEdits = new();
@@ -69,6 +70,8 @@ public sealed class SourceEditApplication :
         ArgumentNullException.ThrowIfNull(rollbacks);
         ArgumentNullException.ThrowIfNull(effects);
         ArgumentNullException.ThrowIfNull(artifacts);
+        ArgumentNullException.ThrowIfNull(prompts);
+        _prompts = prompts;
         _workspaces = workspaces;
         _policyBinding = policyBinding;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -143,6 +146,19 @@ public sealed class SourceEditApplication :
         workspace.ValidateEditPaths(paths);
         await _workspaces.PromoteBaselineAsync(command.WorkspaceId, paths, cancellationToken);
         workspace = _workspaces.GetWorkspace(command.WorkspaceId);
+
+        // Under the edit lease, reject a plan based on file contents that changed after this agent last read them.
+        if (await FindStaleObservationAsync(command.ObservedFileHashes, workspace.Isolation.RepositoryPath, cancellationToken) is { } stalePath)
+        {
+            var staleDetail = _prompts.Render(
+                PromptFileNames.ToolSourceEditStaleRead,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["RelativePath"] = stalePath,
+                });
+            return await _effects.RecordRejectionAsync(command, new(command.EffectId, MutationSetId.New(), SourceEditStatus.Conflict, [], staleDetail), CancellationToken.None);
+        }
+
         var mutations = await _materializer.MaterializeAsync(command.Instructions, command.SessionId, command.RunId, workspace, cancellationToken);
         MutationPathScopePolicy.ValidatePaths(
             command.MutationScope,
@@ -209,6 +225,7 @@ public sealed class SourceEditApplication :
             {
                 applied = true;
                 _rollbackEdits[command.WorkspaceId] = (command.SessionId, command.RunId, mutations.MutationSetId, command.EffectId);
+                receipt = receipt with { WrittenEndpoints = [.. snapshot.Endpoints.Select(endpoint => endpoint with { FinalBytes = null })] };
 
                 // Disk effects and durable outcome already exist. Caller cancellation must not turn promotion into a false non-write report.
                 try
@@ -1116,6 +1133,23 @@ public sealed class SourceEditApplication :
         {
             return false;
         }
+    }
+
+    private static async Task<string?> FindStaleObservationAsync(
+        IReadOnlyDictionary<string, string>? observedFileHashes,
+        string repositoryPath,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (relativePath, observed) in observedFileHashes ?? new Dictionary<string, string>())
+        {
+            var current = await FileReadTracker.ComputeSha256Async(Path.GetFullPath(relativePath, repositoryPath), cancellationToken);
+            if (!string.Equals(current, observed, StringComparison.OrdinalIgnoreCase))
+            {
+                return relativePath;
+            }
+        }
+
+        return null;
     }
 
     private PendingEdit GetPending(SessionId sessionId, MutationSetId mutationSetId, bool readingReview = false)

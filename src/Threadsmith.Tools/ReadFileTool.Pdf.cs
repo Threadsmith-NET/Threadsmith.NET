@@ -74,10 +74,12 @@ public sealed partial class ReadFileTool
 
         var endPage = startPage + pages.Count - 1;
         var truncated = endPage < rendered.TotalPages;
+        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        FileReadTracker.For(context.Invocation)?.RecordObserved(context.RunId, path, digest);
         var output = new ReadFileOutput(relative, 0, null, 0, [], truncated, null, null)
         {
             BytesRead = bytes.Length,
-            ContentDigest = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            ContentDigest = digest,
             Pdf = new ReadPdfOutput(rendered.TotalPages, startPage, endPage, truncated ? endPage + 1 : null, pages),
         };
         return new ToolExecution<ReadFileOutput>(output, [new ToolProvenanceSource("file", ToolPathRules.IsWithinScratchpad(path, context.Invocation) ? path : relative, $"pages {startPage}-{endPage}")], truncated, Images: pages);

@@ -14,6 +14,13 @@ public sealed record ApplySourceEditCommand(
 {
     /// <summary>Optional invocation-local restriction; never replaces shared workspace or session policy.</summary>
     public MutationPathScope? MutationScope { get; init; }
+
+    /// <summary>
+    /// Host-tracked full-file SHA-256 digests the requesting agent last read, keyed by repository-relative path.
+    /// A differing current file rejects the edit before materialization. Excluded from retry identity and persistence.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, string>? ObservedFileHashes { get; init; }
 }
 
 /// <summary>Immutable host-owned repository mutation ceiling; an empty root set denies every endpoint.</summary>
@@ -75,6 +82,10 @@ public sealed record SourceEditReceipt(
 
     /// <summary>Original changed-file count when transport omits paths.</summary>
     public int? OriginalChangedFileCount { get; init; }
+
+    /// <summary>Host-only verified endpoint identities of an applied edit, without candidate bytes; never model-visible or persisted.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<MutationEndpointSnapshot>? WrittenEndpoints { get; init; }
 }
 
 /// <summary>Exact byte identities owned by the writer for one touched endpoint.</summary>

@@ -32,6 +32,7 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
 
     private readonly WriteFileConfiguration _configuration;
     private readonly IConversationStore _conversations;
+    private readonly IPromptLoader _prompts;
     private readonly ToolDefinition _definition;
 
     /// <summary>Initializes a new instance of the <see cref="WriteFileTool"/> class.</summary>
@@ -46,6 +47,7 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_limits.WriteFileMaximumPathCharacters);
         _configuration = configuration;
         _conversations = conversations;
+        _prompts = promptLoader;
         _definition = ToolDefinitionFactory.Create<WriteFileInput, WriteFileOutput>(
             "write_file",
             () => promptLoader.Render(PromptFileNames.ToolWriteFileDescription, new Dictionary<string, string>
@@ -123,8 +125,17 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
             throw new ToolArgumentValidationException($"write_file content exceeds the configured {_limits.WriteFileMaximumContentBytes} UTF-8 byte limit.");
         }
 
+        // Serialize tracked writes to this destination and reject content changed since this agent last read it.
+        var reads = FileReadTracker.For(context.Invocation);
+        using var writeLease = reads is null ? null : await reads.AcquireWriteAsync(destination, cancellationToken);
+        var observed = reads?.GetObserved(context.RunId, destination);
+        Func<CancellationToken, Task>? verifyObserved = observed is null
+            ? null
+            : token => VerifyObservedAsync(destination, input.Path, observed, token);
+
         // Revalidate current destination authority at the shared atomic writer's publication boundary.
-        await AtomicFileWriter.WriteAsync(destination, bytes, input.Overwrite, () => ValidatePath(destination, context.Invocation), cancellationToken);
+        await AtomicFileWriter.WriteAsync(destination, bytes, input.Overwrite, () => ValidatePath(destination, context.Invocation), verifyObserved, cancellationToken);
+        reads?.RecordObserved(context.RunId, destination, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.Span)));
 
         return new ToolExecution<WriteFileOutput>(new WriteFileOutput(destination, bytes.Length, sourceMessageId) { Artifact = artifact }, [], false);
     }
@@ -277,5 +288,19 @@ public sealed class WriteFileTool : Tool<WriteFileInput, WriteFileOutput>
     protected override IReadOnlyList<string> GetResourcePaths(WriteFileInput input, ToolInvocationContext context)
     {
         return [input.Path];
+    }
+
+    private async Task VerifyObservedAsync(string destination, string requestedPath, string observed, CancellationToken cancellationToken)
+    {
+        var current = await FileReadTracker.ComputeSha256Async(destination, cancellationToken);
+        if (!string.Equals(current, observed, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new IOException(_prompts.Render(
+                PromptFileNames.ToolWriteFileStaleRead,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["DestinationPath"] = requestedPath,
+                }));
+        }
     }
 }

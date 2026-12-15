@@ -153,10 +153,7 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         var observed = new Dictionary<string, string>(RepositoryPathPolicy.GetPathComparer(repositoryPath));
         foreach (var (path, sha256) in reads.GetObservations(runId))
         {
-            if (RepositoryPathPolicy.ContainsPath(repositoryPath, path))
-            {
-                observed.TryAdd(Path.GetRelativePath(repositoryPath, path).Replace('\\', '/'), sha256);
-            }
+            observed.TryAdd(Path.GetRelativePath(repositoryPath, path).Replace('\\', '/'), sha256);
         }
 
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(observed);

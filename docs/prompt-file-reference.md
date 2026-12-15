@@ -1,6 +1,6 @@
 # Prompt File Reference
 
-Stable conversation and direct-edit assets describe exact authorization, ordered source operations and advisory versioned compiler feedback. Explicitly requested build/test validation remains authoritative; response completion does not invoke it.
+Stable conversation and direct-edit assets describe exact authorization, ordered source operations and advisory versioned compiler feedback. `Tool-edit_source-Description.md` explains that normal endpoints are repository-relative; only host-enabled YOLO admits absolute or parent-relative external endpoints, with child scope and stale-read checks retained and external endpoints excluded from active-repository compiler analysis. Prompt overrides cannot enable that bypass. Explicitly requested build/test validation remains authoritative; response completion does not invoke it.
 
 `Tool-write_file-Description.md`, `System-SystemPrompt.md`, and `System-ConversationGuidance.md` route report/data saves through the direct artifact writer. `useLastResponse:true` copies the previous archived answer without regeneration. The write-tool description distinguishes implicit repository access through host-owned `MutationRoots`, narrowed by child scope, from the separate active-scratchpad grant and trusted external grants in `tools.writeFile.allowedFolders`. The compatibility default `[".inbox"]` does not limit repository writes; an empty list denies external exports only. `.inbox` remains the recommended report location. These assets cannot change code-owned authority or bypass safety checks.
 

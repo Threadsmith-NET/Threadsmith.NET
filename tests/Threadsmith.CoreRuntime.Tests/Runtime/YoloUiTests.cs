@@ -141,6 +141,48 @@ public static class YoloUiTests
             TestContext.Current.CancellationToken);
     }
 
+    /// <summary>Toggle feedback stays visible in the complete workspace frame.</summary>
+    [Theory]
+    [InlineData(80, 24, "draft")]
+    [InlineData(40, 12, "/")]
+    public static async Task ToggleFeedbackReachesWorkspaceFrame(int width, int height, string draft)
+    {
+        // Drive the real input and render passes on one thread, without a timed run loop.
+        var mode = new SessionYoloMode();
+        using var backend = new HeadlessBackend(width, height);
+        await using var surface = new TuiKitSurface(BuiltInThemes.Create()[0], static () => { }, backend);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var app = (TuiApplication)typeof(TuiKitSurface).GetField("_app", flags)!.GetValue(surface)!;
+        typeof(TuiKitSurface).GetField("_yoloMode", flags)!.SetValue(surface, mode);
+        typeof(TuiKitSurface).GetField("_startupBlocked", flags)!.SetValue(surface, false);
+        typeof(TuiKitSurface).GetField("_read", flags)!.SetValue(surface, new TaskCompletionSource<InteractionInput>());
+        app.Notifications.DefaultTimeoutMilliseconds = 0;
+        app.Start();
+
+        // A populated draft can open command suggestions above the composer.
+        backend.FeedInput(draft);
+        app.PumpInputOnce();
+        app.RenderOnce();
+        foreach (var expected in new[] { "YOLO enabled", "YOLO disabled", "YOLO enabled" })
+        {
+            backend.FeedInput(Toggle);
+            app.PumpInputOnce();
+            Assert.Equal(expected == "YOLO enabled", mode.IsEnabled);
+            app.RenderOnce();
+            var frame = Snapshot.ToText(Assert.IsType<CellBuffer>(app.CaptureFrame()));
+            var output = app.Layout!.FindById("transcript")!.ContentRect(backend.Size);
+            var content = WorkspaceLayout.OutputContent(new Size(output.Width, output.Height));
+            Assert.Contains(expected, frame.Split('\n')[output.Top + content.Top], StringComparison.Ordinal);
+        }
+
+        // The next complete frame restores content when the native toast lifecycle removes feedback.
+        app.Notifications.DismissAll();
+        app.RenderOnce();
+        var cleared = Snapshot.ToText(Assert.IsType<CellBuffer>(app.CaptureFrame()));
+        Assert.DoesNotContain("YOLO enabled", cleared, StringComparison.Ordinal);
+        Assert.DoesNotContain("YOLO disabled", cleared, StringComparison.Ordinal);
+    }
+
     /// <summary>The indicator blinks at half-second boundaries without overwriting the corner.</summary>
     [Fact]
     public static void IndicatorBlinksAtHalfSecondBoundariesAndKeepsCornerClear()

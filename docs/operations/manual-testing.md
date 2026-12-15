@@ -23,8 +23,10 @@ Run `Threadsmith.App --tui` from a small repository you can safely inspect. Bare
 ## YOLO mode (disposable environment only)
 
 1. Start without `--yolo`; confirm no YOLO label. In an ordinary idle MAIN composer, press Ctrl+Alt+Y and confirm a transient TUIKit `YOLO enabled` toast appears, with no enabled/disabled message on the output-pane border. Confirm `YOLO` is right-aligned immediately inside the bottom-right corner, alternating visible/hidden every 500 ms. Repeat with a terminal using legacy ESC + Ctrl+Y keyboard encoding as well as enhanced keyboard reporting. Resize and expand/collapse the composer; the label must track the corner without overwriting it or the draft.
+   Repeat enabled/disabled toggles with `/` in the draft and a short terminal (for example 40 × 12); autocomplete suggestions must not overwrite the toast.
 2. During a request, semantic admission, steering, approval, or child-agent work, press Ctrl+Alt+Y. Confirm the mode does not change, a warning toast explains the idle-only restriction, and the shortcut is not replayed after completion/cancellation. Toggle off while idle and confirm a transient `YOLO disabled` toast, the label disappears, and existing permission checks return.
 3. In a disposable environment with deliberately restrictive grants, verify an already-enabled file/process/web tool can execute without permission prompts under YOLO. Confirm a disabled tool remains disabled. Do not use real secrets, production endpoints, or destructive commands for this check.
+   For `edit_source`, use a disposable external text file: verify absolute and parent-relative paths work under YOLO, a change after `read_file` rejects a stale edit until re-read, and disabling YOLO restores external-path rejection. Do not test against your real user configuration.
 4. Start with `--yolo` and confirm the label appears without a shortcut. `/new` must retain the current choice; exit and restart/resume without `--yolo` and confirm it is off. Configuration and saved consent must not gain YOLO grants.
 
 ## Management, agents, and usage

@@ -388,6 +388,9 @@ public sealed record WorkspaceIsolation(
 /// <summary>Transactional file workspace with immutable baseline reads and private staging.</summary>
 public interface ITransactionalWorkspace : IAsyncDisposable
 {
+    /// <summary>Gets whether current host policy admits source-edit endpoints outside the repository.</summary>
+    bool AllowsExternalEditPaths => false;
+
     /// <summary>Checks endpoint policy before reading requested source.</summary>
     void ValidateEditPaths(IEnumerable<string> relativePaths)
     {

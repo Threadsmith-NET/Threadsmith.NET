@@ -62,10 +62,11 @@ internal sealed class MutationMaterializer
             sessionId,
             runId,
             baseline,
-            RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath));
-        ValidatePaths(mutationSet);
+            RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath),
+            workspace.AllowsExternalEditPaths);
+        ValidatePaths(mutationSet, workspace.AllowsExternalEditPaths);
         mutationSet = await ResolveSemanticRenameMutationsAsync(mutationSet, baseline, cancellationToken);
-        ValidatePaths(mutationSet);
+        ValidatePaths(mutationSet, workspace.AllowsExternalEditPaths);
         workspace.ValidateEditPaths(mutationSet.Mutations.SelectMany(mutation => mutation.DestinationRelativePath is null
             ? [mutation.RelativePath] : new[] { mutation.RelativePath, mutation.DestinationRelativePath }));
         return mutationSet;
@@ -124,11 +125,11 @@ internal sealed class MutationMaterializer
         }
     }
 
-    /// <summary>Rejects instructions that escape the repository before source access.</summary>
-    public static void ValidatePaths(MutationSet mutationSet)
+    /// <summary>Rejects instructions that escape the repository unless current host policy admits external endpoints.</summary>
+    public static void ValidatePaths(MutationSet mutationSet, bool allowExternalPaths = false)
     {
         ArgumentNullException.ThrowIfNull(mutationSet);
-        if (mutationSet.Mutations is null)
+        if (allowExternalPaths || mutationSet.Mutations is null)
         {
             return;
         }
@@ -519,7 +520,8 @@ internal sealed class MutationMaterializer
         SessionId sessionId,
         RunId runId,
         WorkspaceBaseline baseline,
-        StringComparer pathComparer)
+        StringComparer pathComparer,
+        bool allowExternalPaths)
     {
         var baselineFiles = baseline.Files.ToDictionary(
             item => NormalizePath(item.RelativePath),
@@ -528,8 +530,23 @@ internal sealed class MutationMaterializer
         var mutations = new List<Mutation>(proposal.Mutations.Count);
         foreach (var change in proposal.Mutations)
         {
-            var requestedSource = NormalizePath(change.RelativePath);
-            var mutation = CreateHostOwnedMutation(change, baselineFiles);
+            var requestedSource = allowExternalPaths
+                ? NormalizePath(Path.GetRelativePath(baseline.RepositoryPath, Path.GetFullPath(change.RelativePath.Replace('\\', '/'), baseline.RepositoryPath)))
+                : NormalizePath(change.RelativePath);
+            var mutation = CreateHostOwnedMutation(change with { RelativePath = requestedSource }, baselineFiles);
+            if (allowExternalPaths)
+            {
+                mutation = mutation with
+                {
+                    DestinationRelativePath = mutation.DestinationRelativePath is { } destinationPath
+                        ? NormalizePath(Path.GetRelativePath(baseline.RepositoryPath, Path.GetFullPath(destinationPath.Replace('\\', '/'), baseline.RepositoryPath)))
+                        : null,
+                    ProjectFilePath = mutation.ProjectFilePath is { } projectPath
+                        ? NormalizePath(Path.GetRelativePath(baseline.RepositoryPath, Path.GetFullPath(projectPath.Replace('\\', '/'), baseline.RepositoryPath)))
+                        : null,
+                };
+            }
+
             if (mutation.Type != MutationType.CreateFile
                 && sourceSpellings.TryGetValue(requestedSource, out var currentSpelling))
             {

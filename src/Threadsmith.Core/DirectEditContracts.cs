@@ -16,7 +16,7 @@ public sealed record ApplySourceEditCommand(
     public MutationPathScope? MutationScope { get; init; }
 
     /// <summary>
-    /// Host-tracked full-file SHA-256 digests the requesting agent last read, keyed by repository-relative path.
+    /// Host-tracked full-file SHA-256 digests the requesting agent last read, keyed by canonical repository-relative path (or absolute path on another volume).
     /// Differing endpoint identities reject the edit before staging, including files discovered by semantic expansion. Excluded from retry identity and persistence.
     /// </summary>
     [JsonIgnore]

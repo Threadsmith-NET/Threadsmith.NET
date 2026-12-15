@@ -74,7 +74,8 @@ public sealed partial class SemanticEngine
                 var path = Path.GetFullPath(endpoint.RelativePath, repositoryPath);
                 if (!IsPathWithinRoot(path, repositoryPath))
                 {
-                    throw new UnauthorizedAccessException("Candidate source must remain inside its repository.");
+                    // External YOLO endpoints belong to the writer, not this repository's compiler workspace.
+                    continue;
                 }
 
                 relevant |= SemanticRefreshPathPolicy.Classify(repositoryPath, path, _refreshInventory) != SemanticInputKind.None;
@@ -136,7 +137,8 @@ public sealed partial class SemanticEngine
             // The writer owns exact filename spelling and absence checks. Compiler inputs use
             // filesystem identity, so a case-only move contributes its surviving byte identity once.
             var semanticEndpoints = snapshot.Endpoints
-                .Where(endpoint => SemanticRefreshPathPolicy.Classify(
+                .Where(endpoint => IsPathWithinRoot(Path.GetFullPath(endpoint.RelativePath, repositoryPath), repositoryPath)
+                    && SemanticRefreshPathPolicy.Classify(
                     repositoryPath,
                     Path.GetFullPath(endpoint.RelativePath, repositoryPath),
                     _refreshInventory) != SemanticInputKind.None)

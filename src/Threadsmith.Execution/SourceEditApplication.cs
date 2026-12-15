@@ -140,6 +140,9 @@ public sealed class SourceEditApplication :
         var paths = command.Instructions.Mutations
             .SelectMany(change => change is MoveFileMutationProposal move
                 ? new[] { change.RelativePath, move.DestinationRelativePath } : [change.RelativePath])
+            .Select(path => workspace.AllowsExternalEditPaths
+                ? Path.GetRelativePath(workspace.Isolation.RepositoryPath, Path.GetFullPath(path.Replace('\\', '/'), workspace.Isolation.RepositoryPath)).Replace('\\', '/')
+                : path)
             .Distinct(RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath))
             .ToArray();
         MutationPathScopePolicy.ValidatePaths(command.MutationScope, workspace.Isolation.RepositoryPath, paths);

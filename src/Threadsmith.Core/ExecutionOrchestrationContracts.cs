@@ -167,7 +167,7 @@ public sealed record MutationProposalContent
 [JsonDerivedType(typeof(MoveFileMutationProposal), "MoveFile")]
 public abstract record MutationProposalChange
 {
-    /// <summary>Slash-normalized repository-relative source path.</summary>
+    /// <summary>Source path; normally repository-relative, with external paths admitted only by the host's YOLO mode.</summary>
     public required string RelativePath { get; init; }
 }
 

@@ -124,6 +124,9 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     public WorkspaceIsolation Isolation { get; }
 
     /// <inheritdoc />
+    public bool AllowsExternalEditPaths => _mutationApprovalPolicy.BypassesMutationPermissions;
+
+    /// <inheritdoc />
     public async Task VerifyBaselineAsync(
         IReadOnlyList<string> additionalPaths,
         CancellationToken cancellationToken = default)
@@ -2085,6 +2088,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     private string NormalizeRelativePath(string relativePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+
+        // YOLO changes endpoint admission, not staging or writer ownership. Keep one canonical key per endpoint.
+        if (_mutationApprovalPolicy.BypassesMutationPermissions)
+        {
+            return Path.GetRelativePath(Isolation.RepositoryPath, Path.GetFullPath(relativePath.Replace('\\', '/'), Isolation.RepositoryPath)).Replace('\\', '/');
+        }
+
         if (Path.IsPathRooted(relativePath))
         {
             throw new UnauthorizedAccessException("Mutation paths must be repository-relative.");
@@ -2095,11 +2105,6 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             .Contains("..", StringComparer.Ordinal))
         {
             throw new UnauthorizedAccessException("Mutation paths cannot traverse outside the repository.");
-        }
-
-        if (_mutationApprovalPolicy.BypassesMutationPermissions)
-        {
-            return normalized;
         }
 
         if (RepositoryPathPolicy.IsProhibited(normalized, Baseline.ProhibitedPaths ?? [], Isolation.RepositoryPath))
@@ -2127,9 +2132,10 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             relativePath.Replace('/', Path.DirectorySeparatorChar),
             root);
         var relative = Path.GetRelativePath(root, fullPath);
-        if (relative == ".."
-            || relative.StartsWith($"..{Path.DirectorySeparatorChar}", _pathComparison)
-            || Path.IsPathRooted(relative))
+        if (!_mutationApprovalPolicy.BypassesMutationPermissions
+            && (relative == ".."
+                || relative.StartsWith($"..{Path.DirectorySeparatorChar}", _pathComparison)
+                || Path.IsPathRooted(relative)))
         {
             throw new UnauthorizedAccessException($"Path '{relativePath}' escapes the repository root.");
         }
@@ -2163,8 +2169,14 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private string GetExistingPathSpelling(string relativePath)
     {
-        var current = Isolation.RepositoryPath;
-        var parts = NormalizeRelativePath(relativePath).Split('/');
+        // External paths may traverse parents or use another volume; enumerate spelling from their own root.
+        var normalized = NormalizeRelativePath(relativePath);
+        var external = Path.IsPathRooted(normalized) || normalized == ".." || normalized.StartsWith("../", StringComparison.Ordinal);
+        var fullPath = ResolveConfinedPath(normalized, mustExist: true);
+        var current = external
+            ? Path.GetPathRoot(fullPath) ?? throw new IOException("The mutation endpoint has no filesystem root.")
+            : Isolation.RepositoryPath;
+        var parts = Path.GetRelativePath(current, fullPath).Replace('\\', '/').Split('/');
         var actual = new List<string>(parts.Length);
         foreach (var part in parts)
         {
@@ -2179,7 +2191,9 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             current = entry.FullName;
         }
 
-        return string.Join('/', actual);
+        return external
+            ? Path.GetRelativePath(Isolation.RepositoryPath, current).Replace('\\', '/')
+            : string.Join('/', actual);
     }
 
     private static bool FileExistsAsSpecified(string fullPath)

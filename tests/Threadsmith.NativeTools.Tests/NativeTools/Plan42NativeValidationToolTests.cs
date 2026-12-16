@@ -1,6 +1,7 @@
 namespace Threadsmith.NativeTools.Tests.NativeTools;
 
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Core;
 using Threadsmith.Execution;
@@ -109,7 +110,8 @@ public sealed class Plan42NativeValidationToolTests
                 request,
                 $"{repository.Path}\\Program.cs(2,3): warning CS0168: unused [{repository.Path}\\App.csproj]"),
         };
-        var service = new NativeValidationToolService(process);
+        var service = new NativeValidationToolService(
+            process, normalizer: new DiagnosticNormalizer(Regex.InfiniteMatchTimeout));
         var runId = RunId.New();
 
         var build = await service.BuildAsync(
@@ -166,7 +168,9 @@ public sealed class Plan42NativeValidationToolTests
                 request,
                 $"{repository.Path}\\Program.cs(1,1): warning CS0168: unused [{repository.Path}\\App.csproj]"),
         };
-        var service = new NativeValidationToolService(process);
+        // Keep historical selection independent of the production regex's wall-clock deadline.
+        var service = new NativeValidationToolService(
+            process, normalizer: new DiagnosticNormalizer(Regex.InfiniteMatchTimeout));
         var firstRun = RunId.New();
         var secondRun = RunId.New();
         await service.BuildAsync(
@@ -204,7 +208,8 @@ public sealed class Plan42NativeValidationToolTests
                 request,
                 $"{request.WorkingDirectory}\\Program.cs(2,3): warning CS0168: unused [{request.WorkingDirectory}\\Tests.csproj]"),
         };
-        var service = new NativeValidationToolService(process);
+        var service = new NativeValidationToolService(
+            process, normalizer: new DiagnosticNormalizer(Regex.InfiniteMatchTimeout));
         var firstRunId = RunId.New();
         var secondRunId = RunId.New();
 

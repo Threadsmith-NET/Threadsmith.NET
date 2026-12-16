@@ -1,6 +1,6 @@
 # Prompt File Reference
 
-Stable conversation and direct-edit assets describe exact authorization, ordered source operations and advisory versioned compiler feedback. Explicitly requested build/test validation remains authoritative; response completion does not invoke it.
+Stable conversation and direct-edit assets describe exact authorization, ordered source operations and advisory versioned compiler feedback. `Tool-edit_source-Description.md` explains that normal endpoints are repository-relative; only host-enabled YOLO admits absolute or parent-relative external endpoints, with child scope and stale-read checks retained and external endpoints excluded from active-repository compiler analysis. Prompt overrides cannot enable that bypass. Explicitly requested build/test validation remains authoritative; response completion does not invoke it.
 
 `Tool-write_file-Description.md`, `System-SystemPrompt.md`, and `System-ConversationGuidance.md` route report/data saves through the direct artifact writer. `useLastResponse:true` copies the previous archived answer without regeneration. The write-tool description distinguishes implicit repository access through host-owned `MutationRoots`, narrowed by child scope, from the separate active-scratchpad grant and trusted external grants in `tools.writeFile.allowedFolders`. The compatibility default `[".inbox"]` does not limit repository writes; an empty list denies external exports only. `.inbox` remains the recommended report location. These assets cannot change code-owned authority or bypass safety checks.
 
@@ -52,11 +52,11 @@ Common editing rules:
 | System prompts | 24 | System policy, stable conversation instructions, request envelopes, and required-output contracts. |
 | Context prompts | 38 | Active-turn, summary, steering, advisory source-edit feedback, execution outcomes, and delegated-child context framing. |
 | Correction prompts | 28 | Host-authored ordinary tool and malformed-output retry messages. |
-| Tool prompts | 199 | Built-in tool descriptions plus model-visible tool results, guidance, omissions, and retry blocks. |
+| Tool prompts | 201 | Built-in tool descriptions plus model-visible tool results, guidance, omissions, and retry blocks. |
 | Skill prompts | 15 | Governed skill discovery, compatibility, workflow, checkpoint, and procedure messages. |
 | Provider prompts | 1 | Cataloged provider-specific instructions declared by compiled provider registrations and attached after provider-neutral request assembly. |
 | Adapter prompts | 2 | Host policy and fallback prose used around dynamically imported MCP capabilities. |
-| **Total** | **307** | Complete deployed catalog. |
+| **Total** | **309** | Complete deployed catalog. |
 
 ## Categorized file catalog
 
@@ -500,6 +500,7 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 | `Tool-delegate_agents-DelegationOmission.md` | Joined delegation result block for `DelegationOmission`. | [`Omission`](#placeholder-omission) |
 | `Tool-edit_source-Description.md` | Ordered source operations through exact authorization and the shared writer; operation scope distinguishes partial edits from file deletion, and undo preserves unrelated changes. The pre-edit window covers compiler and enabled analyzer work. Pending checks at expiry or blocking compiler findings return NotApplied before write intent; the model must repair introduced errors and treat new compiler or analyzer warnings related to the current work as errors for completion, fixing them before finishing or explaining a conflict with the request. Unknown warning origins require assessment against the changes; unrelated existing warnings remain out of scope. The model must wait for and review completed compiler and enabled analyzer feedback for the final source state before declaring success, recheck after repairs, and report validation incomplete if checks remain pending or cannot establish current coverage. Disabled analyzers are not pending checks. Missing counts are unknown. Builds/tests require explicit tool calls in a later round after feedback review; subsequent code execution, including run_process, cannot share the edit batch. | `None` |
 | `Tool-edit_source-ReceiptTruncated.md` | Edit receipt truncation and evidence recovery guidance, loaded through the active prompt loader for repository/model overrides. No tokens. Output sizing, field omission, and disk outcome preservation remain code-owned; guidance is omitted if it cannot fit the minimum outcome envelope. | `None` |
+| `Tool-edit_source-StaleRead.md` | `Conflict` receipt detail when a target file changed or was removed after the editing agent last read it during the current turn; asks the agent to re-read and reconsider the edit. | [`RelativePath`](#placeholder-relativepath) |
 | `Tool-delegate_agents-Description.md` | Delegation guidance and metadata-only selectable package catalog. `AgentCatalog` is JSON containing exact IDs and bounded short descriptions from the cached enabled catalog, never persona text or authority. | [`AgentCountDescription`](#placeholder-agentcountdescription), `AgentCatalog` |
 | `Tool-delegate_agents-Disagreement.md` | Joined delegation result block for `Disagreement`. | [`Disagreement`](#placeholder-disagreement) |
 | `Tool-delegate_agents-Finding.md` | Joined delegation result block for `Finding`. | [`AssignmentId`](#placeholder-assignmentid), [`Title`](#placeholder-title), [`Evidence`](#placeholder-evidence), [`Confidence`](#placeholder-confidence); optional: [`FilePathBlock`](#placeholder-filepathblock), [`SymbolBlock`](#placeholder-symbolblock), [`UncertaintyBlock`](#placeholder-uncertaintyblock) |
@@ -637,6 +638,7 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 | `Tool-read_file-Description.md` | Scoped reads for local edits and undo, whole-file reads when needed, and exact UTF-8 snapshot pages with whole-file digest continuity. | [`DefaultLines`](#placeholder-defaultlines), [`MaximumLines`](#placeholder-maximumlines), [`MaximumContentBytes`](#placeholder-maximumcontentbytes), [`MaximumFileBytes`](#placeholder-maximumfilebytes) |
 | `Tool-read_active_turn_evidence-Description.md` | Bounded main-loop recovery of current-run source evidence and retained same-session check/diff observations authorized by intact host receipts in the final request. | `None` |
 | `Tool-write_file-Description.md` | Direct artifact-write guidance, implicit repository mutation scope and scratchpad access, trusted external grants, `.inbox` recommendation, and safety boundaries. | [`MaximumContentBytes`](#placeholder-maximumcontentbytes) |
+| `Tool-write_file-StaleRead.md` | Write rejection when the destination changed or was removed after the writing agent last read it during the current turn; asks the agent to re-read and reconsider the write. | [`DestinationPath`](#placeholder-destinationpath) |
 
 #### `run_process` family
 
@@ -804,6 +806,7 @@ A placeholder's exact value is computed by the host at the call site. The descri
 | <a id="placeholder-delivered"></a>`Delivered` | Number of submitted steering messages delivered to child agents. |
 | <a id="placeholder-depth"></a>`Depth` | Traversal or hierarchy depth of the displayed item. |
 | <a id="placeholder-description"></a>`Description` | Description of a tool, capability, mode, or catalog item; tool descriptions may come from built-ins or an imported MCP server and are escaped before insertion. |
+| <a id="placeholder-destinationpath"></a>`DestinationPath` | `write_file` destination path as requested by the model. |
 | <a id="placeholder-detail"></a>`Detail` | Bounded explanatory detail for the surrounding result or correction. |
 | <a id="placeholder-detailsjson"></a>`DetailsJson` | Host-serialized sanitized child DTO details: model-selection provenance and implementation proposals in ChildDetails, or advisory reviewer fields such as severity, confidence, title, category, path, line, citations, consequence, and recommendation in ReviewDetails. |
 | <a id="placeholder-direction"></a>`Direction` | Traversal direction, such as caller-to-callee or reverse. |

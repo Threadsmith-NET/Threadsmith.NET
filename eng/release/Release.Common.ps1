@@ -316,7 +316,14 @@ function Assert-ReleaseAgentPayload {
             throw "Published agent persona differs from its integrity declaration or source: $id"
         }
         $expectedTools = @('write_file', 'run_process')
-        if ($id -cin @('explorer', 'implementer')) {
+        if ($id -ceq 'explorer') {
+            $expectedTools = @('run_process')
+            foreach ($tool in @('write_file', 'edit_source')) {
+                if ($manifest.requirements.optionalTools -contains $tool -or $manifest.requirements.requiredTools -contains $tool) {
+                    throw "Shipped explorer declares ${tool}: $id"
+                }
+            }
+        } elseif ($id -ceq 'implementer') {
             $expectedTools += 'edit_source'
         } elseif ($manifest.requirements.optionalTools -contains 'edit_source' -or $manifest.requirements.requiredTools -contains 'edit_source') {
             throw "Shipped reviewer declares edit_source: $id"

@@ -2,12 +2,31 @@ namespace Threadsmith.ModelTooling.Tests.Tooling;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.Extensions.Logging.Abstractions;
+using Threadsmith.Core;
 using Threadsmith.DotNet;
+using Threadsmith.Execution;
 using Xunit;
 
 /// <summary>Verifies source-only analyzer coverage reconstructed from edited paths after graph refresh.</summary>
 public static class SemanticEditAnalyzerScopeTests
 {
+    /// <summary>External writer endpoints do not block or enter active-repository compiler analysis.</summary>
+    [Fact]
+    public static async Task External_endpoints_do_not_block_repository_compiler_admission()
+    {
+        // Arrange the real scope admission without loading MSBuild or starting compiler work.
+        await using var events = new DomainEventStream();
+        await using var engine = new SemanticEngine(events, NullLogger<SemanticEngine>.Instance, TestPromptLoader.Instance);
+        var repository = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "threadsmith-analyzer-scope", "repo"));
+        var external = Path.GetFullPath("../External.cs", repository);
+        var snapshot = new MutationEffectSnapshot(MutationSetId.New(), [], [new(external, null, "external")]);
+
+        // External-only source edits have no semantic inputs in this workspace; mixed batches retain internal admission.
+        Assert.False(engine.HasSemanticInputs(repository, snapshot));
+        Assert.True(engine.HasSemanticInputs(repository, snapshot with { Endpoints = [.. snapshot.Endpoints, new("Internal.cs", null, "internal")] }));
+    }
+
     /// <summary>A shared editor configuration must not become an analyzable source document in any project.</summary>
     [Fact]
     public static void Configuration_only_endpoints_have_no_source_analyzer_scope()

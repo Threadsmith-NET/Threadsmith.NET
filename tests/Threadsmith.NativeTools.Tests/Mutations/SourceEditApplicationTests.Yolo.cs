@@ -1,6 +1,10 @@
 namespace Threadsmith.NativeTools.Tests.Mutations;
 
+using System.Text;
 using Threadsmith.Core;
+using Threadsmith.Execution;
+using Threadsmith.Telemetry;
+using Threadsmith.Tools;
 using Threadsmith.Workspaces;
 using Xunit;
 
@@ -137,13 +141,139 @@ public sealed partial class SourceEditApplicationTests
         Assert.True(binding.YoloMode.TrySetEnabled(true));
         policy.ValidatePaths(paths, root);
         Assert.False(policy.RequiresApproval(new MutationRiskAssessment { HasDeletions = true }));
-        Assert.Throws<MutationPolicyException>(() => policy.ValidatePaths(["../outside.cs"], root));
-        Assert.Throws<MutationPolicyException>(() => policy.ValidatePaths([Path.Combine(root, "absolute.cs")], root));
+        policy.ValidatePaths(["../outside.cs", Path.Combine(root, "absolute.cs")], root);
         binding.Publish(authority with { Generation = 2 });
         Assert.Throws<UnauthorizedAccessException>(() => policy.ValidatePolicyGeneration(captured));
         Assert.True(binding.YoloMode.TrySetEnabled(false));
         Assert.True(policy.RequiresApproval(new MutationRiskAssessment()));
         Assert.Throws<MutationPolicyException>(() => policy.ValidatePaths(paths, root));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task YoloExternalEditRetainsStaleReadProtectionAndRestoresConfinement(bool absolutePath)
+    {
+        // Arrange an external user-like configuration, with no external grants and exact UTF-16 recovery bytes.
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await EditFixture.CreateAsync(ct);
+        var binding = CreateExternalEditPolicy(fixture.Repository);
+        await fixture.ReopenAsync(ct, mutationPolicy: new MutationApprovalPolicyService(policyBinding: binding));
+        var application = fixture.CreateApplication(policyBinding: binding);
+        var external = Path.GetFullPath("../providers.json", fixture.Repository);
+        var target = absolutePath ? external : "../providers.json";
+        await File.WriteAllTextAsync(external, "{ \"value\": \"Original\" }\r\n", Encoding.Unicode, ct);
+        var original = await File.ReadAllBytesAsync(external, ct);
+        var input = new SourceEditInput
+        {
+            Rationale = "Update the external user configuration.",
+            Mutations = [new ReplaceTextMutationProposal { RelativePath = target, ExpectedText = "Original", ReplacementText = "Changed" }],
+        };
+        var edit = new SourceEditTool(application, TestPromptLoader.Instance);
+        var read = new ReadFileTool(TestPromptLoader.Instance, new SecretOutputSanitizer());
+        await using var scope = new ToolOperationScope(ct);
+        ToolExecutionContext Context() => new(ToolInvocationId.New(), fixture.SessionId, fixture.RunId, new ToolInvocationContext
+        {
+            RepositoryPath = fixture.Repository,
+            WorkspaceId = fixture.WorkspaceId,
+            TrustLevel = RepositoryTrustLevel.TrustedMutation,
+            RequestedBy = "model",
+            OperationScope = scope,
+            PolicyBinding = binding,
+        });
+
+        // Normal-mode path confinement returns both before and after the session-only bypass.
+        await Assert.ThrowsAsync<MutationPolicyException>(() => edit.ExecuteAsync(input, Context(), ct));
+        Assert.True(binding.YoloMode.TrySetEnabled(true));
+        await read.ExecuteAsync(new ReadFileInput { Path = external }, Context(), ct);
+        var childCommand = fixture.Replace("Original", "Changed", false) with
+        {
+            Instructions = new MutationProposalSet { Rationale = input.Rationale, Mutations = input.Mutations },
+            MutationScope = new(fixture.Repository, ["."]),
+        };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => application.HandleAsync(childCommand, ct));
+        var applied = await edit.ExecuteAsync(input, Context(), ct);
+        Assert.Equal(SourceEditStatus.Applied, applied.Value.Status);
+        Assert.Equal("{ \"value\": \"Changed\" }\r\n", await File.ReadAllTextAsync(external, ct));
+        Assert.Equal(original[..2], (await File.ReadAllBytesAsync(external, ct))[..2]);
+
+        // The successful write refreshes this agent's observation, so an external change rejects its next plan.
+        await File.WriteAllTextAsync(external, "{ \"value\": \"Original\", \"external\": true }", ct);
+        var stale = await edit.ExecuteAsync(input, Context(), ct);
+        Assert.Equal(SourceEditStatus.Conflict, stale.Value.Status);
+        Assert.Contains("changed or was removed after you last read it", stale.Value.Detail, StringComparison.Ordinal);
+        await read.ExecuteAsync(new ReadFileInput { Path = external }, Context(), ct);
+        var fresh = await edit.ExecuteAsync(input, Context(), ct);
+        Assert.Equal(SourceEditStatus.Applied, fresh.Value.Status);
+        Assert.Contains("Changed", await File.ReadAllTextAsync(external, ct), StringComparison.Ordinal);
+        Assert.True(binding.YoloMode.TrySetEnabled(false));
+        await Assert.ThrowsAsync<MutationPolicyException>(() => edit.ExecuteAsync(input, Context(), ct));
+        Assert.Equal(2, fixture.Commits.Count);
+    }
+
+    [Fact]
+    public async Task YoloExternalLifecycleUsesExistingJournalAndExactRollback()
+    {
+        // Arrange external endpoints under the fixture's disposable parent, never a real user configuration.
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await EditFixture.CreateAsync(ct);
+        var binding = CreateExternalEditPolicy(fixture.Repository);
+        Assert.True(binding.YoloMode.TrySetEnabled(true));
+        await fixture.ReopenAsync(ct, mutationPolicy: new MutationApprovalPolicyService(policyBinding: binding));
+        var edits = fixture.CreateApplication(policyBinding: binding);
+        var external = Path.GetFullPath("../created.json", fixture.Repository);
+        var moved = Path.GetFullPath("../moved.json", fixture.Repository);
+        var command = fixture.Replace(string.Empty, string.Empty, false) with
+        {
+            Instructions = new MutationProposalSet
+            {
+                Rationale = "Create and relocate an external artifact transactionally.",
+                Mutations =
+                [
+                    new CreateFileMutationProposal { RelativePath = external, Content = new() { Text = "original\r\n", Encoding = FileTextEncoding.Utf8Bom, Newline = FileNewline.CrLf } },
+                    new MoveFileMutationProposal { RelativePath = external, DestinationRelativePath = moved },
+                ],
+            },
+        };
+
+        // Creation and relocation share ordinary durable replay rather than a direct external writer.
+        var receipt = await edits.HandleAsync(command, ct);
+        Assert.Equal(SourceEditStatus.Applied, receipt.Status);
+        Assert.False(File.Exists(external));
+        Assert.Equal("original\r\n", await File.ReadAllTextAsync(moved, ct));
+        var bytes = await File.ReadAllBytesAsync(moved, ct);
+        Assert.Equal(SourceEditStatus.Applied, (await edits.HandleAsync(command, ct)).Status);
+        Assert.Equal(1, fixture.Commits.Count);
+        var deleted = await edits.HandleAsync(
+            command with
+            {
+                EffectId = Guid.NewGuid(),
+                Instructions = new MutationProposalSet { Rationale = "Delete the external artifact.", Mutations = [new DeleteFileMutationProposal { RelativePath = moved }] },
+            },
+            ct);
+        Assert.Equal(SourceEditStatus.Applied, deleted.Status);
+        Assert.False(File.Exists(moved));
+
+        // The existing rollback restores exact bytes outside the repository too.
+        var rollback = await edits.HandleAsync(new RollbackMutationSetCommand(fixture.SessionId, deleted.MutationSetId), ct);
+        Assert.False(rollback.Conflicts.HasConflicts);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(moved, ct));
+        Assert.Empty(await fixture.Store.GetUnresolvedEffectsAsync(RepositoryIdentity.Create(fixture.Repository), ct));
+    }
+
+    private static SessionPolicyBinding CreateExternalEditPolicy(string repository)
+    {
+        var binding = new SessionPolicyBinding();
+        binding.Publish(new EffectiveSessionPolicy
+        {
+            BindingId = Guid.NewGuid(),
+            Generation = 1,
+            RepositoryPath = repository,
+            Fingerprint = "external-yolo-edit-test",
+            MaximumTrust = RepositoryTrustLevel.TrustedMutation,
+            MutationRoots = ["."],
+        });
+        return binding;
     }
 
     private static async Task CreateDirectoryLinkAsync(string link, string target, CancellationToken cancellationToken)

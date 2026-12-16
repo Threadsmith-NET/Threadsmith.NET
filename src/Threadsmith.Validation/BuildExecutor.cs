@@ -11,6 +11,21 @@ using Threadsmith.Core;
 /// <summary>Normalizes compiler output emitted by direct <c>dotnet build</c> processes.</summary>
 public sealed partial class DiagnosticNormalizer
 {
+    private readonly Regex _compilerDiagnosticRegex;
+
+    /// <summary>Initializes a new instance of the <see cref="DiagnosticNormalizer"/> class with a host-owned match bound.</summary>
+    /// <param name="matchTimeout">Optional instance override; the production default remains 100 milliseconds.</param>
+    public DiagnosticNormalizer(TimeSpan? matchTimeout = null)
+    {
+        var pattern = CompilerDiagnosticRegex();
+        _compilerDiagnosticRegex = matchTimeout is { } timeout
+            ? new Regex(pattern.ToString(), pattern.Options, timeout)
+            : pattern;
+    }
+
+    /// <summary>Gets the timeout used by the execution regex.</summary>
+    public TimeSpan MatchTimeout => _compilerDiagnosticRegex.MatchTimeout;
+
     /// <summary>Parses compiler diagnostic lines into stable host-owned records.</summary>
     /// <param name="output">Combined bounded standard output and error.</param>
     /// <param name="repositoryPath">Repository root used to normalize source paths.</param>
@@ -18,7 +33,7 @@ public sealed partial class DiagnosticNormalizer
     /// <param name="targetFramework">Fallback target framework.</param>
     /// <param name="confidence">Semantic confidence carried by the build.</param>
     /// <returns>Deterministically de-duplicated diagnostics.</returns>
-    public static IReadOnlyList<Diagnostic> Normalize(
+    public IReadOnlyList<Diagnostic> Normalize(
         string output,
         string repositoryPath,
         string projectName,
@@ -28,11 +43,13 @@ public sealed partial class DiagnosticNormalizer
         ArgumentNullException.ThrowIfNull(output);
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
+
+        // Match each bounded output line with this instance's immutable timeout policy.
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryPath));
         var diagnostics = new List<Diagnostic>();
         foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
-            var match = CompilerDiagnosticRegex().Match(line.Trim());
+            var match = _compilerDiagnosticRegex.Match(line.Trim());
             if (!match.Success)
             {
                 continue;
@@ -95,6 +112,7 @@ public sealed partial class DiagnosticNormalizer
             });
         }
 
+        // De-duplicate and order diagnostics independently of output ordering.
         return diagnostics
             .DistinctBy(diagnostic => diagnostic.Id, StringComparer.Ordinal)
             .OrderBy(diagnostic => diagnostic.Project, StringComparer.Ordinal)
@@ -336,7 +354,7 @@ public sealed class BuildExecutor
             var output = await standardOutput;
             var error = await standardError;
             succeeded &= process.ExitCode == 0;
-            diagnostics.AddRange(DiagnosticNormalizer.Normalize(
+            diagnostics.AddRange(_normalizer.Normalize(
                 string.Concat(output, Environment.NewLine, error),
                 root,
                 invocation.ProjectName,

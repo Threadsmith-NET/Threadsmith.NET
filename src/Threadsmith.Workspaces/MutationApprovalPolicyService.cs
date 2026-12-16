@@ -280,7 +280,7 @@ public sealed class MutationApprovalPolicyService : IMutationApprovalPolicy
         var caseContext = new RepositoryPathCaseContext(fullRoot);
         foreach (var relativePath in relativePaths.Select(path => path.Replace('\\', '/')))
         {
-            if (Path.IsPathRooted(relativePath))
+            if (!BypassesMutationPermissions && Path.IsPathRooted(relativePath))
             {
                 throw new MutationPolicyException("Mutation targets must be repository-relative.");
             }
@@ -297,22 +297,22 @@ public sealed class MutationApprovalPolicyService : IMutationApprovalPolicy
                 throw new MutationPolicyException("A mutation target contains an invalid path.");
             }
 
+            // YOLO bypasses confinement, not path validity or the writer's separate generation checks.
+            if (BypassesMutationPermissions)
+            {
+                continue;
+            }
+
             // Containment admits case aliases; the single pass adopts the root's spelling so
             // repository-relative prohibitions cannot be bypassed through alias casing on
             // case-insensitive filesystems.
             if (!RepositoryPathPolicy.TryNormalizeContainedPath(fullRoot, fullPath, out var containedPath, caseContext: caseContext)
                 || RepositoryPathPolicy.PathsEqual(fullRoot, containedPath, caseContext: caseContext)
-                || (!BypassesMutationPermissions && relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries)
-                    .Any(segment => string.Equals(segment, ".git", StringComparison.OrdinalIgnoreCase))))
+                || relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+                    .Any(segment => string.Equals(segment, ".git", StringComparison.OrdinalIgnoreCase)))
             {
                 throw new MutationPolicyException(
                     "Mutations must stay inside the authorized repository and may not modify Git metadata.");
-            }
-
-            // YOLO bypasses permission exclusions, but never the repository-relative endpoint contract.
-            if (BypassesMutationPermissions)
-            {
-                continue;
             }
 
             // Apply authority-control exclusions and effective mutation scope to the contained path.

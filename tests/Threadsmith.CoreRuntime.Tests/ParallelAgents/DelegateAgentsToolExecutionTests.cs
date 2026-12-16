@@ -1034,7 +1034,6 @@ public sealed partial class DelegateAgentsToolExecutionTests
                 QueueCapacity = 8,
                 MaximumActiveChildren = 2,
                 MaximumActiveChildrenPerParent = 2,
-                MaximumActiveImplementers = 1,
                 ShutdownTimeout = TimeSpan.FromSeconds(2),
             },
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));

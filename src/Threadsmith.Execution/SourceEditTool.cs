@@ -74,6 +74,9 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         }
 
         var workspaceId = context.Invocation.WorkspaceId ?? throw new InvalidOperationException("Source editing requires an active workspace.");
+        var repositoryPath = context.Invocation.RepositoryPath;
+        var reads = FileReadTracker.For(context.Invocation);
+        using var mutationLease = reads is null ? null : await reads.AcquireMutationAsync(cancellationToken);
         var key = context.InvocationKey ?? context.ToolInvocationId.Value.ToString("D");
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{context.SessionId.Value:D}|{context.RunId.Value:D}|edit_source|{key}"));
         var instructions = new MutationProposalSet { Rationale = input.Rationale, Mutations = input.Mutations };
@@ -82,10 +85,16 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
             MutationScope = context.Invocation.IsChildAgent
                 ? new(context.Invocation.RepositoryPath, context.Invocation.ChildAssignmentMode == AgentRunMode.SharedWorkspace ? [.. context.Invocation.ChildMutationRoots] : [])
                 : null,
+            ObservedFileHashes = reads is null ? null : GetObservedHashes(reads, context.RunId, repositoryPath),
         };
         try
         {
             var receipt = await _edits.HandleAsync(command, cancellationToken);
+            if (reads is not null && receipt.Status == SourceEditStatus.Applied)
+            {
+                RecordWrittenFiles(receipt, reads, context.RunId, repositoryPath);
+            }
+
             var bounded = BoundReceipt(receipt, maximumOutputBytes, _prompts.Get(PromptFileNames.ToolSourceEditReceiptTruncated));
             var modelResult = CreateModelResult(bounded);
 
@@ -135,6 +144,28 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                 || (change is MoveFileMutationProposal move && string.IsNullOrWhiteSpace(move.DestinationRelativePath))))
         {
             throw new ToolArgumentValidationException("Source edits require a bounded nonempty list of operations with valid endpoints.");
+        }
+    }
+
+    private static IReadOnlyDictionary<string, string> GetObservedHashes(FileReadTracker reads, RunId runId, string repositoryPath)
+    {
+        // Include observations beyond proposal paths: semantic renames discover additional endpoints later.
+        var observed = new Dictionary<string, string>(RepositoryPathPolicy.GetPathComparer(repositoryPath));
+        foreach (var (path, sha256) in reads.GetObservations(runId))
+        {
+            observed.TryAdd(Path.GetRelativePath(repositoryPath, path).Replace('\\', '/'), sha256);
+        }
+
+        return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(observed);
+    }
+
+    private static void RecordWrittenFiles(SourceEditReceipt receipt, FileReadTracker reads, RunId runId, string repositoryPath)
+    {
+        // Establish own-write observations even for unread files; do not replace a newer, different observation.
+        foreach (var endpoint in receipt.WrittenEndpoints ?? [])
+        {
+            var path = Path.GetFullPath(endpoint.RelativePath, repositoryPath);
+            reads.RecordWritten(runId, path, endpoint.BeforeSha256, endpoint.AfterSha256);
         }
     }
 

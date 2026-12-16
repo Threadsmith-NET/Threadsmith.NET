@@ -280,13 +280,17 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                 && _app.Layout?.FindById("composer") is { } composerRegion
                 && _app.Layout?.FindById("transcript") is { } outputRegion)
             {
+                var output = OutputScreenRect(outputRegion.ContentRect(surface.Size));
                 Autocomplete.Render(
                     root,
                     ComposerScreenRect(composerRegion.ContentRect(surface.Size)),
-                    OutputScreenRect(outputRegion.ContentRect(surface.Size)),
+                    output,
                     Composer.VisibleCaret,
                     ResolveStyle(PresentationTextRole.Default),
                     ResolveStyle(PresentationTextRole.SelectionHighlight));
+
+                // Paint toasts after suggestions so a flipped list cannot hide toggle feedback.
+                NotificationOverlay.Render(root.CreateView(output), _app.Notifications, _app.NowMilliseconds, ResolveOutputStyle);
             }
 
             // Keep statistics persistence failures visible above the workspace.

@@ -1,0 +1,1 @@
+No file was written: '{{DestinationPath}}' changed or was removed after you last read it. Another agent, the user, or an external process may have modified it. Read the current file again, check whether this write is still needed, and retry with content based on the current file only if it is.

@@ -22,9 +22,6 @@ public sealed record AgentSchedulerOptions
     /// <summary>Maximum active children within one parent; zero disables this concurrency limit.</summary>
     public int MaximumActiveChildrenPerParent { get; init; } = 3;
 
-    /// <summary>Maximum active implementation children; zero disables this concurrency limit.</summary>
-    public int MaximumActiveImplementers { get; init; } = 2;
-
     /// <summary>Maximum shutdown join duration; zero waits until children finish or caller cancellation is observed.</summary>
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -32,7 +29,7 @@ public sealed record AgentSchedulerOptions
     public void Validate()
     {
         if (QueueCapacity < 0 || MaximumActiveChildren < 0 || MaximumActiveChildrenPerParent < 0
-            || MaximumActiveImplementers < 0 || ShutdownTimeout < TimeSpan.Zero)
+            || ShutdownTimeout < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(AgentSchedulerOptions), "Agent scheduler limits must be non-negative.");
         }
@@ -341,7 +338,6 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
     private readonly AsyncLocal<ActiveChildLease?> _activeChild = new();
     private readonly ConcurrentDictionary<(DelegationId, AgentAssignmentId), CancellationTokenSource> _children = new();
     private readonly SemaphoreSlim? _global;
-    private readonly SemaphoreSlim? _implementers;
     private readonly ConcurrentDictionary<RunId, ParentLimiter> _parents = new();
     private readonly AgentSchedulerOptions _options;
     private readonly ILogger<AgentRunScheduler> _logger;
@@ -364,7 +360,6 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
         _options = options ?? new AgentSchedulerOptions();
         _options.Validate();
         _global = CreateLimiter(_options.MaximumActiveChildren);
-        _implementers = CreateLimiter(_options.MaximumActiveImplementers);
     }
 
     /// <inheritdoc />
@@ -440,7 +435,6 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
         await StopAsync();
         _shutdown.Dispose();
         _global?.Dispose();
-        _implementers?.Dispose();
         foreach (var limiter in _parents.Values)
         {
             limiter.Dispose();
@@ -649,7 +643,7 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
         var lease = new ActiveChildLease(
             plan.Provenance.SessionId,
             assignment.ChildRunId,
-            [_global, parent, assignment.Role == AgentRole.Implementer ? _implementers : null],
+            [_global, parent],
             deadline.Token);
         var previous = _activeChild.Value;
         try

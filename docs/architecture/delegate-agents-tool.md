@@ -17,7 +17,7 @@ validate input and freeze authority
 create delegation plan with frozen caller authority
     |
     v
-schedule bounded children by role concurrently
+schedule bounded children concurrently
     |
     +--> assemble child context --> child model/tool loop --> final response
     +--> assemble child context --> child model/tool loop --> final response
@@ -107,9 +107,10 @@ Primary implementation:
 - total queue capacity;
 - global active-child capacity;
 - per-parent active-child capacity;
-- implementer capacity for the broader infrastructure;
 - dependency ordering and hierarchical cancellation;
 - bounded shutdown observation.
+
+Global and per-parent concurrency limits apply to all roles. The scheduler has no separate implementer capacity limit.
 
 Every child is a normal asynchronous .NET task. There is no child agent process. Queue saturation returns a failed terminal checkpoint with terminal child outcomes, allowing `DelegateAgentsTool` to return a structured failure rather than leak a scheduler exception.
 
@@ -125,7 +126,7 @@ Primary implementation:
 
 ### 5. Each child gets governed context, not parent history
 
-`AgentRoleRunnerRegistry` selects the existing runner by host classification while retaining one parent join. All packages share model/tool execution through `ModelExplorerAssignmentRunner`. Before queued work starts, at each model round, and before tool continuation, the catalog revalidates the frozen package against current integrity and enablement. Changes refuse execution rather than substituting another version. `ChildAgentPrompt` supplies the frozen persona as lower-authority User data after host System and repository Developer instructions. Host-owned assignments without package snapshots retain the existing shipped-role prompt assets and classification. Shipped classification still controls role model routing, review behavior, and implementer limits; custom IDs use ordinary Explorer defaults. A persona is not an output parser and cannot grant tools or change host policy. `AgentContextAssembler` includes every eligible, non-stale parent evidence item allowed by the child sensitivity policy. Repository instructions are resolved independently for the child.
+`AgentRoleRunnerRegistry` selects the existing runner by host classification while retaining one parent join. All packages share model/tool execution through `ModelExplorerAssignmentRunner`. Before queued work starts, at each model round, and before tool continuation, the catalog revalidates the frozen package against current integrity and enablement. Changes refuse execution rather than substituting another version. `ChildAgentPrompt` supplies the frozen persona as lower-authority User data after host System and repository Developer instructions. Host-owned assignments without package snapshots retain the existing shipped-role prompt assets and classification. Shipped classification still controls role model routing and legacy review behavior; custom IDs use ordinary Explorer defaults. A persona is not an output parser and cannot grant tools or change host policy. `AgentContextAssembler` includes every eligible, non-stale parent evidence item allowed by the child sensitivity policy. Repository instructions are resolved independently for the child.
 
 `AgentRoleModelConfiguration` validates trusted `agents:roleModels` at startup. `AgentRoleModelPolicy` holds the immutable role mappings and provider bindings. `AgentModelSelector` applies application assignment pin, role mapping, inherited preference, then compatible default precedence. Configured role routes and their fallback candidates use a catalog and dispatcher built without repository entries, preventing a same-ID repository provider override from redirecting the request or its credentials.
 

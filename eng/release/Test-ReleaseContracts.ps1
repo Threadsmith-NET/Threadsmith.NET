@@ -5,8 +5,38 @@ $contractRid = [Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
 Assert-ReleaseRid $contractRid
 $failures = [Collections.Generic.List[string]]::new()
 function Test-Contract([string] $Name, [scriptblock] $Test) {
-    try { & $Test; Write-Host "PASS $Name" } catch { $failures.Add("${Name}: $($_.Exception.Message)") }
+    try { & $Test; Write-Host "PASS $Name" } catch { $failures.Add("${Name}: $($_.Exception.Message)$([Environment]::NewLine)$($_.ScriptStackTrace)") }
 }
+
+function New-LegalContractFixture {
+    param([Parameter(Mandatory)][string] $Directory, [Parameter(Mandatory)][string] $RuntimeIdentifier)
+
+    # Model restore inputs explicitly; these fixtures never represent a published binary.
+    $review = & (Join-Path $PSScriptRoot 'Test-ReleaseLicenseEvidence.ps1')
+    $libraries = [ordered]@{}
+    foreach ($package in $review.components | Where-Object scope -EQ 'bundled-package') {
+        $libraries["$($package.id)/$($package.version)"] = [ordered]@{ type = 'package'; sha512 = $package.packageSha512 }
+    }
+    $runtimeVersion = $review.windowsSelfContainedDecision.runtimeVersion
+    $fixtureAssets = [ordered]@{
+        libraries = $libraries
+        project = @{ frameworks = @{ 'net11.0' = @{ downloadDependencies = @(
+            @{ name = "Microsoft.NETCore.App.Runtime.$RuntimeIdentifier"; version = "[$runtimeVersion, $runtimeVersion]" }
+        ) } } }
+    }
+    New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+    $assetsFile = Join-Path $Directory 'project.assets.json'
+    $fixtureAssets | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $assetsFile -Encoding utf8NoBOM
+
+    # Legal generation needs metadata, not an executable library or a native compiler.
+    $spellfixDirectory = Join-Path $Directory 'spellfix'
+    New-Item -ItemType Directory -Path $spellfixDirectory | Out-Null
+    @{ version = '3.50.4'; sha256 = ('a' * 64) } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $spellfixDirectory 'SOURCE.json') -Encoding utf8NoBOM
+    Set-Content -LiteralPath (Join-Path $spellfixDirectory 'LICENSE.txt') -Value 'Contract-only SQLite public-domain notice fixture.' -Encoding utf8NoBOM
+    return [pscustomobject]@{ AssetsFile = $assetsFile; SpellfixDirectory = $spellfixDirectory; Review = $review }
+}
+
 Test-Contract 'supported target matrix' {
     foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')) { Assert-ReleaseRid $rid }
     try { Assert-ReleaseRid 'linux-riscv64'; throw 'Unsupported RID was accepted.' } catch { if ($_.Exception.Message -eq 'Unsupported RID was accepted.') { throw } }
@@ -177,41 +207,68 @@ Test-Contract 'release-license evidence is closed, current, and fail-closed' {
         }
     } finally { Remove-Item $temp -Force -ErrorAction SilentlyContinue }
 }
-Test-Contract 'legal artifacts are deterministic and cover the exact restore closure' {
-    $root = Get-RepositoryRoot
-    & (Join-Path $PSScriptRoot '../Stage-SpellfixAssets.ps1') -RuntimeIdentifier $contractRid | Out-Null
-    $assets = Join-Path $root 'src/Threadsmith.App/obj/project.assets.json'
-    $review = & (Join-Path $PSScriptRoot 'Test-ReleaseLicenseEvidence.ps1')
-    $runtimeVersion = $review.windowsSelfContainedDecision.runtimeVersion
-    $hasRuntimePack = (Test-Path $assets) -and @(Get-RestoredRuntimePacks (Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json) | Where-Object { $_.id -eq "Microsoft.NETCore.App.Runtime.$contractRid" -and $_.version -eq $runtimeVersion }).Count -gt 0
-    if (-not $hasRuntimePack) {
-        dotnet restore (Join-Path $root 'src/Threadsmith.App/Threadsmith.App.csproj') --runtime $contractRid "-p:RuntimeFrameworkVersion=$runtimeVersion" | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Could not restore the recorded runtime version for release contract verification.' }
-    }
+Test-Contract 'legal artifacts are deterministic and enforce exact restore closure using isolated fixtures' {
     $temp = Join-Path ([IO.Path]::GetTempPath()) "threadsmith-legal-contract-$([Guid]::NewGuid().ToString('N'))"
-    New-Item -ItemType Directory (Join-Path $temp 'a'), (Join-Path $temp 'b') -Force | Out-Null
     try {
-        & (Join-Path $PSScriptRoot 'New-ReleaseLegalArtifacts.ps1') -AssetsFile $assets -OutputDirectory (Join-Path $temp 'a') -RuntimeIdentifier $contractRid
-        & (Join-Path $PSScriptRoot 'New-ReleaseLegalArtifacts.ps1') -AssetsFile $assets -OutputDirectory (Join-Path $temp 'b') -RuntimeIdentifier $contractRid
+        $fixture = New-LegalContractFixture -Directory $temp -RuntimeIdentifier $contractRid
+        $assets = $fixture.AssetsFile
+        $generator = Join-Path $PSScriptRoot 'New-ReleaseLegalArtifacts.ps1'
+        & $generator -AssetsFile $assets -OutputDirectory (Join-Path $temp 'a') -RuntimeIdentifier $contractRid -SpellfixDirectory $fixture.SpellfixDirectory
+        & $generator -AssetsFile $assets -OutputDirectory (Join-Path $temp 'b') -RuntimeIdentifier $contractRid -SpellfixDirectory $fixture.SpellfixDirectory
         foreach ($name in @('THIRD-PARTY-NOTICES.txt', 'sbom.spdx.json')) {
             if ((Get-FileHash (Join-Path $temp "a/$name")).Hash -ne (Get-FileHash (Join-Path $temp "b/$name")).Hash) { throw "$name is not deterministic." }
         }
         $notices = Get-Content (Join-Path $temp 'a/THIRD-PARTY-NOTICES.txt') -Raw
-        if (-not $notices.Contains('TUIKit 1.14.0') -or -not $notices.Contains('DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE')) { throw 'TUIKit code/font notices are missing.' }
+        $tui = @($fixture.Review.components | Where-Object id -EQ 'TUIKit')[0]
+        if (-not $notices.Contains("TUIKit $($tui.version)") -or -not $notices.Contains('DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE')) { throw 'TUIKit code/font notices are missing.' }
         if (-not $notices.Contains('SQLite is in the public domain.', [StringComparison]::Ordinal)) { throw 'Critical SQLite notice treatment is missing.' }
         if ($notices.Contains('PrettyPrompt 6.0.4', [StringComparison]::Ordinal)) { throw 'Retired frontend remains in the release notices.' }
 
-        $corruptAssets = Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json
-        $corruptAssets.libraries.'TUIKit/1.14.0'.sha512 = [Convert]::ToBase64String([byte[]]::new(64))
+        # A policy disposition is not an SPDX license expression or a legal conclusion.
+        $sbom = Get-Content (Join-Path $temp 'a/sbom.spdx.json') -Raw | ConvertFrom-Json
+        foreach ($entry in $fixture.Review.components | Where-Object { $_.scope -eq 'bundled-package' -and $_.licenseExpression -eq 'custom-approved' }) {
+            $identity = [Text.Encoding]::UTF8.GetBytes("$($entry.id)/$($entry.version)")
+            $expectedId = "LicenseRef-Package-$([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($identity)).ToLowerInvariant())"
+            $package = @($sbom.packages | Where-Object name -EQ $entry.id)
+            $license = @($sbom.hasExtractedLicensingInfos | Where-Object licenseId -EQ $expectedId)
+            $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot $entry.licenseText) -Raw
+            if ($package.Count -ne 1 -or $package[0].licenseDeclared -cne $expectedId -or $package[0].licenseConcluded -cne 'NOASSERTION' -or
+                $license.Count -ne 1 -or $license[0].extractedText -cne $text) { throw "Custom SPDX license was not preserved correctly: $($entry.id)" }
+        }
+        if (@($sbom.packages | Where-Object { $_.licenseDeclared -eq 'custom-approved' -or $_.licenseConcluded -eq 'custom-approved' }).Count) { throw 'Policy approval marker leaked into SPDX licensing.' }
+
+        # Reject independently corrupted inputs rather than relying on a prior contract's setup.
         $corruptPath = Join-Path $temp 'corrupt-assets.json'
+        $corruptAssets = Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json
+        $corruptAssets.libraries."$($tui.id)/$($tui.version)".sha512 = [Convert]::ToBase64String([byte[]]::new(64))
         $corruptAssets | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $corruptPath -Encoding utf8NoBOM
         try {
-            & (Join-Path $PSScriptRoot 'New-ReleaseLegalArtifacts.ps1') -AssetsFile $corruptPath -OutputDirectory (Join-Path $temp 'corrupt') -RuntimeIdentifier $contractRid
+            & $generator -AssetsFile $corruptPath -OutputDirectory (Join-Path $temp 'corrupt') -RuntimeIdentifier $contractRid -SpellfixDirectory $fixture.SpellfixDirectory
             throw 'Changed restored package digest was accepted.'
         } catch {
-            if ($_.Exception.Message -ne 'Resolved package TUIKit/1.14.0 does not match reviewed evidence.') { throw }
+            if ($_.Exception.Message -ne "Resolved package $($tui.id)/$($tui.version) does not match reviewed evidence.") { throw }
         }
-    } finally { Remove-Item $temp -Recurse -Force }
+
+        $corruptAssets = Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json
+        $corruptAssets.project.frameworks.'net11.0'.downloadDependencies = @()
+        $corruptAssets | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $corruptPath -Encoding utf8NoBOM
+        try {
+            & $generator -AssetsFile $corruptPath -OutputDirectory (Join-Path $temp 'missing-runtime') -RuntimeIdentifier $contractRid -SpellfixDirectory $fixture.SpellfixDirectory
+            throw 'Missing runtime pack was accepted.'
+        } catch {
+            if ($_.Exception.Message -ne "Restore closure does not contain the requested $contractRid runtime pack.") { throw }
+        }
+
+        $corruptAssets = Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json
+        $corruptAssets.libraries.PSObject.Properties.Remove("$($tui.id)/$($tui.version)")
+        $corruptAssets | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $corruptPath -Encoding utf8NoBOM
+        try {
+            & $generator -AssetsFile $corruptPath -OutputDirectory (Join-Path $temp 'stale-evidence') -RuntimeIdentifier $contractRid -SpellfixDirectory $fixture.SpellfixDirectory
+            throw 'Stale package evidence was accepted.'
+        } catch {
+            if ($_.Exception.Message -ne 'Reviewed bundled-package evidence is stale relative to the exact release closure.') { throw }
+        }
+    } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
 }
 Test-Contract 'runtime legal staging binds exact RID and rejects omissions' {
     $temp = Join-Path ([IO.Path]::GetTempPath()) "threadsmith-runtime-legal-contract-$([Guid]::NewGuid().ToString('N'))"
@@ -219,7 +276,8 @@ Test-Contract 'runtime legal staging binds exact RID and rejects omissions' {
     try {
         Set-Content (Join-Path $temp 'source/LICENSE.txt') 'runtime license' -NoNewline
         Set-Content (Join-Path $temp 'source/THIRD-PARTY-NOTICES.TXT') 'runtime notices' -NoNewline
-        $assets = Join-Path (Get-RepositoryRoot) 'src/Threadsmith.App/obj/project.assets.json'
+        $fixture = New-LegalContractFixture -Directory (Join-Path $temp 'fixture') -RuntimeIdentifier $contractRid
+        $assets = $fixture.AssetsFile
         & (Join-Path $PSScriptRoot 'Stage-DotNetRuntimeLegal.ps1') -RuntimeIdentifier $contractRid -StageDirectory (Join-Path $temp 'stage') -AssetsFile $assets -RuntimeLegalDirectory (Join-Path $temp 'source')
         $provenance = Get-Content (Join-Path $temp 'stage/third-party/dotnet-runtime/PROVENANCE.json') -Raw | ConvertFrom-Json
         if ($provenance.runtimeIdentifier -ne $contractRid -or $provenance.files.Count -ne 2) { throw 'Runtime provenance did not bind both files to the RID.' }
@@ -289,7 +347,8 @@ Test-Contract 'reranker manifest is represented in generated legal evidence' {
     if ([IO.Path]::GetDirectoryName($temp) -ne $expectedParent) { throw 'Reranker legal fixture escaped its temporary parent.' }
     New-Item -ItemType Directory -Path $temp | Out-Null
     try {
-        & (Join-Path $PSScriptRoot 'New-ReleaseLegalArtifacts.ps1') -AssetsFile (Join-Path $root 'src/Threadsmith.App/obj/project.assets.json') -OutputDirectory $temp -RuntimeIdentifier $contractRid
+        $fixture = New-LegalContractFixture -Directory (Join-Path $temp 'fixture') -RuntimeIdentifier $contractRid
+        & (Join-Path $PSScriptRoot 'New-ReleaseLegalArtifacts.ps1') -AssetsFile $fixture.AssetsFile -OutputDirectory $temp -RuntimeIdentifier $contractRid -SpellfixDirectory $fixture.SpellfixDirectory
         $notice = Get-Content (Join-Path $temp 'THIRD-PARTY-NOTICES.txt') -Raw
         $sbom = Get-Content (Join-Path $temp 'sbom.spdx.json') -Raw | ConvertFrom-Json
         if (-not $notice.Contains($manifest.model) -or -not @($sbom.packages | Where-Object { $_.name -eq $manifest.model -and $_.versionInfo -eq $manifest.revision }).Count) { throw 'Reranker model is absent from generated legal evidence.' }

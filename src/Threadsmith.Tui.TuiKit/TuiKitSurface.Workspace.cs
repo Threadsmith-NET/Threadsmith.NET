@@ -334,7 +334,6 @@ internal sealed partial class TuiKitSurface
                 ? _owner.FormatActivityFrame(assessment)
                 : null;
             _owner.SelectedTranscript.Render(content);
-            NotificationOverlay.Render(content, _owner._app.Notifications, _owner._app.NowMilliseconds, _owner.ResolveOutputStyle);
 
             // Draw activity and unseen-output status on the pane's notice row.
             _activity.Draw(buffer.CreateView(WorkspaceLayout.OutputNotice(surface.Size)), 0, 0, _owner.ActivityText(), _owner.ResolveOutputStyle(PresentationTextRole.Status));

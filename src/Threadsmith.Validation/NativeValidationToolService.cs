@@ -25,17 +25,22 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
     private readonly ConcurrentDictionary<string, DiagnosticRun> _diagnosticRuns = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, StoredDiscoveredTest> _discoveredTests = new(StringComparer.Ordinal);
     private readonly IProcessManager _processManager;
+    private readonly DiagnosticNormalizer _normalizer;
     private readonly ISecretResolver? _secretResolver;
     private readonly IReadOnlyList<NuGetAdvisorySourceOptions> _sources;
     private readonly TestDiscoverer _testDiscoverer;
 
     /// <summary>Initializes a new instance of the <see cref="NativeValidationToolService"/> class.</summary>
-    public NativeValidationToolService(IProcessManager processManager, IEnumerable<Uri>? sources = null)
+    public NativeValidationToolService(
+        IProcessManager processManager,
+        IEnumerable<Uri>? sources = null,
+        DiagnosticNormalizer? normalizer = null)
         : this(
             processManager,
             secretResolver: null,
             (sources ?? []).Select((source, index) =>
-                new NuGetAdvisorySourceOptions($"source-{index + 1}", source)))
+                new NuGetAdvisorySourceOptions($"source-{index + 1}", source)),
+            normalizer: normalizer)
     {
     }
 
@@ -44,13 +49,15 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
         IProcessManager processManager,
         ISecretResolver? secretResolver,
         IEnumerable<NuGetAdvisorySourceOptions> sources,
-        ValidationResourceLimits? limits = null)
+        ValidationResourceLimits? limits = null,
+        DiagnosticNormalizer? normalizer = null)
     {
         ArgumentNullException.ThrowIfNull(processManager);
         ArgumentNullException.ThrowIfNull(sources);
         _limits = limits ?? new ValidationResourceLimits();
         _limits.Validate();
         _processManager = processManager;
+        _normalizer = normalizer ?? new DiagnosticNormalizer();
         _secretResolver = secretResolver;
         _testDiscoverer = new TestDiscoverer(processManager, _limits);
 
@@ -583,7 +590,7 @@ public sealed partial class NativeValidationToolService : INativeValidationToolS
         var output = string.Concat(process.StandardOutput, Environment.NewLine, process.StandardError).Trim();
 
         // Normalize and retain exploratory diagnostics for later filtered queries.
-        Diagnostic[] diagnostics = [.. DiagnosticNormalizer.Normalize(
+        Diagnostic[] diagnostics = [.. _normalizer.Normalize(
             output,
             root,
             Path.GetFileNameWithoutExtension(target),

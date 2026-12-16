@@ -1076,9 +1076,10 @@ public static class WebReadableTextExtractor
             }
 
             var tagEnd = source.IndexOf('>', tagStart + 1);
-            if (tagEnd < 0 || tagEnd - tagStart > 8192)
+            if (tagEnd < 0)
             {
-                throw new WebFetchException(WebFetchFailureKind.LimitExceeded, "An HTML token exceeded the parser bound.");
+                // Ignore unfinished trailing markup while preserving text already extracted.
+                break;
             }
 
             var token = source.AsSpan(tagStart + 1, tagEnd - tagStart - 1);

@@ -152,7 +152,6 @@ public static class RepoConfigTests
         Assert.Equal(32, config.GetValue("agents:queueCapacity", 0));
         Assert.Equal(4, config.GetValue("agents:maxActiveGlobal", 0));
         Assert.Equal(3, config.GetValue("agents:maxActivePerParent", 0));
-        Assert.Equal(2, config.GetValue("agents:maxActiveImplementers", 0));
         Assert.Equal(30, config.GetValue("agents:shutdownTimeoutSeconds", 0));
         Assert.True(config.GetValue("skills:repositoryCatalogEnabled", false));
         Assert.False(config.GetValue("hooks:repositoryHandlers:0:enabled", true));

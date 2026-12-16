@@ -1,5 +1,11 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string] $AssetsFile, [Parameter(Mandatory)][string] $OutputDirectory, [Parameter(Mandatory)][string] $RuntimeIdentifier, [string[]] $ExtensionAssetsFiles = @())
+param(
+    [Parameter(Mandatory)][string] $AssetsFile,
+    [Parameter(Mandatory)][string] $OutputDirectory,
+    [Parameter(Mandatory)][string] $RuntimeIdentifier,
+    [string[]] $ExtensionAssetsFiles = @(),
+    [string] $SpellfixDirectory = (Join-Path $PSScriptRoot "../../artifacts/spellfix-assets/$RuntimeIdentifier/native/spellfix")
+)
 . (Join-Path $PSScriptRoot 'Release.Common.ps1')
 Assert-ReleaseRid $RuntimeIdentifier
 $evidence = & (Join-Path $PSScriptRoot 'Test-ReleaseLicenseEvidence.ps1')
@@ -73,24 +79,44 @@ $model = Get-Content -LiteralPath (Join-Path (Get-RepositoryRoot) 'src/Threadsmi
 [void]$notice.AppendLine('================================================================================').AppendLine("$($model.model) $($model.revision)").AppendLine('License: Apache-2.0').AppendLine("Source: $($model.source)/tree/$($model.revision)").AppendLine('Model license declaration: bundled README.md at the pinned revision.').AppendLine((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'legal/licenses/Apache-2.0.txt') -Raw).Trim()).AppendLine()
 $reranker = Get-Content -LiteralPath (Join-Path (Get-RepositoryRoot) 'src/Threadsmith.Reranking.Local/crossencoder-assets.json') -Raw | ConvertFrom-Json
 [void]$notice.AppendLine('================================================================================').AppendLine("$($reranker.model) $($reranker.revision)").AppendLine('License: Apache-2.0').AppendLine("Source: $($reranker.source)/tree/$($reranker.revision)").AppendLine("Model license declaration: $($reranker.licenseEvidence).").AppendLine((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'legal/licenses/Apache-2.0.txt') -Raw).Trim()).AppendLine()
-$spellfixDirectory = Join-Path (Get-RepositoryRoot) "artifacts/spellfix-assets/$RuntimeIdentifier/native/spellfix"
-$spellfix = Get-Content -LiteralPath (Join-Path $spellfixDirectory 'SOURCE.json') -Raw | ConvertFrom-Json
+$spellfix = Get-Content -LiteralPath (Join-Path $SpellfixDirectory 'SOURCE.json') -Raw | ConvertFrom-Json
 [void]$notice.AppendLine('================================================================================').AppendLine("SQLite spellfix1 $($spellfix.version)").AppendLine('Source: https://github.com/sqlite/sqlite/tree/version-3.50.4/ext/misc/spellfix.c').AppendLine((Get-Content -LiteralPath (Join-Path $spellfixDirectory 'LICENSE.txt') -Raw).Trim()).AppendLine()
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'THIRD-PARTY-NOTICES.txt'), $notice.ToString().Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+# Approval is policy data, not an SPDX license identity or a legal conclusion.
+$extractedLicenses = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+function Get-PackageSpdxLicensing([object] $Entry) {
+    $declared = [string]$Entry.licenseExpression
+    $concluded = if ($Entry.PSObject.Properties.Name -contains 'licenseConcluded') { [string]$Entry.licenseConcluded } else { $declared }
+    if ($declared -eq 'custom-approved') {
+        $identity = [Text.Encoding]::UTF8.GetBytes("$($Entry.id)/$($Entry.version)")
+        $declared = "LicenseRef-Package-$([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($identity)).ToLowerInvariant())"
+        $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot ([string]$Entry.licenseText)) -Raw
+        if ([string]::IsNullOrWhiteSpace($text)) { throw "Custom license for $($Entry.id) has no reviewed full text." }
+        if ($extractedLicenses.ContainsKey($declared) -and $extractedLicenses[$declared].extractedText -cne $text) {
+            throw "Custom license reference $declared has conflicting full text."
+        }
+        $extractedLicenses[$declared] = [ordered]@{ licenseId = $declared; extractedText = $text }
+        if ($concluded -eq 'custom-approved') { $concluded = 'NOASSERTION' }
+    }
+    return [pscustomobject]@{ declared = $declared; concluded = $concluded }
+}
+
 $packages = @($resolved | ForEach-Object {
     $resolvedPackage = $_
     $entry = @($approvedPackages | Where-Object { $_.id -eq $resolvedPackage.id -and $_.version -eq $resolvedPackage.version })[0]
-    [ordered]@{ SPDXID = "SPDXRef-Package-$([Uri]::EscapeDataString($entry.id))"; name = $entry.id; versionInfo = $entry.version; downloadLocation = $entry.provenance; licenseDeclared = $entry.licenseExpression; licenseConcluded = $(if ($entry.PSObject.Properties.Name -contains 'licenseConcluded') { $entry.licenseConcluded } else { $entry.licenseExpression }); checksums = @([ordered]@{ algorithm = 'SHA512'; checksumValue = [Convert]::ToHexString([Convert]::FromBase64String([string]$entry.packageSha512)).ToLowerInvariant() }) }
+    $licensing = Get-PackageSpdxLicensing $entry
+    [ordered]@{ SPDXID = "SPDXRef-Package-$([Uri]::EscapeDataString($entry.id))"; name = $entry.id; versionInfo = $entry.version; downloadLocation = $entry.provenance; licenseDeclared = $licensing.declared; licenseConcluded = $licensing.concluded; checksums = @([ordered]@{ algorithm = 'SHA512'; checksumValue = [Convert]::ToHexString([Convert]::FromBase64String([string]$entry.packageSha512)).ToLowerInvariant() }) }
 })
 $packages += @($extensionResolved | ForEach-Object {
     $resolvedPackage = $_
     $entry = @($approvedExtensionPackages | Where-Object { $_.id -eq $resolvedPackage.id -and $_.version -eq $resolvedPackage.version })[0]
-    [ordered]@{ SPDXID = "SPDXRef-Extension-Package-$([Uri]::EscapeDataString($entry.id))"; name = $entry.id; versionInfo = $entry.version; downloadLocation = $entry.provenance; licenseDeclared = $entry.licenseExpression; licenseConcluded = $(if ($entry.PSObject.Properties.Name -contains 'licenseConcluded') { $entry.licenseConcluded } else { $entry.licenseExpression }); checksums = @([ordered]@{ algorithm = 'SHA512'; checksumValue = [Convert]::ToHexString([Convert]::FromBase64String([string]$entry.packageSha512)).ToLowerInvariant() }) }
+    $licensing = Get-PackageSpdxLicensing $entry
+    [ordered]@{ SPDXID = "SPDXRef-Extension-Package-$([Uri]::EscapeDataString($entry.id))"; name = $entry.id; versionInfo = $entry.version; downloadLocation = $entry.provenance; licenseDeclared = $licensing.declared; licenseConcluded = $licensing.concluded; checksums = @([ordered]@{ algorithm = 'SHA512'; checksumValue = [Convert]::ToHexString([Convert]::FromBase64String([string]$entry.packageSha512)).ToLowerInvariant() }) }
 })
 $modelArtifact = @($model.artifacts | Where-Object name -EQ 'model.onnx')[0]
 $packages += [ordered]@{ SPDXID = 'SPDXRef-Model-MiniLM-L12-v2'; name = $model.model; versionInfo = $model.revision; downloadLocation = "$($model.source)/resolve/$($model.revision)/onnx/model.onnx"; licenseDeclared = 'Apache-2.0'; licenseConcluded = 'Apache-2.0'; checksums = @([ordered]@{ algorithm = 'SHA256'; checksumValue = $modelArtifact.sha256 }) }
 $rerankerArtifact = @($reranker.artifacts | Where-Object name -EQ 'model.onnx')[0]
 $packages += [ordered]@{ SPDXID = 'SPDXRef-Model-MS-Marco-MiniLM-L6-v2'; name = $reranker.model; versionInfo = $reranker.revision; downloadLocation = "$($reranker.source)/resolve/$($reranker.revision)/$($rerankerArtifact.path)"; licenseDeclared = 'Apache-2.0'; licenseConcluded = 'Apache-2.0'; checksums = @([ordered]@{ algorithm = 'SHA256'; checksumValue = $rerankerArtifact.sha256 }) }
 $packages += [ordered]@{ SPDXID = 'SPDXRef-SQLite-Spellfix1'; name = 'SQLite spellfix1'; versionInfo = $spellfix.version; downloadLocation = 'https://github.com/sqlite/sqlite/tree/version-3.50.4/ext/misc/spellfix.c'; licenseDeclared = 'LicenseRef-SQLite-Public-Domain'; licenseConcluded = 'NOASSERTION'; checksums = @([ordered]@{ algorithm = 'SHA256'; checksumValue = $spellfix.sha256 }) }
-$sbom = [ordered]@{ spdxVersion = 'SPDX-2.3'; dataLicense = 'CC0-1.0'; SPDXID = 'SPDXRef-DOCUMENT'; name = "Threadsmith.NET-$RuntimeIdentifier"; documentNamespace = "https://threadsmith.net/sbom/$RuntimeIdentifier/$((Get-FileHash $AssetsFile -Algorithm SHA256).Hash.ToLowerInvariant())"; creationInfo = [ordered]@{ created = '1970-01-01T00:00:00Z'; creators = @('Tool: Threadsmith.NET release engineering') }; packages = $packages; hasExtractedLicensingInfos = @([ordered]@{ licenseId = 'LicenseRef-SQLite-Public-Domain'; extractedText = (Get-Content -LiteralPath (Join-Path $spellfixDirectory 'LICENSE.txt') -Raw).Trim() }) }
+$sbom = [ordered]@{ spdxVersion = 'SPDX-2.3'; dataLicense = 'CC0-1.0'; SPDXID = 'SPDXRef-DOCUMENT'; name = "Threadsmith.NET-$RuntimeIdentifier"; documentNamespace = "https://threadsmith.net/sbom/$RuntimeIdentifier/$((Get-FileHash $AssetsFile -Algorithm SHA256).Hash.ToLowerInvariant())"; creationInfo = [ordered]@{ created = '1970-01-01T00:00:00Z'; creators = @('Tool: Threadsmith.NET release engineering') }; packages = $packages; hasExtractedLicensingInfos = @($extractedLicenses.Values | Sort-Object { $_.licenseId }) + @([ordered]@{ licenseId = 'LicenseRef-SQLite-Public-Domain'; extractedText = (Get-Content -LiteralPath (Join-Path $SpellfixDirectory 'LICENSE.txt') -Raw).Trim() }) }
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'sbom.spdx.json'), (($sbom | ConvertTo-Json -Depth 8) + "`n"), [Text.UTF8Encoding]::new($false))

@@ -70,6 +70,8 @@ Give each child a distinct task. Put common files, evidence references, and cons
 
 Inherited children share the invoking workspace. Give overlapping file edits to one owner and coordinate builds/tests that write the same output directories. Caller cancellation, assignment deadlines, and configured resource limits still apply.
 
+As a safety net, each turn tracks the full-file SHA-256 that every agent (parent or child, by run) last read or wrote through `read_file`, `edit_source`, or `write_file`. When an agent edits or overwrites a file it read earlier in the turn, the host compares that digest with the current bytes under a shared turn-wide mutation lease used by both write tools (`edit_source` also retains its repository edit lease). This conservatively serializes writes within the turn, including semantic renames whose endpoints are discovered during materialization. If another agent, the user's editor, or an external process changed or removed the file in the meantime, nothing is written: `edit_source` returns a `Conflict` receipt and `write_file` fails, both asking the agent to re-read the file and reconsider, because the change may already be present. Files the agent never read or wrote in the turn are not checked. An agent's own successful edits establish or advance its recorded digest, and the tracker is discarded when the turn ends.
+
 Each actual model request owns the snapshot used to inherit tools and scope. It stays available through that request's tool calls and child joins, then is released. A skill invoked by a child uses that caller scope and model through the normal skill runner. Child-origin skill checkpoints cannot resume or continue using parent session authority; a new invocation needs fresh child admission. Parent-origin workflows retain their existing revalidation and recovery path. Model calls, usage, and tool activity use the same shared paths as ordinary conversation and native skills.
 
 The tool returns only after the children join or terminate. Its result carries child responses separately from host-owned delegation and assignment IDs, role, status, model-selection details, usage, and aggregate status (`Completed`, `Partial`, `Failed`, or `Cancelled`). A present response, even empty, can complete; completion describes transport and join mechanics, not answer quality. Failed or cancelled transport is not successful completion. Successful siblings remain available when another child fails, producing `Partial`. The joined checkpoint becomes durable before responses are exposed as joined results. Keep the delegation ID for inspection.
@@ -127,11 +129,12 @@ The repository example documents these conservative defaults:
     "queueCapacity": 32,
     "maxActiveGlobal": 4,
     "maxActivePerParent": 3,
-    "maxActiveImplementers": 2,
     "shutdownTimeoutSeconds": 30
   }
 }
 ```
+
+Concurrency limits do not depend on role. `maxActiveGlobal` limits active children across all parents; `maxActivePerParent` limits active children within one parent. Both limits apply to all roles, including `implementer`.
 
 These values limit resources; they do not grant delegation, mutation, process, network, secret, model, or trust authority. Child reservations must fit within the parent resource limits. Selected-model context and output capacity, tool-policy checks, transport and result-envelope bounds, and cancellation still apply. Child failures cannot authorize source writes or borrow authority from siblings.
 

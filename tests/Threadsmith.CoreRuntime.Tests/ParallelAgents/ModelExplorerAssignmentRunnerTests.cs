@@ -1133,7 +1133,6 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
                 QueueCapacity = 2,
                 MaximumActiveChildren = 1,
                 MaximumActiveChildrenPerParent = 1,
-                MaximumActiveImplementers = 1,
                 ShutdownTimeout = TimeSpan.FromSeconds(2),
             },
             timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));

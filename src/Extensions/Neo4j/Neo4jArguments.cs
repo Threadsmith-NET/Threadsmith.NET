@@ -31,13 +31,14 @@ internal static class Neo4jArguments
     [
         "constraints",
         "indexes",
+        "fullTextIndexes",
         "nodes",
         "relationships",
         "relationshipEndpoints",
         "nodeSamples",
     ];
 
-    private static readonly string[] _defaultSections = ["nodeSamples", "relationshipEndpoints", "indexes"];
+    private static readonly string[] _defaultSections = ["nodes", "relationships", "relationshipEndpoints", "fullTextIndexes", "indexes"];
 
     private static readonly JsonDocumentOptions _documentOptions = new() { AllowDuplicateProperties = false };
 

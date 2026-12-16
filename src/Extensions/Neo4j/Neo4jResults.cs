@@ -125,7 +125,7 @@ internal static class Neo4jResults
             ["destination"] = settings.Destination,
             ["database"] = settings.Database,
             ["sampleLimit"] = sampleLimit,
-            ["note"] = "Declared sections come from server metadata. Observed sections describe sampled data and cannot prove that a label, property, or relationship does not exist. A missing section is not an empty schema.",
+            ["note"] = "Declared sections come from server metadata. Observed sections describe discovered or sampled data and cannot prove that a label, property, or relationship does not exist. Row limits bound output, not server discovery work. A missing section is not an empty schema.",
             ["sections"] = reported,
         };
 

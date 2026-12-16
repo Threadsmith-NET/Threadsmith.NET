@@ -12,7 +12,7 @@ implements.
 | Tool | Purpose |
 | --- | --- |
 | `neo4j_execute` | Runs one Cypher statement in one explicit transaction and returns bounded, tagged records with an explicit transaction outcome. |
-| `neo4j_schema` | Returns cached labels, directed relationship patterns, sampled properties and types, and index definitions. Detailed property discovery and constraints can be requested separately. |
+| `neo4j_schema` | Returns cached APOC property metadata, directed label triples, and full index definitions including full-text analyzer options. Constraints and bounded node samples can be requested separately. |
 
 The model supplies only query data. The connection target, account, credential reference, access
 mode, and every resource limit come from repository configuration. A model argument can never change
@@ -237,15 +237,23 @@ preserves the UTC instant, nanoseconds, and original zone identifier.
 { "sections": ["constraints", "indexes", "nodes", "relationships"], "sampleLimit": 500 }
 ```
 
-For normal query writing, use `{}`. It returns three sections:
+For normal query writing, use `{}`. It returns five cached sections:
 
 | Section | Entries |
 | --- | --- |
-| `nodeSamples` | Label, number sampled, and observed property names with their distinct Cypher types. |
-| `relationshipEndpoints` | Relationship type, observed pairs of source and target label sets, and properties observed across the sampled relationships of that type. |
-| `indexes` | Index name, type, entity type, labels or relationship types, ordered properties, and state from `SHOW INDEXES`. |
+| `nodes` | `label`, `propertyName`, and `dataType` from `apoc.meta.schema()`, filtered to node labels. `dataType` is the complete APOC property metadata map, not a type-name string. |
+| `relationships` | Relationship-type property metadata from the same APOC discovery, with the same `label`, `propertyName`, and metadata-map shape. |
+| `relationshipEndpoints` | Distinct directed triples: `from` (source label), `relationship` (type), and `to` (target label). Multi-label endpoints produce one triple per label combination. |
+| `fullTextIndexes` | All columns from `SHOW FULLTEXT INDEXES YIELD *`, including name, entity type, labels/types, ordered properties, state, population percentage, provider, options (analyzer and eventual consistency), and creation statement where supplied by the server. Its independent row limit prevents ordinary indexes from crowding out full-text definitions. |
+| `indexes` | All columns from `SHOW INDEXES YIELD *`, covering all index types and their server-supplied details. |
 
-Each compact section takes the first `min(256, sampleLimit)` entities available, then uses up to eight from that sample for each catalog name. Rare labels and relationship types may have no observations even if they exist. It lists additional names within the row and byte limits with `inspected: false`; an empty property list for such a name means **not inspected**. Explicit `nodes` and `relationships` sections still run the more expensive property-discovery procedures. `constraints` is also available explicitly. All fields are optional; `sampleLimit` can only lower the configured bound.
+Property discovery uses the APOC Core procedure `apoc.meta.schema()` and therefore requires APOC and permission to execute that procedure. `relationships` uses the same procedure filtered to relationship types, preserving the same `label`, `propertyName`, and metadata-map shape. When both property sections need discovery, one APOC call supplies both, with a separate row bound and sentinel for each; no unbounded schema map is returned to the host. If APOC is missing or access is denied, that section reports a failure; successful endpoint and index sections remain available. There is no automatic fallback to the database-wide `db.schema.*TypeProperties()` procedures.
+
+Endpoint discovery runs `MATCH (a)-[r]->(b)`, expands both endpoints' labels, and returns distinct triples. Unlike the previous bounded relationship sample, it can discover rare patterns. This can scan graph data and perform expensive deduplication. APOC discovery can also be expensive and is itself sampled: neither a small result nor a small `sampleLimit` bounds its server-side work or promises exhaustive property coverage. No fixed latency is guaranteed.
+
+`nodeSamples` remains an explicit, bounded alternative for node properties without APOC. It takes the first `min(256, sampleLimit)` nodes available, then uses up to eight for each catalog label. Rare labels may have no observations even if they exist; `inspected: false` means **not inspected**, not that the label has no properties. `constraints` is also available explicitly.
+
+All arguments are optional. `sampleLimit` can only lower the configured output-row bound. Every section, including full-text indexes, remains subject to configured row and byte limits. A sentinel row detects overflow and reports `truncated`; a truncated section must not be described as the complete set. Request a focused section to avoid competition for the whole-response byte budget.
 
 The default timeout for the whole schema call is five minutes. `queryTimeoutSeconds` still bounds each database transaction separately (30 seconds by default). A [tool runtime override](../operations/resource-limits.md#tool-runtime-overrides) or mandatory host ceiling can shorten the whole call.
 
@@ -260,15 +268,13 @@ Each section reports its own `kind` (`declared` or `observed`), `status`, `sourc
   "sampleLimit": 500,
   "sections": {
     "constraints": { "kind": "declared", "status": "permissionDenied", "sourceMethod": "SHOW CONSTRAINTS" },
-    "nodes": { "kind": "observed", "status": "complete", "sourceMethod": "db.schema.nodeTypeProperties", "returned": 12 },
-    "relationshipEndpoints": { "kind": "observed", "status": "complete", "returned": 1, "entries": [{ "relationshipType": "WORKS_AT", "inspected": true, "sampled": 2, "endpoints": [{ "sourceLabels": ["Person"], "targetLabels": ["Company"] }], "properties": [{ "name": "since", "types": ["DATE NOT NULL"] }] }] }
+    "nodes": { "kind": "observed", "status": "complete", "sourceMethod": "apoc.meta.schema", "returned": 1, "entries": [{ "label": "Person", "propertyName": "name", "dataType": { "type": "STRING", "array": false, "indexed": true, "existence": false } }] },
+    "relationshipEndpoints": { "kind": "observed", "status": "complete", "returned": 1, "entries": [{ "from": "Person", "relationship": "WORKS_AT", "to": "Company" }] }
   }
 }
 ```
 
-Declared sections state rules the database enforces. Observed sections describe sampled data. A
-sampled absence is not proof that a label, property, or relationship cannot exist, and a missing
-section is not an empty schema. An observed endpoint pair shows that the pattern existed at sampling time; it does not enumerate all valid connections. Only constraints establish mandatory properties.
+Declared sections describe server-defined constraints and indexes. Observed sections describe discovered or sampled data. An observed absence is not proof that a label, property, or relationship cannot exist, and a missing section is not an empty schema. An endpoint triple shows that the pattern existed at discovery time; it does not enumerate all permitted connections. `complete` means no output truncation was detected, not that observed metadata is an exhaustive schema or an enforced rule. Only constraints establish mandatory properties.
 
 ## 8. Failure reporting
 

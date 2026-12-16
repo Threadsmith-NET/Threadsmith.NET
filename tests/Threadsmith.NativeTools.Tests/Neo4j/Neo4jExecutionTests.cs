@@ -119,14 +119,14 @@ public sealed class Neo4jExecutionTests
             {
                 Outcome = GraphOutcome.Committed,
                 Phase = GraphPhase.Completed,
-                Columns = ["nodeLabels", "propertyName", "propertyTypes"],
-                Records = [new JsonObject { ["propertyName"] = "name" }],
+                Columns = ["label", "propertyName", "dataType"],
+                Records = [new JsonObject { ["schemaSection"] = "nodes", ["label"] = "Person", ["propertyName"] = "name" }],
             },
             new GraphExecutionResult
             {
                 Outcome = GraphOutcome.Committed,
                 Phase = GraphPhase.Completed,
-                Records = [Payload("""{"relationshipType":"WORKS_AT","endpoints":[{"sourceLabels":["Person"],"targetLabels":["Company"]}]}""")],
+                Records = [Payload("""{"from":"Person","relationship":"WORKS_AT","to":"Company"}""")],
             });
         var factory = new FakeGraphSessionFactory(session);
         var values = TestGraph.Values(readOnly: false);
@@ -149,9 +149,14 @@ public sealed class Neo4jExecutionTests
         Assert.Equal(1, (int?)sections["nodes"]!["returned"]);
         var endpoints = sections["relationshipEndpoints"]!;
         Assert.Equal("complete", (string?)endpoints["status"]);
-        var pair = endpoints["entries"]![0]!["endpoints"]![0]!;
-        Assert.Equal("Person", (string?)pair["sourceLabels"]![0]);
-        Assert.Equal("Company", (string?)pair["targetLabels"]![0]);
+        var pair = endpoints["entries"]![0]!;
+        Assert.Equal("Person", (string?)pair["from"]);
+        Assert.Equal("WORKS_AT", (string?)pair["relationship"]);
+        Assert.Equal("Company", (string?)pair["to"]);
+        Assert.Contains("MATCH (a)-[r]->(b)", session.Statements[2].Cypher, StringComparison.Ordinal);
+        Assert.Contains("UNWIND labels(a)", session.Statements[2].Cypher, StringComparison.Ordinal);
+        Assert.Contains("UNWIND labels(b)", session.Statements[2].Cypher, StringComparison.Ordinal);
+        Assert.Contains("RETURN DISTINCT", session.Statements[2].Cypher, StringComparison.Ordinal);
         Assert.Equal(3, session.Statements.Count);
         Assert.All(session.ReadOnlyRequests, Assert.True);
     }
@@ -208,7 +213,7 @@ public sealed class Neo4jExecutionTests
         {
             Outcome = GraphOutcome.Committed,
             Phase = GraphPhase.Completed,
-            Records = Enumerable.Range(0, 8).Select(_ => new JsonObject { ["name"] = new string('<', 512) }).ToArray(),
+            Records = Enumerable.Range(0, 8).Select(_ => new JsonObject { ["schemaSection"] = "nodes", ["propertyName"] = new string('<', 512) }).ToArray(),
         };
         var values = TestGraph.Values();
         values["maximumResultBytes"] = "4096";
@@ -240,7 +245,7 @@ public sealed class Neo4jExecutionTests
         }
     }
 
-    /// <summary>Compact discovery reuses successful sections and preserves them across failed refreshes.</summary>
+    /// <summary>Default discovery reuses successful sections and preserves them across failed refreshes.</summary>
     /// <returns>A task that completes when the assertions finish.</returns>
     [Fact]
     public async Task Schema_DefaultReusesSnapshotUntilUserRefreshAsync()
@@ -254,8 +259,9 @@ public sealed class Neo4jExecutionTests
         const string indexes = """{"sections":["indexes"]}""";
         const string refresh = """{"sections":["indexes"],"forceRefresh":true}""";
         var session = new FakeGraphSession(
-            Row("""{"label":"Person","properties":[{"name":"age","types":["INTEGER NOT NULL"]}]}"""),
-            Row("""{"relationshipType":"WORKS_AT"}"""),
+            Row("""{"schemaSection":"nodes","label":"Person","propertyName":"age","dataType":{"type":"INTEGER"}}"""),
+            Row("""{"from":"Person","relationship":"WORKS_AT","to":"Company"}"""),
+            Row("""{"name":"search","options":{"indexConfig":{"fulltext.analyzer":"english"}}}"""),
             Row("""{"name":"old_index"}"""),
             Row("""{"name":"new_index"}"""),
             GraphExecutionResult.Failed(GraphOutcome.NotStarted, GraphPhase.Execution, new GraphFailure(GraphFailureKind.Timeout, null)));
@@ -269,21 +275,10 @@ public sealed class Neo4jExecutionTests
         Assert.Contains("old_index", (await capability.ExecuteAsync(indexes, context, token)).ResultJson, StringComparison.Ordinal);
         Assert.Collection(
             session.Statements,
-            s => Assert.Contains("db.labels()", s.Cypher, StringComparison.Ordinal),
-            s => Assert.Contains("db.relationshipTypes()", s.Cypher, StringComparison.Ordinal),
-            s => Assert.StartsWith("SHOW INDEXES", s.Cypher, StringComparison.Ordinal));
-
-        // Inspect sampling bounds independently of the cached section results.
-        foreach (var statement in session.Statements.Take(2))
-        {
-            var sample = statement.Cypher.IndexOf("WITH entity LIMIT $entityBudget", StringComparison.Ordinal);
-            var expand = statement.Cypher.IndexOf("UNWIND names AS name", StringComparison.Ordinal);
-            Assert.True(sample >= 0 && sample < expand);
-            Assert.DoesNotContain("MATCH", statement.Cypher[expand..], StringComparison.Ordinal);
-            Assert.Contains("valueType(e[k])", statement.Cypher, StringComparison.Ordinal);
-            Assert.Equal(256, statement.Parameters["entityBudget"]);
-            Assert.Equal(8, statement.Parameters["perName"]);
-        }
+            s => Assert.Contains("apoc.meta.schema()", s.Cypher, StringComparison.Ordinal),
+            s => Assert.Contains("RETURN DISTINCT fromLabel AS from", s.Cypher, StringComparison.Ordinal),
+            s => Assert.StartsWith("SHOW FULLTEXT INDEXES YIELD *", s.Cypher, StringComparison.Ordinal),
+            s => Assert.StartsWith("SHOW INDEXES YIELD *", s.Cypher, StringComparison.Ordinal));
 
         // Replace the cached section on successful refresh, then retain it when refresh fails.
         var updated = await capability.ExecuteAsync(refresh, context, token);
@@ -291,7 +286,7 @@ public sealed class Neo4jExecutionTests
         var failed = await capability.ExecuteAsync(refresh, context, token);
         Assert.Equal("unavailable", (string?)Payload(failed.ResultJson)["sections"]!["indexes"]!["status"]);
         Assert.Equal(updated.ResultJson, (await capability.ExecuteAsync(indexes, context, token)).ResultJson);
-        Assert.Equal(5, session.Statements.Count);
+        Assert.Equal(6, session.Statements.Count);
     }
 
     private static JsonObject Payload(string? resultJson)

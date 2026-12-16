@@ -149,7 +149,7 @@ public sealed class Neo4jContractTests
 
         var defaulted = Neo4jArguments.ReadSchemaRequest("{}", settings);
         Assert.Equal(100, defaulted.SampleLimit);
-        Assert.Equal(["nodeSamples", "relationshipEndpoints", "indexes"], defaulted.Sections);
+        Assert.Equal(["nodes", "relationships", "relationshipEndpoints", "fullTextIndexes", "indexes"], defaulted.Sections);
         Assert.False(defaulted.ForceRefresh);
         Assert.True(Neo4jArguments.ReadSchemaRequest("""{"forceRefresh":true}""", settings).ForceRefresh);
         Assert.Throws<Neo4jArgumentException>(() => Neo4jArguments.ReadSchemaRequest("""{"forceRefresh":"true"}""", settings));

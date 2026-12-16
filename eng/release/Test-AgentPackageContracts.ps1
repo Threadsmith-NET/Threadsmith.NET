@@ -21,6 +21,60 @@ try {
     Assert-ReleaseAgentPayload -PayloadDirectory $temp -SourceRoot $root
     Write-Host 'PASS seven agent payloads match source, integrity declarations, and optional tool contracts'
 
+    # Keep source and payload manifests equal so byte checks do not mask permission checks.
+    $fixtureSource = Join-Path $temp 'source'
+    $fixtureSkills = Join-Path $fixtureSource 'src/Threadsmith.Skills'
+    New-Item -ItemType Directory -Path $fixtureSkills -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root 'src/Threadsmith.Skills/Threadsmith.Skills.csproj') -Destination $fixtureSkills
+    [xml] $fixtureProject = Get-Content -LiteralPath (Join-Path $fixtureSkills 'Threadsmith.Skills.csproj') -Raw
+    foreach ($persona in $fixtureProject.SelectNodes('/Project/ItemGroup/ThreadsmithAgentPersona')) {
+        $id = [string]$persona.AgentId
+        $fixturePackage = New-Item -ItemType Directory -Path (Join-Path $fixtureSkills "MaintainedAgents/$id") -Force
+        Copy-Item -LiteralPath (Join-Path $temp "agents/$id/agent.json") -Destination $fixturePackage.FullName
+        $fixturePersona = Join-Path $fixtureSkills $persona.Include.Replace('\', [IO.Path]::DirectorySeparatorChar)
+        New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($fixturePersona)) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $temp "agents/$id/persona.md") -Destination $fixturePersona
+    }
+    Assert-ReleaseAgentPayload -PayloadDirectory $temp -SourceRoot $fixtureSource
+    $sourceManifest = Join-Path $fixtureSkills 'MaintainedAgents/explorer/agent.json'
+    $payloadManifest = Join-Path $temp 'agents/explorer/agent.json'
+    $originalManifest = [IO.File]::ReadAllBytes($sourceManifest)
+    foreach ($tool in @('write_file', 'edit_source', 'run_process')) {
+        foreach ($requirement in @('requiredTools', 'optionalTools')) {
+            $manifest = Get-Content -LiteralPath $sourceManifest -Raw | ConvertFrom-Json
+            $manifest.requirements.requiredTools = @()
+            $manifest.requirements.optionalTools = @('run_process')
+            $caseName = "$requirement/$tool"
+            if ($tool -eq 'run_process') {
+                # Test each optional-tool condition without masking the other condition.
+                if ($requirement -eq 'requiredTools') {
+                    $manifest.requirements.requiredTools = @($tool)
+                } else {
+                    $manifest.requirements.optionalTools = @()
+                    $caseName = 'missing optional run_process'
+                }
+                $expectedMessage = 'Shipped agent must declare run_process as optional: explorer'
+            } else {
+                $manifest.requirements.$requirement = @($manifest.requirements.$requirement) + @($tool)
+                $expectedMessage = "Shipped explorer declares ${tool}: explorer"
+            }
+            try {
+                $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $sourceManifest -Encoding utf8NoBOM
+                Copy-Item -LiteralPath $sourceManifest -Destination $payloadManifest -Force
+                try {
+                    Assert-ReleaseAgentPayload -PayloadDirectory $temp -SourceRoot $fixtureSource
+                    throw "Explorer permission change was accepted: $caseName"
+                } catch {
+                    if ($_.Exception.Message -cne $expectedMessage) { throw }
+                }
+                Write-Host "PASS explorer permission change refused: $caseName"
+            } finally {
+                [IO.File]::WriteAllBytes($sourceManifest, $originalManifest)
+                [IO.File]::WriteAllBytes($payloadManifest, $originalManifest)
+            }
+        }
+    }
+
     # An extra sibling package or root note must not inherit maintained provenance.
     foreach ($name in @('unexpected-agent', 'task-notes.md')) {
         $extraRootEntry = Join-Path $temp "agents/$name"

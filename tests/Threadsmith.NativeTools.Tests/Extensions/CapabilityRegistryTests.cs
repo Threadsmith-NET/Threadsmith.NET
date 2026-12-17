@@ -62,18 +62,23 @@ public sealed class CapabilityRegistryTests
     [Fact]
     public async Task Extension_tool_id_collision_preserves_the_builtin_registration()
     {
+        // Capture the configured registration before the extension loads.
         var builtIn = new ReadFileTool(TestPromptLoader.Instance, new Threadsmith.Telemetry.SecretOutputSanitizer());
         var toolRegistry = new ToolRegistry([builtIn]);
+        var registered = toolRegistry.GetRegistration(builtIn.Definition.Id);
+        Assert.Same(builtIn, registered.Implementation);
         var (host, generation) = await LoadSampleAsync(toolRegistry);
         var collision = new ConfigurableToolCapability("extension_read", builtIn.Definition.Id);
 
+        // A rejected collision must leave the configured tool and its advertised definition intact.
         Assert.Throws<ArgumentException>(() => host.Capabilities.RegisterTool(generation, collision));
-        Assert.Same(builtIn, toolRegistry.Get(builtIn.Definition.Id));
-        Assert.Equal(builtIn.Definition, toolRegistry.AllDefinitions.Single(
+        Assert.Same(registered.Tool, toolRegistry.Get(builtIn.Definition.Id));
+        Assert.Equal(registered.Tool.Definition, toolRegistry.AllDefinitions.Single(
             definition => string.Equals(definition.Id, builtIn.Definition.Id, StringComparison.OrdinalIgnoreCase)));
 
+        // Unloading the extension must not remove the built-in registration.
         host.Capabilities.RemoveGeneration(generation.GenerationId);
-        Assert.Same(builtIn, toolRegistry.Get(builtIn.Definition.Id));
+        Assert.Same(registered.Tool, toolRegistry.Get(builtIn.Definition.Id));
     }
 
     /// <summary>Asserts unrelated active extensions cannot replace a dynamic tool with the same definition id.</summary>

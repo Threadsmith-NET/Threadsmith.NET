@@ -90,7 +90,9 @@ public static class McpAdapterLifecycleTests
         var result = await adapter.ConnectAsync(profile, CancellationToken.None);
 
         var tool = Assert.Single(result.Tools);
-        Assert.Same(tool, registry.Get(tool.Definition.Id));
+        var registration = registry.GetRegistration(tool.Definition.Id);
+        Assert.Same(tool, registration.Implementation);
+        Assert.Same(registration.Tool, registry.Get(tool.Definition.Id));
 
         await adapter.DisconnectAsync(profile.Id, CancellationToken.None);
 

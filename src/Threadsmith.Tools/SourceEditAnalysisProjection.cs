@@ -286,6 +286,14 @@ internal static class SourceEditAnalysisProjection
                             + (analysis.CurrentWarnings is { } warnings ? $"{warnings} selected warnings" : "warning total unknown");
             lines.Add("- Compiler: " + compiler + ".");
             lines.Add($"- Analyzers: {(analysis.Obsolete ? "obsolete" : analysis.Analyzers.Status)}; {analysis.Analyzers.DocumentsAnalyzed}/{analysis.Analyzers.DocumentsInScope} document instances checked.");
+
+            // Offer an explicit checkpoint only for unattributed findings, never as a fix for introduced ones.
+            if (!analysis.Obsolete && !analysis.Pending && analysis.Diagnostics.Any(item => item.Origin == "unknown"
+                && item.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning))
+            {
+                lines.Add("- Warning: historical diagnostic attribution is unavailable; a workspace graph refresh or retention reset can discard that history. Repeating checks does not restore it.");
+                lines.Add("- Recovery: after reviewing the current diagnostics, run /validation_recover to refresh, run fresh checks, and explicitly accept a new baseline for future edits. This does not validate earlier edits or fix diagnostics.");
+            }
         }
 
         var fileLabel = changedFileCount == 1 ? "file" : "files";

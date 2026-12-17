@@ -51,6 +51,67 @@ public static class SemanticFeedbackScopeTests
         Assert.Equal(PresentationTextRole.Warning, combinedDisclosure.Role);
     }
 
+    /// <summary>Recovery rows show their own findings and applicability, not the clean compiler result.</summary>
+    [Fact]
+    public static void RecoveryAnalyzerWarningSurvivesReplay()
+    {
+        // Arrange a clean compiler and mixed analyzer applicability.
+        var analysis = CleanAnalysis() with
+        {
+            EffectId = Guid.Empty,
+            CommittedGeneration = null,
+            Analyzers = new()
+            {
+                Status = "completed",
+                DocumentsAnalyzed = 1,
+                DocumentsWithoutApplicableAnalyzers = 1,
+                DocumentsInScope = 2,
+                ReportableFindings = 1,
+                Omissions = ["Analyzer omission"],
+            },
+            Diagnostics = [Finding("AN0001", "analyzer", DiagnosticSeverity.Warning)],
+        };
+
+        // Replay the engine's baseline completion through transcript and disclosure projection.
+        var completed = Completion(analysis, true) with { Phase = SemanticCheckPhase.Baseline, CheckName = "validation baseline analyzer checks" };
+        var (text, disclosure) = Project(completed);
+
+        // Only the analyzer row should warn, without suggesting missing coverage.
+        Assert.Contains("Analyzer Checks: manual validation baseline recovery", text, StringComparison.Ordinal);
+        Assert.Contains("AN0001", text, StringComparison.Ordinal);
+        Assert.Contains("Analyzer omission", text, StringComparison.Ordinal);
+        Assert.Contains("1 with no applicable analyzers", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Compiler:", text, StringComparison.Ordinal);
+        Assert.Contains("1 analyzer findings", disclosure.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("coverage incomplete", disclosure.Summary, StringComparison.Ordinal);
+        Assert.Equal(PresentationTextRole.Warning, disclosure.Role);
+
+        // The matching compiler completion must not borrow the analyzer warning.
+        var (compiler, compilerDisclosure) = Project(completed with { CheckName = "validation baseline compiler checks" });
+        Assert.Contains("Compiler Checks: manual validation baseline recovery", compiler, StringComparison.Ordinal);
+        Assert.DoesNotContain("AN0001", compiler, StringComparison.Ordinal);
+        Assert.Equal(PresentationTextRole.ToolSuccess, compilerDisclosure.Role);
+    }
+
+    /// <summary>Analyzer failures retain their cause even when compiler evidence is healthy.</summary>
+    [Fact]
+    public static void RecoveryAnalyzerFailureShowsCause()
+    {
+        var analysis = CleanAnalysis() with { Analyzers = new() { Status = "failed", FailureReason = "Discovery failed" } };
+        var completed = Completion(analysis, true) with
+        {
+            CheckName = "validation baseline analyzer checks",
+            Phase = SemanticCheckPhase.Baseline,
+            Outcome = SemanticCheckOutcome.Degraded,
+        };
+
+        // Verify retained failure details as well as the collapsed summary.
+        var (text, disclosure) = Project(completed);
+        Assert.Contains("Cause: Discovery failed", text, StringComparison.Ordinal);
+        Assert.Contains("analyzers failed", disclosure.Summary, StringComparison.Ordinal);
+        Assert.Equal(PresentationTextRole.Warning, disclosure.Role);
+    }
+
     /// <summary>Display bounds preserve ordering and report overflow only when needed in every scope.</summary>
     [Theory]
     [InlineData("compiler", 0)]

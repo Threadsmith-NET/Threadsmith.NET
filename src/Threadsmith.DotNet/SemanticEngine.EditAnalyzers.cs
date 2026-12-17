@@ -60,10 +60,18 @@ public sealed partial class SemanticEngine
             var queueMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var before = new List<EditAnalyzerProjectResult>();
             var after = new List<EditAnalyzerProjectResult>();
+            HashSet<object>? checkpointReferences = owner is { RecoverBaseline: true } ? [] : null;
 
             // Compare identical document groups, reusing only a matching baseline snapshot and execution policy.
             foreach (var group in ids.GroupBy(id => id.ProjectId))
             {
+                // A failed analyzer load can also produce an empty language-specific analyzer set.
+                var project = source.GetProject(group.Key) ?? throw new InvalidOperationException("Baseline project unavailable.");
+                if (checkpointReferences is not null && ValidateAnalyzerReferences(project, checkpointReferences, token).Count != 0)
+                {
+                    throw new InvalidOperationException("Checkpoint analyzer or source generator reference unavailable.");
+                }
+
                 var scope = group.ToImmutableHashSet();
                 EditAnalyzerProjectResult? retained = null;
                 if (reuseBaseline && !includeFullReference)
@@ -77,7 +85,7 @@ public sealed partial class SemanticEngine
                 }
 
                 before.Add(retained is null
-                    ? await AnalyzeDocumentAnalyzersAsync(source.GetProject(group.Key) ?? throw new InvalidOperationException("Baseline project unavailable."), [.. group], captured, includeFullReference, execution, token)
+                    ? await AnalyzeDocumentAnalyzersAsync(project, [.. group], captured, includeFullReference, execution, token)
                     : retained with
                     {
                         Reused = true,
@@ -85,7 +93,7 @@ public sealed partial class SemanticEngine
                         AnalysisMilliseconds = 0,
                         Analyzers = retained.Analyzers.Select(analyzer => analyzer with { ExecutionMilliseconds = 0 }).ToImmutableArray(),
                     });
-                after.Add(owner is { CommittedOnly: true } && ReferenceEquals(source, candidate) ? before[^1]
+                after.Add(owner is { CommittedOnly: true } or { RecoverBaseline: true } && ReferenceEquals(source, candidate) ? before[^1]
                     : await AnalyzeDocumentAnalyzersAsync(candidate.GetProject(group.Key) ?? throw new InvalidOperationException("Candidate project unavailable."), [.. group], captured, includeFullReference, execution, token));
             }
 

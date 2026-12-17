@@ -1716,6 +1716,46 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                if (InteractiveCommandRouter.TryParse(commandText, out var recoveryCommand)
+                    && recoveryCommand is { Descriptor.Name: "/validation_recover" })
+                {
+                    // Reject arguments before asking the user to accept current diagnostics.
+                    if (!string.IsNullOrEmpty(recoveryCommand.Argument))
+                    {
+                        await _surface.WriteAsync(recoveryCommand.Descriptor.Usage + Environment.NewLine, PresentationTextRole.Error, lifetime.Token);
+                        continue;
+                    }
+
+                    // Keep No first so an unchanged selection cannot accept a new baseline.
+                    await _surface.WriteAsync(
+                        "Warning: recovery accepts current compiler and analyzer diagnostics as a new baseline for future edits. "
+                        + "It does not validate earlier edits, restore their diagnostic origins, or establish build or test results.\n",
+                        PresentationTextRole.Warning,
+                        lifetime.Token);
+                    var confirmation = await _surface.SelectAsync("Accept current diagnostics as a new baseline?", ["No", "Yes"], lifetime.Token);
+                    if (confirmation != 1)
+                    {
+                        await _surface.WriteAsync("Validation baseline recovery cancelled.\n", PresentationTextRole.Status, lifetime.Token);
+                        continue;
+                    }
+
+                    // Report acceptance separately from the fresh diagnostic evidence.
+                    try
+                    {
+                        var result = await controller.RecoverValidationBaselineAsync(lifetime.Token);
+                        await _surface.WriteAsync(
+                            InteractionPresentationFormatter.FormatValidationBaselineRecovery(result, _displayOptions.Limits) + Environment.NewLine,
+                            result.Established ? PresentationTextRole.Status : PresentationTextRole.Warning,
+                            lifetime.Token);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        await _surface.WriteAsync("Validation baseline recovery failed: " + FormatStatusError(exception) + Environment.NewLine, PresentationTextRole.Error, lifetime.Token);
+                    }
+
+                    continue;
+                }
+
                 var intelligenceOperation = RepositoryIntelligenceOperation.None;
                 int? intelligenceDepth = null;
                 if (commandText.Equals("/intelligence", StringComparison.OrdinalIgnoreCase)

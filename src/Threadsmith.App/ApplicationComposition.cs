@@ -585,6 +585,7 @@ internal static class ApplicationComposition
         // The foundation-owned coordinator may prepare work before session composition, but publication
         // delegates to this sole run-lifetime authority once it exists.
         semantic.SemanticRefreshPublicationGate.Attach(sessionApplication);
+        semantic.SemanticRefreshCoordinator.SetActiveWorkInspector(() => sessionApplication.HasActiveWork);
 
         // Mutation coordination is shared across repository lifecycle, proposal application, and dispatch.
         var repositoryBindings = new RepositoryScopedBindingCoordinator(

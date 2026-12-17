@@ -1,5 +1,24 @@
 namespace Threadsmith.Core;
 
+/// <summary>Stable check identities used by live events and retained semantic feedback.</summary>
+public static class SemanticCheckNames
+{
+    /// <summary>Compiler checks for an edit.</summary>
+    public const string EditCompiler = "advisory edit analysis";
+
+    /// <summary>Document analyzers for an edit.</summary>
+    public const string EditAnalyzers = "advisory edit analyzers";
+
+    /// <summary>Compiler checks for manual checkpoint recovery.</summary>
+    public const string RecoveryCompiler = "validation baseline compiler checks";
+
+    /// <summary>Document analyzers for manual checkpoint recovery.</summary>
+    public const string RecoveryAnalyzers = "validation baseline analyzer checks";
+
+    /// <summary>Identifies checks whose combined evidence must be projected as analyzer results only.</summary>
+    public static bool IsAnalyzer(string? name) => name is EditAnalyzers or RecoveryAnalyzers;
+}
+
 /// <summary>Identifies the mutation-validation boundary that owns a semantic check.</summary>
 public enum SemanticCheckPhase
 {

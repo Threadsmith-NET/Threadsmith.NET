@@ -9,7 +9,6 @@ public class InteractionController
     private readonly InteractionPresenter _presenter;
     private readonly Func<string, Func<CancellationToken, Task>, CancellationToken, Task>? _presentProgressAsync;
     private RunId? _activeRunId;
-    private WorkspaceBaseline? _baseline;
     private RunId? _latestRunId;
     private SessionId? _sessionId;
     private StagedMutationSet? _stagedMutationSet;
@@ -189,6 +188,20 @@ public class InteractionController
         }
 
         return _presenter.ForceSemanticRefreshAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>Accepts current diagnostics as a new baseline after the caller obtains explicit user consent.</summary>
+    public Task<ValidationBaselineRecoveryResult> RecoverValidationBaselineAsync(
+        CancellationToken cancellationToken = default)
+    {
+        SessionId sessionId;
+        lock (_gate)
+        {
+            sessionId = _sessionId
+                ?? throw new InvalidOperationException("The TUI session is not open.");
+        }
+
+        return _presenter.RecoverValidationBaselineAsync(sessionId, cancellationToken);
     }
 
     /// <summary>Executes one MCP lifecycle operation through the shared host manager.</summary>
@@ -516,20 +529,29 @@ public class InteractionController
             "Opening repository...",
             token => OpenRepositoryAsync(repositoryPath, effectiveRequest.Value, token),
             cancellationToken);
-        if (opened.Trust.Level < RepositoryTrustLevel.TrustedRead
-            || opened.SolutionCandidates.Count == 0)
+        if (opened.Trust.Level < RepositoryTrustLevel.TrustedRead)
         {
             return new InteractionRepositoryOpenWorkflowResult(opened, null);
         }
 
-        // Choose an explicit, remembered, or prompted solution only after read trust is established.
+        // A filesystem-only workspace still needs the transactional baseline before the first edit.
         var useRememberedSolution = requestedSolutionPath is null
             && !string.IsNullOrWhiteSpace(opened.Configuration.SolutionPath);
-        var solutionPath = requestedSolutionPath
-            ?? opened.Configuration.SolutionPath
-            ?? (opened.SolutionCandidates.Count == 1
-                ? opened.SolutionCandidates[0]
-                : await selectSolutionAsync(opened.SolutionCandidates, cancellationToken));
+        var solutionPath = useRememberedSolution ? opened.Configuration.SolutionPath : requestedSolutionPath;
+        if (solutionPath is null && opened.SolutionCandidates.Count == 0)
+        {
+            var sessionId = GetOpenSessionId();
+            await RunWithProgressAsync(
+                "Capturing repository baseline...",
+                token => CaptureBaselineAsync(sessionId, opened.WorkspaceId, token),
+                cancellationToken);
+            return new InteractionRepositoryOpenWorkflowResult(opened, null);
+        }
+
+        // A cancelled selection is not a filesystem-only open.
+        solutionPath ??= opened.SolutionCandidates.Count == 1
+            ? opened.SolutionCandidates[0]
+            : await selectSolutionAsync(opened.SolutionCandidates, cancellationToken);
         if (solutionPath is null)
         {
             return new InteractionRepositoryOpenWorkflowResult(opened, null);
@@ -549,28 +571,13 @@ public class InteractionController
         string solutionPath,
         CancellationToken cancellationToken = default)
     {
-        SessionId sessionId;
-        lock (_gate)
-        {
-            sessionId = _sessionId
-                ?? throw new InvalidOperationException("The TUI session is not open.");
-        }
-
+        var sessionId = GetOpenSessionId();
         var selected = await _presenter.SelectSolutionAsync(
             sessionId,
             workspaceId,
             solutionPath,
             cancellationToken);
-        var baseline = await _presenter.RecordBaselineAsync(
-            sessionId,
-            workspaceId,
-            cancellationToken);
-        lock (_gate)
-        {
-            _baseline = baseline;
-            _stagedMutationSet = null;
-        }
-
+        await CaptureBaselineAsync(sessionId, workspaceId, cancellationToken);
         return selected;
     }
 
@@ -820,6 +827,17 @@ public class InteractionController
         }
 
         return _presenter.RenderAsync(sessionId, cancellationToken);
+    }
+
+    private async Task<WorkspaceBaseline> CaptureBaselineAsync(SessionId sessionId, WorkspaceId workspaceId, CancellationToken cancellationToken)
+    {
+        var baseline = await _presenter.RecordBaselineAsync(sessionId, workspaceId, cancellationToken);
+        lock (_gate)
+        {
+            _stagedMutationSet = null;
+        }
+
+        return baseline;
     }
 
     private async Task<T> RunWithProgressAsync<T>(string label, Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)

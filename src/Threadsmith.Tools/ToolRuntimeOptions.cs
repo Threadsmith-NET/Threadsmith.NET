@@ -17,7 +17,7 @@ public sealed record ToolRuntimeOptions
     public List<ToolRuntimeToolOverride> ByTool { get; init; } = [];
 }
 
-/// <summary>Optional runtime overrides; omitted values retain the tool's declared defaults.</summary>
+/// <summary>Optional runtime overrides; omitted values retain the normalized tool defaults.</summary>
 public record ToolRuntimeOverride
 {
     /// <summary>Whole-operation execution timeout in milliseconds; -1 is unlimited unless a mandatory ceiling applies.</summary>
@@ -62,6 +62,8 @@ public sealed record ToolRuntimeToolOverride : ToolRuntimeOverride
 /// <summary>Applies immutable configuration while preserving registration identity and tool behavior.</summary>
 internal sealed class ToolRuntimePolicy
 {
+    private const int _minimumDefaultOutputBytes = 1024 * 1024;
+
     /// <summary>Applies the captured session ceiling after trusted registration overrides.</summary>
     internal static ITool ApplyCeiling(ITool tool, EffectiveSessionPolicy? policy)
     {
@@ -173,10 +175,13 @@ internal sealed class ToolRuntimePolicy
             ? TimeSpan.FromMilliseconds(specificMilliseconds)
             : configuredTimeout ?? (_defaults.TimeoutMilliseconds is { } defaultMilliseconds
                 ? TimeSpan.FromMilliseconds(defaultMilliseconds) : (TimeSpan?)null);
-        var output = specific?.MaximumOutputBytes ?? _defaults.MaximumOutputBytes;
+
+        // Raise only the declaration fallback; explicit overrides and later policy ceilings may remain smaller.
+        var output = specific?.MaximumOutputBytes ?? _defaults.MaximumOutputBytes
+            ?? Math.Max(tool.Definition.MaximumOutputBytes, _minimumDefaultOutputBytes);
         var concurrency = specific?.MaximumSourceConcurrency ?? _defaults.MaximumSourceConcurrency;
         var exactInvocations = specific?.NumberOfExactToolInvocationsPerTurn;
-        if (timeout is null && output is null && concurrency is null && exactInvocations is null)
+        if (timeout is null && output == tool.Definition.MaximumOutputBytes && concurrency is null && exactInvocations is null)
         {
             return tool;
         }
@@ -186,7 +191,7 @@ internal sealed class ToolRuntimePolicy
             Timeout = timeout ?? tool.Definition.Timeout,
             ConfiguredTimeout = configuredTimeout,
             NumberOfExactToolInvocationsPerTurn = exactInvocations ?? tool.Definition.NumberOfExactToolInvocationsPerTurn,
-            MaximumOutputBytes = output ?? tool.Definition.MaximumOutputBytes,
+            MaximumOutputBytes = output,
             Scheduling = tool.Definition.Scheduling with
             {
                 MaximumSourceConcurrency = concurrency ?? tool.Definition.Scheduling.MaximumSourceConcurrency,

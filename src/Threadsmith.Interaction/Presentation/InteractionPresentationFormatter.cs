@@ -338,6 +338,29 @@ internal static partial class InteractionPresentationFormatter
             ChildIndent: "  "));
     }
 
+    /// <summary>Shows recovery acceptance and bounded current diagnostics without claiming an edit was applied.</summary>
+    internal static string FormatValidationBaselineRecovery(ValidationBaselineRecoveryResult result, TuiResourceLimits limits)
+    {
+        // State checkpoint acceptance independently of diagnostic severity and earlier changes.
+        var lines = new List<TuiBlockLine>
+        {
+            new(TuiBlockLineKind.Item, TruncateForDisplay(result.Detail), PresentationTextRole.Status),
+            new(TuiBlockLineKind.Item, "Recovery does not validate earlier edits or establish build or test results.", PresentationTextRole.Warning),
+        };
+
+        // Use the shared bounded and escaped diagnostic projection, not finalized edit feedback.
+        if (result.Analysis is { } analysis)
+        {
+            lines.AddRange(GetEditAnalysisLines(analysis, SemanticCheckPhase.PostMutation, true, limits));
+        }
+
+        var role = result.Established ? PresentationTextRole.Status : PresentationTextRole.Warning;
+        return FormatBlock(new TuiBlockPresentation(
+            new TuiBlockHeader("Validation Baseline Recovery", "manual recovery", result.Established ? "established" : "not established", null, role, role),
+            lines,
+            ChildIndent: "  "));
+    }
+
     /// <summary>Uses the same semantic outcome roles in formatted blocks and frontend-neutral segments.</summary>
     internal static PresentationTextRole GetSemanticOutcomeRole(SemanticCheckOutcome outcome)
     {
@@ -362,8 +385,7 @@ internal static partial class InteractionPresentationFormatter
     /// <summary>Highlights findings and evidence limitations even when the analysis operation completed successfully.</summary>
     internal static PresentationTextRole GetSemanticFeedbackRole(SourceEditAnalysis? analysis, SemanticCheckOutcome outcome, string? checkName = null)
     {
-        var includeCompiler = checkName != "advisory edit analyzers";
-        var includeAnalyzers = checkName is null or "advisory edit analyzers";
+        var (includeCompiler, includeAnalyzers) = GetProducerScope(checkName);
         var compilerSeverity = outcome is not (SemanticCheckOutcome.Failed or SemanticCheckOutcome.Cancelled) && includeCompiler && analysis is not null
             ? SourceEditAnalysisPolicy.GetCompilerFindingSeverity(analysis) : null;
         if (outcome is SemanticCheckOutcome.Failed or SemanticCheckOutcome.Cancelled
@@ -382,7 +404,7 @@ internal static partial class InteractionPresentationFormatter
             || (includeCompiler && (analysis.Pending || analysis.ProjectsAnalyzed == 0 || analysis.ProjectsAnalyzed < analysis.ProjectsInScope
                 || analysis.CurrentWarnings is null || compilerSeverity == DiagnosticSeverity.Warning))
             || (includeAnalyzers && (analysis.Analyzers.Status is not ("disabled" or "completed" or "skipped")
-                || (analysis.Analyzers.Status == "completed" && analysis.Analyzers.DocumentsAnalyzed < analysis.Analyzers.DocumentsInScope)))
+                || (analysis.Analyzers.Status == "completed" && HasMissingAnalyzerCoverage(analysis.Analyzers))))
             || AreScopedFindingsTruncated(analysis, checkName)
             || GetScopedDiagnostics(analysis, checkName).Any(item => item.Severity == DiagnosticSeverity.Warning))
         {
@@ -407,8 +429,7 @@ internal static partial class InteractionPresentationFormatter
                 : "obsolete evidence";
         }
 
-        var includeCompiler = checkName != "advisory edit analyzers";
-        var includeAnalyzers = checkName is null or "advisory edit analyzers";
+        var (includeCompiler, includeAnalyzers) = GetProducerScope(checkName);
         var summary = includeCompiler
             ? analysis.Pending ? $"pending; {analysis.ProjectsAnalyzed}/{analysis.ProjectsInScope} projects"
                 : analysis.ProjectsAnalyzed == 0 ? "coverage unavailable"
@@ -419,11 +440,12 @@ internal static partial class InteractionPresentationFormatter
         {
             var analyzers = analysis.Analyzers;
             summary += (summary.Length > 0 ? "; " : string.Empty)
-                + $"analyzers {analyzers.Status}; {analyzers.DocumentsAnalyzed}/{analyzers.DocumentsInScope} documents";
+                + $"analyzers {analyzers.Status}; {analyzers.DocumentsAnalyzed}/{analyzers.DocumentsInScope} documents"
+                + FormatNotApplicableCoverage(analyzers);
             if (analyzers.Status is "completed" or "partial")
             {
                 summary += $"; {analyzers.ReportableFindings} analyzer findings" + FormatAnalyzerSeverityCounts(analyzers);
-                if (analyzers.DocumentsAnalyzed < analyzers.DocumentsInScope)
+                if (HasMissingAnalyzerCoverage(analyzers))
                 {
                     summary += "; coverage incomplete";
                 }
@@ -446,14 +468,19 @@ internal static partial class InteractionPresentationFormatter
     /// <summary>Identifies the diagnostic producer consistently in live and retained check output.</summary>
     internal static string GetSemanticCheckCaption(string checkName)
     {
-        return checkName == "advisory edit analyzers" ? "Analyzer Checks" : "Compiler Checks";
+        return SemanticCheckNames.IsAnalyzer(checkName) ? "Analyzer Checks" : "Compiler Checks";
     }
 
     /// <summary>Names advisory phases consistently in live activity and retained completion blocks.</summary>
     internal static string GetSemanticCheckTitle(SemanticCheckPhase phase, string checkName)
     {
         var sanitizedCheckName = TruncateForDisplay(checkName);
-        if (checkName is "advisory edit analysis" or "advisory edit analyzers")
+        if (checkName is SemanticCheckNames.RecoveryCompiler or SemanticCheckNames.RecoveryAnalyzers)
+        {
+            return "manual validation baseline recovery";
+        }
+
+        if (checkName is SemanticCheckNames.EditCompiler or SemanticCheckNames.EditAnalyzers)
         {
             return phase switch
             {
@@ -1691,10 +1718,18 @@ internal static partial class InteractionPresentationFormatter
         return new(TuiBlockLineKind.Item, TruncateForDisplay($"{severity} {code} {location} [{context}]: {message}"), PresentationTextRole.Muted);
     }
 
+    private static (bool Compiler, bool Analyzers) GetProducerScope(string? checkName)
+    {
+        var analyzer = SemanticCheckNames.IsAnalyzer(checkName);
+        return (!analyzer, analyzer || checkName is null);
+    }
+
     private static IEnumerable<SourceEditDiagnostic> GetScopedDiagnostics(SourceEditAnalysis analysis, string? checkName)
     {
-        return checkName is null ? analysis.Diagnostics
-            : analysis.Diagnostics.Where(item => (item.Producer == "analyzer") == (checkName == "advisory edit analyzers"));
+        var analyzer = SemanticCheckNames.IsAnalyzer(checkName);
+        return checkName is null
+            ? analysis.Diagnostics
+            : analysis.Diagnostics.Where(item => (item.Producer == "analyzer") == analyzer);
     }
 
     private static bool AreScopedFindingsTruncated(SourceEditAnalysis analysis, string? checkName)
@@ -1703,8 +1738,8 @@ internal static partial class InteractionPresentationFormatter
             || analysis.CurrentErrors + (analysis.CurrentWarnings ?? 0) > analysis.Diagnostics.Count(item => item.Producer != "analyzer");
         var analyzerTruncated = analysis.Analyzers.Truncated
             || analysis.Analyzers.ReportableFindings > analysis.Diagnostics.Count(item => item.Producer == "analyzer");
-        return checkName is null ? compilerTruncated || analyzerTruncated
-            : checkName == "advisory edit analyzers" ? analyzerTruncated : compilerTruncated;
+        var (includeCompiler, includeAnalyzers) = GetProducerScope(checkName);
+        return (includeCompiler && compilerTruncated) || (includeAnalyzers && analyzerTruncated);
     }
 
     private static string FormatSemanticCheckBlock(string name, SemanticCheckPhase phase, string outcome, string? elapsed, PresentationTextRole role, IReadOnlyList<TuiBlockLine> lines)
@@ -1770,6 +1805,12 @@ internal static partial class InteractionPresentationFormatter
         }
     }
 
+    private static bool HasMissingAnalyzerCoverage(SourceEditAnalyzerAnalysis analyzers) =>
+        analyzers.DocumentsAnalyzed + analyzers.DocumentsWithoutApplicableAnalyzers < analyzers.DocumentsInScope;
+
+    private static string FormatNotApplicableCoverage(SourceEditAnalyzerAnalysis analyzers) =>
+        analyzers.DocumentsWithoutApplicableAnalyzers > 0 ? $"; {analyzers.DocumentsWithoutApplicableAnalyzers} with no applicable analyzers" : string.Empty;
+
     private static string FormatAnalyzerSeverityCounts(SourceEditAnalyzerAnalysis analyzers) =>
         analyzers is { Errors: { } errors, Warnings: { } warnings, Suggestions: { } suggestions }
             ? $" ({errors} errors, {warnings} warnings, {suggestions} suggestions)" : string.Empty;
@@ -1778,8 +1819,9 @@ internal static partial class InteractionPresentationFormatter
     {
         var analyzers = analysis.Analyzers;
         var status = analysis.Obsolete && analyzers.Status != "cancelled" ? "obsolete" : analyzers.Status;
-        var coverage = $"Analyzers: {status}; {analyzers.DocumentsAnalyzed}/{analyzers.DocumentsInScope} owned document instances checked";
-        if (!analysis.Obsolete && analyzers.Status is "completed" or "partial" && analyzers.DocumentsAnalyzed < analyzers.DocumentsInScope)
+        var coverage = $"Analyzers: {status}; {analyzers.DocumentsAnalyzed}/{analyzers.DocumentsInScope} owned document instances checked"
+            + FormatNotApplicableCoverage(analyzers);
+        if (!analysis.Obsolete && analyzers.Status is "completed" or "partial" && HasMissingAnalyzerCoverage(analyzers))
         {
             coverage += "; coverage incomplete";
         }
@@ -1807,8 +1849,7 @@ internal static partial class InteractionPresentationFormatter
     private static IReadOnlyList<TuiBlockLine> GetEditAnalysisLines(SourceEditAnalysis analysis, SemanticCheckPhase phase, bool compilerCountsAvailable, TuiResourceLimits limits, string? checkName = null)
     {
         var lines = new List<TuiBlockLine>();
-        var includeCompiler = checkName != "advisory edit analyzers";
-        var includeAnalyzers = checkName is null or "advisory edit analyzers";
+        var (includeCompiler, includeAnalyzers) = GetProducerScope(checkName);
         if (includeCompiler)
         {
             AppendCompilerAnalysisLines(lines, analysis, phase, compilerCountsAvailable);

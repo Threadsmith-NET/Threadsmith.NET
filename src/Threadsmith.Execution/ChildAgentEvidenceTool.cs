@@ -94,9 +94,10 @@ internal sealed class ChildAgentEvidenceTool : Tool<ChildAgentEvidenceInput, str
             // Page the parent's captured PR snapshot within this child's remaining request capacity.
             var effective = context.Invocation.ModelRemainingInputBudgetTokens
                 ?? context.Invocation.ModelEffectiveInputBudgetTokens;
+            var maximumOutputBytes = context.MaximumOutputBytes ?? _definition.MaximumOutputBytes;
             var deliveryBudgetBytes = effective is > 0
-                ? (int)Math.Min(_definition.MaximumOutputBytes, (long)effective.Value * 3)
-                : _definition.MaximumOutputBytes;
+                ? (int)Math.Min(maximumOutputBytes, (long)effective.Value * 3)
+                : maximumOutputBytes;
             var maximumCharacters = TextEvidenceDocument.GetMaximumReadCharacters(deliveryBudgetBytes, 256);
             if (maximumCharacters < 1)
             {

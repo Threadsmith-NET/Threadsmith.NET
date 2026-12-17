@@ -286,7 +286,7 @@ public sealed class RepositoryArcheologyTool : Tool<RepositoryArcheologyInput, R
                     Limitations = status == "completed" ? ["Child conclusions are advisory; verify current source."]
                         : ["The investigation did not finish. Missing findings do not establish that no relevant history exists."],
                 };
-                var maximumBytes = Math.Min(Definition.MaximumOutputBytes, context.MaximumOutputBytes ?? Definition.MaximumOutputBytes);
+                var maximumBytes = context.MaximumOutputBytes ?? Definition.MaximumOutputBytes;
                 var bounded = BoundOutput(output, plan, checkpoint, maximumBytes);
                 return new(bounded, [new ToolProvenanceSource("delegation", plan.DelegationId.Value.ToString("D"))], projection.IsTruncated || bounded != output);
             }

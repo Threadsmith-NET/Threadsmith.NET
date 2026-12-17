@@ -145,6 +145,14 @@ public class InteractionPresenter
             cancellationToken);
     }
 
+    /// <summary>Accepts current diagnostics as a new baseline after the caller obtains explicit user consent.</summary>
+    public Task<ValidationBaselineRecoveryResult> RecoverValidationBaselineAsync(
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return _dispatcher.DispatchAsync(new RecoverValidationBaselineCommand(sessionId), cancellationToken);
+    }
+
     /// <summary>Waits for a submitted run to finish.</summary>
     public Task<bool> WaitAsync(RunId runId, CancellationToken cancellationToken = default)
     {

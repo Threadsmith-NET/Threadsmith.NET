@@ -63,7 +63,8 @@ public sealed partial class SemanticEngine
         // Publish the phase and coverage before checking eligibility.
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var checkId = SemanticCheckId.New();
-        var phase = candidate.CommittedOnly ? SemanticCheckPhase.PostMutation : SemanticCheckPhase.PreMutation;
+        var phase = candidate.Phase;
+        var checkName = candidate.RecoverBaseline ? SemanticCheckNames.RecoveryAnalyzers : SemanticCheckNames.EditAnalyzers;
         var outcome = SemanticCheckOutcome.Completed;
         var options = _editOptions.Analyzers;
         var execution = new EditAnalyzerExecution(this);
@@ -75,7 +76,7 @@ public sealed partial class SemanticEngine
         try
         {
             await _events.PublishAsync(
-                new SemanticCheckStarted(candidate.Command.SessionId, DateTimeOffset.UtcNow, candidate.Command.RunId, checkId, phase, "advisory edit analyzers") { EffectId = candidate.Command.EffectId },
+                new SemanticCheckStarted(candidate.Command.SessionId, DateTimeOffset.UtcNow, candidate.Command.RunId, checkId, phase, checkName) { EffectId = candidate.RecoverBaseline ? null : candidate.Command.EffectId },
                 CancellationToken.None);
             candidate.Token.ThrowIfCancellationRequested();
             if (candidate.Documents.Count == 0)
@@ -98,7 +99,7 @@ public sealed partial class SemanticEngine
             // Await admission outside the worker pool. Cancelled candidates leave no queued advisory waiter.
             await _advisorySlots.WaitAsync(candidate.Token);
             admitted = true;
-            var comparison = await AnalyzeAnalyzerCandidateCoreAsync(candidate.Base, candidate.Solution, documents, options, false, true, candidate, execution, candidate.Token);
+            var comparison = await AnalyzeAnalyzerCandidateCoreAsync(candidate.Base, candidate.Solution, documents, options, false, !candidate.RecoverBaseline, candidate, execution, candidate.Token);
             lock (_gate)
             {
                 if (!IsEditCandidateCurrent(candidate))
@@ -166,7 +167,7 @@ public sealed partial class SemanticEngine
                         candidate.Command.RunId,
                         checkId,
                         phase,
-                        "advisory edit analyzers",
+                        checkName,
                         outcome,
                         elapsed,
                         "Optional document analyzer work finished independently of compiler analysis; build and tests remain separate.")
@@ -215,6 +216,7 @@ public sealed partial class SemanticEngine
         var comparisonAvailable = complete && !candidate.CommittedOnly;
         var truncated = false;
         var filtered = false;
+        var documentsWithoutAnalyzers = 0;
         var groups = documents.GroupBy(id => id.ProjectId).ToArray();
         for (var index = 0; index < comparison.After.Count; index++)
         {
@@ -234,7 +236,18 @@ public sealed partial class SemanticEngine
             introduced += current.Sum(pair => Math.Max(0, pair.Value - preceding.GetValueOrDefault(pair.Key)));
             resolved += preceding.Sum(pair => Math.Max(0, pair.Value - current.GetValueOrDefault(pair.Key)));
             var projectId = groups[index].Key;
-            var basis = GetEditProjectBasis(projectId);
+            var basis = candidate.RecoverBaseline ? new EditProjectBasis() : GetEditProjectBasis(projectId);
+            if (candidate.RecoverBaseline && comparable && current.Count <= MaximumCompilerCachedFindingsPerSlot)
+            {
+                // Publish staged origins only after both workers and all coverage checks succeed.
+                var staged = candidate.RecoveryBases.GetValueOrDefault(projectId) ?? new();
+                candidate.RecoveryBases[projectId] = staged with { AnalyzerInitial = current, AnalyzerInitialDocuments = [.. groups[index]] };
+                if (after.Analyzers.Count == 0)
+                {
+                    documentsWithoutAnalyzers += groups[index].Count();
+                }
+            }
+
             var initial = basis.AnalyzerInitial;
             var initialDocuments = basis.AnalyzerInitialDocuments;
             var matchingInitialCoverage = initialDocuments?.SetEquals(groups[index]) == true;
@@ -291,6 +304,7 @@ public sealed partial class SemanticEngine
                 Status = status,
                 DocumentsInScope = candidate.Documents.Count,
                 DocumentsAnalyzed = groups.Where((_, index) => comparison.After[index].Analyzers.Count > 0).Sum(group => group.Count()),
+                DocumentsWithoutApplicableAnalyzers = documentsWithoutAnalyzers,
                 ReportableFindings = count,
                 Errors = comparison.After.Sum(project => project.ReportableErrors),
                 Warnings = comparison.After.Sum(project => project.ReportableWarnings),

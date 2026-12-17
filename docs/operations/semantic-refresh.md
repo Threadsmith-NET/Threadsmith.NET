@@ -99,6 +99,18 @@ The command forces one complete refresh even when the workspace is clean, waits 
 
 Headless hosts call `HeadlessShell.ForceSemanticRefreshAsync(sessionId, cancellationToken)` and receive the same `SemanticRefreshResult`. A repository and selected solution must already be bound; otherwise both surfaces return a clear error.
 
+## Validation baseline recovery
+
+A graph replacement can make the origins of source-edit diagnostics unknown. `/semantic_refresh` still refreshes the semantic workspace. It does not accept those diagnostics as a new baseline.
+
+Use `/validation_recover` only when you want to accept the current compiler and analyzer diagnostics as a new baseline for future edits. The command shows a warning and asks for confirmation. **No** is the default. Select **Yes** to dispatch recovery. Cancel, No, and invalid arguments do not dispatch recovery.
+
+Recovery performs a full semantic refresh, then runs fresh compiler checks across loaded project instances and enabled analyzer checks across loaded source documents. It blocks new run admission during those checks and refuses acceptance while model work is active. Recovery creates no model run. It reports whether the host could establish the baseline, with current analysis and its coverage limits when available. It does not fix or remove diagnostics. It cannot validate earlier edits, restore their diagnostic origins, or establish build or test results. A failed or incomplete recovery does not establish a new baseline; use the returned detail to decide the next action.
+
+Acceptance requires complete, healthy, current, nontruncated checks within the existing origin-retention bounds: at most 32 loaded project instances (or the smaller configured compiler-cache bound), with at most 1,024 distinct fingerprints per project for each diagnostic producer. If discovery succeeds but no analyzers apply to a project, its documents are reported separately and do not prevent acceptance. Failed discovery, failed checks, or missing coverage still prevent acceptance. After acceptance, only edits made since the checkpoint contribute to carry-forward scope; the full checkpoint is not rechecked on every edit. These are diagnostic checkpoints, not whole-project analyzer validation. Resolve the reported limitation before retrying; increasing a reporting limit does not remove the project-origin capacity bound.
+
+Headless hosts call `HeadlessShell.RecoverValidationBaselineAsync(sessionId, cancellationToken)` after they obtain explicit caller consent. It dispatches `RecoverValidationBaselineCommand` and returns `ValidationBaselineRecoveryResult`. Unlike the interactive command, the adapter does not show a confirmation prompt. The caller must explain and confirm the same acceptance before it calls this method.
+
 ## Recovery and safety
 
 - Retry with `/semantic_refresh` after a transient load failure or watcher recovery.

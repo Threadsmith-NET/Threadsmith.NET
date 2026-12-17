@@ -473,11 +473,12 @@ public sealed partial class SemanticEngine
         var started = Stopwatch.GetTimestamp();
         var checkId = SemanticCheckId.New();
         var outcome = SemanticCheckOutcome.Completed;
-        var phase = candidate.CommittedOnly ? SemanticCheckPhase.PostMutation : SemanticCheckPhase.PreMutation;
+        var phase = candidate.Phase;
+        var checkName = candidate.RecoverBaseline ? SemanticCheckNames.RecoveryCompiler : SemanticCheckNames.EditCompiler;
         try
         {
             await _events.PublishAsync(
-                new SemanticCheckStarted(candidate.Command.SessionId, DateTimeOffset.UtcNow, candidate.Command.RunId, checkId, phase, "advisory edit analysis") { EffectId = candidate.Command.EffectId },
+                new SemanticCheckStarted(candidate.Command.SessionId, DateTimeOffset.UtcNow, candidate.Command.RunId, checkId, phase, checkName) { EffectId = candidate.RecoverBaseline ? null : candidate.Command.EffectId },
                 candidate.Token);
             var syntax = await RunEditCompilerOperationAsync(candidate, async token =>
             {
@@ -633,6 +634,13 @@ public sealed partial class SemanticEngine
                 // success together; rejection retains baselines and exact promotion can reuse candidates.
                 foreach (var (projectId, initial) in compilerOrigins)
                 {
+                    if (candidate.RecoverBaseline)
+                    {
+                        var staged = candidate.RecoveryBases.GetValueOrDefault(projectId) ?? new();
+                        candidate.RecoveryBases[projectId] = staged with { CompilerInitial = initial };
+                        continue;
+                    }
+
                     var retainedBasis = GetEditProjectBasis(projectId);
                     _editDiagnosticBases[projectId] = retainedBasis with { CompilerInitial = initial };
                     _compilerOriginOrder.Remove(projectId);
@@ -659,6 +667,11 @@ public sealed partial class SemanticEngine
 
                 foreach (var (projectId, compiler) in compilerBases)
                 {
+                    if (candidate.RecoverBaseline)
+                    {
+                        continue;
+                    }
+
                     if (!_editDiagnosticBases.TryGetValue(projectId, out var retainedBasis))
                     {
                         // Optional slots may use free capacity, but cannot displace retained origins.
@@ -727,7 +740,7 @@ public sealed partial class SemanticEngine
                     candidate.Command.RunId,
                     checkId,
                     phase,
-                    "advisory edit analysis",
+                    checkName,
                     outcome,
                     (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                     "Compiler analysis finished; build and test validation remain separate.")
@@ -814,6 +827,26 @@ public sealed partial class SemanticEngine
         // Resolve the paired project instances or collect committed-only evidence.
         var baselineProject = candidate.Base.GetProject(id) ?? throw new InvalidOperationException("The baseline project is unavailable.");
         var project = candidate.Solution.GetProject(id) ?? throw new InvalidOperationException("The candidate project is unavailable.");
+        if (candidate.RecoverBaseline)
+        {
+            // A manual checkpoint requires a fresh pass, not cached evidence from an earlier edit.
+            var current = await GetEditProjectFindingsAsync(project, candidate.RepositoryPath, null, token);
+            var currentVersion = await project.GetDependentVersionAsync(token);
+            var slot = new EditCompilerSlot(currentVersion, current);
+            return new(
+                current.Findings,
+                current.Errors,
+                current.Warnings,
+                0,
+                0,
+                !current.Truncated,
+                current.Filtered,
+                current.Truncated,
+                [],
+                new(slot, slot),
+                current.Truncated ? null : CountEditFindings(current.Findings));
+        }
+
         if (candidate.CommittedOnly)
         {
             var current = await GetEditProjectFindingsAsync(project, candidate.RepositoryPath, null, token);
@@ -1210,6 +1243,11 @@ public sealed partial class SemanticEngine
         public int NewWarnings { get; init; }
     }
 
+    private sealed record EditAnalysisIdentity(SessionId SessionId, RunId RunId, Guid EffectId)
+    {
+        public static implicit operator EditAnalysisIdentity(ApplySourceEditCommand command) => new(command.SessionId, command.RunId, command.EffectId);
+    }
+
     private sealed class EditCandidate
     {
         private readonly CancellationTokenSource _lifetime;
@@ -1217,7 +1255,7 @@ public sealed partial class SemanticEngine
         private int _cancelled;
 
         public EditCandidate(
-            ApplySourceEditCommand command,
+            EditAnalysisIdentity command,
             string repositoryPath,
             Solution baseline,
             Solution solution,
@@ -1244,7 +1282,18 @@ public sealed partial class SemanticEngine
             Token = _lifetime.Token;
         }
 
-        public ApplySourceEditCommand Command { get; }
+        public EditAnalysisIdentity Command { get; }
+
+        public bool RecoverBaseline { get; init; }
+
+        public SemanticCheckPhase Phase => (RecoverBaseline, CommittedOnly) switch
+        {
+            (true, _) => SemanticCheckPhase.Baseline,
+            (false, true) => SemanticCheckPhase.PostMutation,
+            _ => SemanticCheckPhase.PreMutation,
+        };
+
+        public Dictionary<ProjectId, EditProjectBasis> RecoveryBases { get; } = [];
 
         public string RepositoryPath { get; }
 

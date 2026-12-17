@@ -102,7 +102,7 @@ dotnet run --project src\Threadsmith.App -- --repository C:\source\my-repo --tru
 
 Trusted-build startup becomes usable when the first project has compiler coverage. The interactive composer and headless request can proceed at `PartialCompilation` while the remaining projects warm; status may later become `FullSemantic` without another startup message. A semantic tool may wait for the projects it needs. Global searches and validation require their full scope, and code exploration discloses omitted projects. Select a supported `.csproj` with `--solution` when its reference closure is sufficient to reduce evaluation scope. `/semantic_refresh` still waits for a complete refresh attempt.
 
-When repository options and a request are supplied together, Threadsmith opens the repository, selects the solution, records the baseline, and waits for `PartialCompilation` semantic readiness. The headless wait reports progress and defaults to 30 seconds. For a slower solution, pass `--set:headless:semanticReadinessTimeoutSeconds=120` (a positive integer in seconds), or increase it further as needed. A timeout reports that loading was still pending; a completed load below the required confidence is reported separately. Both fail closed without submitting the request, and Ctrl+C cancels the wait. With no request, Threadsmith performs repository discovery without granting file-read trust:
+For a headless repository request, Threadsmith records a file baseline. If a .NET solution or project is selected, Threadsmith also waits for `PartialCompilation` semantic readiness before submitting the request. The headless wait reports progress and defaults to 30 seconds. For a slower solution, pass `--set:headless:semanticReadinessTimeoutSeconds=120` (a positive integer in seconds), or increase it further as needed. A timeout reports that loading was still pending; a completed load below the required confidence is reported separately. Both fail closed without submitting the request, and Ctrl+C cancels the wait. With no request, Threadsmith performs repository discovery without granting file-read trust:
 
 ```powershell
 dotnet run --project src\Threadsmith.App
@@ -183,6 +183,12 @@ Repository discovery:
 - presents an interactive numbered selector when multiple candidates exist;
 - returns an ambiguity result in headless mode rather than choosing arbitrarily.
 
+### Repositories without a .NET solution or project
+
+Omit `--solution` when working in a non-.NET repository. If discovery finds no supported solution or project, interactive and headless sessions with at least `TrustedRead` still capture a file baseline. A count of zero is valid: Threadsmith captures files such as `.gitignore` when an edit targets them. You do not need to create a dummy project.
+
+Ordinary text edits still require mutation permission and the usual approvals, path checks, and stale-file checks. Without a loaded project, Threadsmith skips the semantic readiness wait and does not provide Roslyn queries or automatic .NET compiler and analyzer feedback. A failed selection or load is not treated as a repository without a project.
+
 ### Remembered solution
 
 After a successful selection, Threadsmith stores a slash-normalized repository-relative path at `solution:path` in `.threadsmith/config.json`. On a later launch:
@@ -229,7 +235,9 @@ A model request submitted while relevant changes are settling or refreshing wait
 
 Run `/semantic_refresh` to force and await one complete refresh even when the workspace appears clean. It reports the changed-file count, duration, and resulting confidence, creates no model run, and returns a clear error if no repository and solution are bound. Cancelling the waiter does not corrupt or cancel refresh work already shared with another trigger.
 
-See [Semantic refresh](operations/semantic-refresh.md) for the full command behavior and the exact external-edit trigger and ignore rules.
+A graph replacement can make the origins of source-edit diagnostics unknown. `/semantic_refresh` does not reset those origins. Use `/validation_recover` only to accept current compiler and analyzer diagnostics as a new baseline for future edits. The command requires an explicit **Yes**; **No** is the default. It creates no model run, cannot validate earlier edits, and does not establish build or test results. It reports the host result and current analysis when available.
+
+See [Semantic refresh](operations/semantic-refresh.md) for the full command behavior, validation baseline recovery, and the exact external-edit trigger and ignore rules.
 
 ## Trust levels
 
@@ -297,6 +305,7 @@ After required startup choices, the TUI paints the startup modal before loading 
 | `/resume [session-id]` | Resume an exact durable session or use the repository selector. |
 | `/workload_resolver [status\|enable\|disable]` | Show or save this repository’s workload resolver preference for semantic loads. |
 | `/semantic_refresh` | Force and await a complete semantic refresh without creating a model run. |
+| `/validation_recover` | Confirm acceptance of current diagnostics as a new baseline for future edits. Does not validate earlier edits, builds, or tests. |
 | `/skills [action]` | Inspect and manage governed skills; see [skill operations](operations/skills.md). |
 | `/theme` | Select one theme in the filtered modal. |
 | `/theme <id>` | Apply a theme and save it as the user-level default. |

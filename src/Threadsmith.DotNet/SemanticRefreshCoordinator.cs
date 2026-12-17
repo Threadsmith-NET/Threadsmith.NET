@@ -48,7 +48,8 @@ public sealed class SemanticRefreshCoordinator :
     ISemanticRefreshCoordinator,
     ISemanticHostMutationAttribution,
     ICommandHandler<EnsureSemanticCurrentCommand, SemanticRefreshResult>,
-    ICommandHandler<ForceSemanticRefreshCommand, SemanticRefreshResult>
+    ICommandHandler<ForceSemanticRefreshCommand, SemanticRefreshResult>,
+    ICommandHandler<RecoverValidationBaselineCommand, ValidationBaselineRecoveryResult>
 {
     private static readonly TimeSpan _defaultMaximumBurstWindow = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan _defaultRecentHostEchoLifetime = TimeSpan.FromSeconds(30);
@@ -75,6 +76,7 @@ public sealed class SemanticRefreshCoordinator :
     private readonly bool _watchFileSystem;
     private long _nextBindingGeneration;
     private int _disposed;
+    private Func<bool>? _hasActiveWork;
 
     /// <summary>Initializes a new instance of the <see cref="SemanticRefreshCoordinator"/> class.</summary>
     public SemanticRefreshCoordinator(
@@ -674,6 +676,60 @@ public sealed class SemanticRefreshCoordinator :
     {
         ArgumentNullException.ThrowIfNull(command);
         return ForceRefreshAsync(command.SessionId, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<ValidationBaselineRecoveryResult> HandleAsync(
+        RecoverValidationBaselineCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var binding = GetBinding(command.SessionId, required: false);
+        if (binding is null || _publicationGate is null || _hasActiveWork is null)
+        {
+            return new(false, null, "Baseline recovery is unavailable without a bound workspace and run admission authority.");
+        }
+
+        // Use the ordinary full refresh. It does not accept a diagnostic baseline.
+        await ForceRefreshAsync(command.SessionId, cancellationToken);
+        return await _publicationGate.PublishAsync(
+            command.SessionId,
+            binding.Request.WorkspaceId,
+            async token =>
+        {
+            if (_hasActiveWork())
+            {
+                return new ValidationBaselineRecoveryResult(false, null, "Baseline recovery was not accepted because a run is active. Wait for all runs to finish and retry.");
+            }
+
+            // The gate blocks new run admission. Binding settlement is checked again at acceptance.
+            return await _backend.RecoverValidationBaselineAsync(
+                binding.Request.WorkspaceId,
+                command.SessionId,
+                binding.Request.RepositoryPath,
+                accept =>
+                {
+                    lock (binding.Gate)
+                    {
+                        if (binding.IsObsolete || binding.IsLoading || binding.BindingFailure is not null
+                            || binding.HasWork || binding.ActiveHostMutations.Count != 0)
+                        {
+                            return new(false, null, "Baseline recovery was not accepted because semantic inputs changed during the checks. Retry after refresh completes.");
+                        }
+
+                        return accept();
+                    }
+                },
+                token);
+        },
+            cancellationToken);
+    }
+
+    /// <summary>Connects manual recovery to the application run owner; inspected under the publication gate.</summary>
+    public void SetActiveWorkInspector(Func<bool> hasActiveWork)
+    {
+        ArgumentNullException.ThrowIfNull(hasActiveWork);
+        _hasActiveWork = hasActiveWork;
     }
 
     /// <inheritdoc />
@@ -3683,6 +3739,15 @@ internal interface ISemanticRefreshBackend
         return Task.CompletedTask;
     }
 
+    /// <summary>Runs fresh checks and accepts their complete origins under the coordinator's settlement fence.</summary>
+    Task<ValidationBaselineRecoveryResult> RecoverValidationBaselineAsync(
+        WorkspaceId workspaceId,
+        SessionId sessionId,
+        string repositoryPath,
+        Func<Func<ValidationBaselineRecoveryResult>, ValidationBaselineRecoveryResult> publish,
+        CancellationToken cancellationToken)
+        => Task.FromResult(new ValidationBaselineRecoveryResult(false, null, "This semantic backend does not support baseline recovery."));
+
     /// <summary>Gets current workspace confidence.</summary>
     SemanticConfidenceLevel GetConfidence(WorkspaceId workspaceId);
 
@@ -3784,6 +3849,15 @@ internal sealed class RegistrySemanticRefreshBackend : ISemanticRefreshBackend
     {
         return _semanticEngines.GetEngine(workspaceId).RetirePreparationAsync(retainCurrentPreparation, cancellationToken);
     }
+
+    /// <inheritdoc />
+    public Task<ValidationBaselineRecoveryResult> RecoverValidationBaselineAsync(
+        WorkspaceId workspaceId,
+        SessionId sessionId,
+        string repositoryPath,
+        Func<Func<ValidationBaselineRecoveryResult>, ValidationBaselineRecoveryResult> publish,
+        CancellationToken cancellationToken)
+        => _semanticEngines.GetEngine(workspaceId).RecoverValidationBaselineAsync(sessionId, repositoryPath, publish, cancellationToken);
 
     /// <inheritdoc />
     public SemanticConfidenceLevel GetConfidence(WorkspaceId workspaceId)

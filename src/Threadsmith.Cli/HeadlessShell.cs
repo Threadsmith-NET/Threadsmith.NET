@@ -121,6 +121,15 @@ public sealed class HeadlessShell
             cancellationToken);
     }
 
+    /// <summary>Accepts current diagnostics as a new baseline after the caller obtains explicit user consent.</summary>
+    /// <remarks>This method does not prompt. Recovery does not validate earlier edits or establish build or test results.</remarks>
+    public Task<ValidationBaselineRecoveryResult> RecoverValidationBaselineAsync(
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return _dispatcher.DispatchAsync(new RecoverValidationBaselineCommand(sessionId), cancellationToken);
+    }
+
     /// <summary>Inspects model discovery through the same command boundary as interactive selection.</summary>
     public Task<ModelCatalogProviderStatus> GetModelCatalogStatusAsync(
         string providerId,
@@ -687,7 +696,7 @@ public sealed class HeadlessShell
         }
     }
 
-    /// <summary>Opens a repository, selects a solution, captures a baseline, and runs one scripted request.</summary>
+    /// <summary>Opens a repository, loads a solution when available, and runs one scripted request.</summary>
     public async Task<int> RunRepositoryRequestAsync(
         string sessionName,
         string repositoryPath,
@@ -712,15 +721,9 @@ public sealed class HeadlessShell
                 repositoryPath,
                 trustLevel,
                 solutionPath,
-                !intelligenceRequest,
+                intelligenceRequest ? RepositoryOperation.Intelligence : RepositoryOperation.Request,
                 cancellationToken);
             if (!repositoryReady)
-            {
-                return 2;
-            }
-
-            // Require semantic readiness only for ordinary repository requests.
-            if (!intelligenceRequest && !await EnsureSemanticRequestReadinessAsync(sessionId, cancellationToken))
             {
                 return 2;
             }
@@ -825,13 +828,13 @@ public sealed class HeadlessShell
                 new CreateSessionCommand(sessionName),
                 cancellationToken);
 
-            // Open the repository, select its solution, and capture its baseline.
+            // Inspect the repository and any selected solution without waiting for compilation.
             return await OpenRepositoryForHeadlessRunAsync(
                 sessionId,
                 repositoryPath,
                 trustLevel,
                 solutionPath,
-                true,
+                RepositoryOperation.Inspect,
                 cancellationToken)
                 ? 0
                 : 2;
@@ -1086,12 +1089,19 @@ public sealed class HeadlessShell
             : approvalRequired ? 2 : succeeded ? 0 : 1;
     }
 
+    private enum RepositoryOperation
+    {
+        Inspect,
+        Request,
+        Intelligence,
+    }
+
     private async Task<bool> OpenRepositoryForHeadlessRunAsync(
         SessionId sessionId,
         string repositoryPath,
         RepositoryTrustLevel trustLevel,
         string? solutionPath,
-        bool requireSemantic,
+        RepositoryOperation operation,
         CancellationToken cancellationToken)
     {
         // Open the repository and report its trust and detected SDK.
@@ -1125,8 +1135,8 @@ public sealed class HeadlessShell
             return false;
         }
 
-        // Repository-only operations do not need a semantic workspace.
-        if (!requireSemantic)
+        // Intelligence commands need neither a mutation baseline nor a semantic workspace.
+        if (operation == RepositoryOperation.Intelligence)
         {
             return true;
         }
@@ -1134,7 +1144,7 @@ public sealed class HeadlessShell
         // Resolve the requested or remembered solution and reject ambiguous discovery.
         var useRememberedSolution = solutionPath is null
             && !string.IsNullOrWhiteSpace(opened.Configuration.SolutionPath);
-        var effectiveSolutionPath = solutionPath ?? opened.Configuration.SolutionPath;
+        var effectiveSolutionPath = useRememberedSolution ? opened.Configuration.SolutionPath : solutionPath;
         if (effectiveSolutionPath is null && opened.SolutionCandidates.Count > 1)
         {
             await _output.WriteLineAsync(
@@ -1150,10 +1160,8 @@ public sealed class HeadlessShell
             return false;
         }
 
-        // Choose the sole remaining candidate and identify remembered selections.
-        var selectedPath = effectiveSolutionPath
-            ?? opened.SolutionCandidates.SingleOrDefault()
-            ?? throw new InvalidOperationException("No solution or project candidate was found.");
+        // An explicit or remembered path must still load successfully, even if discovery found nothing.
+        var selectedPath = effectiveSolutionPath ?? opened.SolutionCandidates.SingleOrDefault();
         if (useRememberedSolution)
         {
             await _output.WriteLineAsync(
@@ -1161,21 +1169,31 @@ public sealed class HeadlessShell
                 cancellationToken);
         }
 
-        // Load the solution, capture its baseline, and report the selected workspace.
-        var selected = await _dispatcher.DispatchAsync(
-            new SelectSolutionCommand(sessionId, opened.WorkspaceId, selectedPath),
-            cancellationToken);
+        // Load a selected project before capturing the baseline, just as in interactive startup.
+        if (selectedPath is not null)
+        {
+            var selected = await _dispatcher.DispatchAsync(
+                new SelectSolutionCommand(sessionId, opened.WorkspaceId, selectedPath),
+                cancellationToken);
+            await _output.WriteLineAsync($"Solution: {selected.SolutionPath}".AsMemory(), cancellationToken);
+            await _output.WriteLineAsync(
+                $"Target frameworks: {string.Join(", ", selected.TargetFrameworks)}".AsMemory(),
+                cancellationToken);
+        }
+        else
+        {
+            await _output.WriteLineAsync("No .NET solution or project found; semantic tools are unavailable.".AsMemory(), cancellationToken);
+        }
+
+        // Text edits require a baseline even when there is no compilation to await.
         var baseline = await _dispatcher.DispatchAsync(
             new RecordBaselineCommand(sessionId, opened.WorkspaceId),
-            cancellationToken);
-        await _output.WriteLineAsync($"Solution: {selected.SolutionPath}".AsMemory(), cancellationToken);
-        await _output.WriteLineAsync(
-            $"Target frameworks: {string.Join(", ", selected.TargetFrameworks)}".AsMemory(),
             cancellationToken);
         await _output.WriteLineAsync(
             $"Baseline files: {baseline.Files.Count}".AsMemory(),
             cancellationToken);
-        return true;
+        return operation != RepositoryOperation.Request || selectedPath is null
+            || await EnsureSemanticRequestReadinessAsync(sessionId, cancellationToken);
     }
 
     private async Task<bool> EnsureSemanticRequestReadinessAsync(

@@ -47,6 +47,41 @@ public sealed partial class Plan41InventoryToolTests
             tool.DeserializeInput("{\"revision\":\"   \"}"));
     }
 
+    [Theory]
+    [InlineData(null, 2)]
+    [InlineData(524288, 1)]
+    public async Task GitShowUsesEffectiveOutputLimitForBatchBodiesAsync(int? configuredLimit, int retainedBodies)
+    {
+        // Arrange: two individually bounded bodies exceed the old envelope but fit the new default.
+        var body = new string('a', 300000);
+        var result = new GitShowResult("HEAD", GitObjectKind.Tree, string.Empty, false, false)
+        {
+            Files =
+            [
+                new("one.cs", "one", body, null, false, false),
+                new("two.cs", "two", body, null, false, false),
+            ],
+        };
+        var tool = new GitShowTool(new UnusedGitQueryService(result), TestPromptLoader.Instance);
+        var registry = new ToolRegistry([tool], runtimeOptions: new()
+        {
+            Defaults = new() { MaximumOutputBytes = configuredLimit },
+        });
+        var context = CreateExecutionContext(Path.GetFullPath(".")) with
+        {
+            MaximumOutputBytes = registry.Get("git_show").Definition.MaximumOutputBytes,
+        };
+
+        // Act: the implementation must use the same envelope as the registry and pipeline.
+        var output = await tool.ExecuteAsync(
+            new GitShowInput { Revision = "HEAD", Paths = ["one.cs", "two.cs"] },
+            context,
+            TestContext.Current.CancellationToken);
+
+        // Assert: defaults retain both bodies; an explicit smaller limit still trims them.
+        Assert.Equal(retainedBodies, output.Value.Files.Count(file => file.Content is not null));
+    }
+
     private static ToolExecutionContext CreateExecutionContext(
         string repositoryPath,
         IReadOnlyList<string>? prohibitedPaths = null,
@@ -105,6 +140,13 @@ public sealed partial class Plan41InventoryToolTests
 
     private sealed class UnusedGitQueryService : IGitQueryService
     {
+        private readonly GitShowResult? _showResult;
+
+        public UnusedGitQueryService(GitShowResult? showResult = null)
+        {
+            _showResult = showResult;
+        }
+
         public Task<string?> GetCurrentBranchAsync(
             string repositoryPath,
             CancellationToken cancellationToken = default)
@@ -140,7 +182,8 @@ public sealed partial class Plan41InventoryToolTests
             GitShowRequest request,
             CancellationToken cancellationToken = default)
         {
-            throw new InvalidOperationException("The validation test must not query Git.");
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(_showResult ?? throw new InvalidOperationException("The validation test must not query Git."));
         }
 
         public Task<GitBlameResult> BlameAsync(

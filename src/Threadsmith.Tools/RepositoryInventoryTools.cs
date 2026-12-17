@@ -318,9 +318,10 @@ public sealed class GitShowTool : Tool<GitShowInput, GitShowResult>
             cancellationToken);
         result = RepositoryInventoryToolPolicy.Confine(result, request, context.Invocation);
 
-        // Remove the largest batch bodies until the confined result fits the tool's output limit.
+        // Remove the largest batch bodies until the confined result fits the effective output limit.
+        var maximumOutputBytes = context.MaximumOutputBytes ?? Definition.MaximumOutputBytes;
         while (result.Files.Any(file => file.Content is not null)
-            && Encoding.UTF8.GetByteCount(JsonSerializer.SerializeToElement(result).GetRawText()) > Definition.MaximumOutputBytes)
+            && Encoding.UTF8.GetByteCount(JsonSerializer.SerializeToElement(result).GetRawText()) > maximumOutputBytes)
         {
             var largest = result.Files.Where(file => file.Content is not null).MaxBy(file => file.Content?.Length ?? 0) ?? throw new InvalidDataException("Git batch has no content to bound.");
             result = result with { Files = result.Files.Select(file => ReferenceEquals(file, largest) ? file with { Content = null, IsTruncated = true } : file).ToArray() };

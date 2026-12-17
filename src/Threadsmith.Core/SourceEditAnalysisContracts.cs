@@ -35,6 +35,10 @@ public sealed record SourceEditAnalyzerAnalysis
     /// <summary>Document instances for which the selected analyzer comparison completed.</summary>
     public int DocumentsAnalyzed { get; init; }
 
+    /// <summary>Checkpoint documents with successful discovery but no applicable analyzer to run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int DocumentsWithoutApplicableAnalyzers { get; init; }
+
     /// <summary>Reportable, unsuppressed selected findings after shared exclusions.</summary>
     public int ReportableFindings { get; init; }
 

@@ -175,3 +175,10 @@ public sealed record EnsureSemanticCurrentCommand(
 /// <summary>Application command that forces one authoritative semantic reload.</summary>
 public sealed record ForceSemanticRefreshCommand(SessionId SessionId)
     : ICommand<SemanticRefreshResult>;
+
+/// <summary>Explicitly accepts current diagnostics as a new checkpoint after a full semantic refresh; callers must obtain user consent.</summary>
+public sealed record RecoverValidationBaselineCommand(SessionId SessionId)
+    : ICommand<ValidationBaselineRecoveryResult>;
+
+/// <summary>Reports checkpoint establishment separately from earlier edits and build/test validation.</summary>
+public sealed record ValidationBaselineRecoveryResult(bool Established, SourceEditAnalysis? Analysis, string Detail);

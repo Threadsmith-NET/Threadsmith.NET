@@ -142,7 +142,7 @@ public sealed class ActiveTurnEvidenceTool : Tool<ActiveTurnEvidenceInput, Activ
                 StringComparison.Ordinal);
 
         // Recover a bounded page only while its metadata still matches the request-authorized reference.
-        var maximumCharacters = TextEvidenceDocument.GetMaximumReadCharacters(MaximumOutputBytes, envelopeBytes: 512);
+        var maximumCharacters = TextEvidenceDocument.GetMaximumReadCharacters(context.MaximumOutputBytes ?? MaximumOutputBytes, envelopeBytes: 512);
         var recovered = await _store.ReadPageAsync(
             context.SessionId,
             evidenceId,

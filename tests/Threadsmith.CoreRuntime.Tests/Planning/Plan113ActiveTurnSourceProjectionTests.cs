@@ -747,7 +747,10 @@ public static class Plan113ActiveTurnSourceProjectionTests
         };
         var tool = new ActiveTurnEvidenceTool(store, TestPromptLoader.Instance);
         var pipeline = new ToolInvocationPipeline(
-            new ToolRegistry([tool]),
+            new ToolRegistry([tool], runtimeOptions: new()
+            {
+                ByTool = [new() { ToolId = ActiveTurnEvidenceTool.ToolId, MaximumOutputBytes = 128 * 1024 }],
+            }),
             new DefaultPolicyEngine(),
             new DenyApprovalPolicy(),
             events,

@@ -49,6 +49,7 @@ Selectors are centered, padded below their headings, and block background mouse 
 - `/quit`: exit cleanly.
 - `/reasoning [none|minimal|low|medium|high]`: set reasoning effort when the active model supports the requested level.
 - `/semantic_refresh`: force and await one complete semantic refresh without creating a model run. Requires a bound repository and solution.
+- `/validation_recover`: ask for confirmation before accepting current diagnostics as a new baseline for future edits. No is the default. This does not validate earlier edits or establish build or test results. See [Validation baseline recovery](semantic-refresh.md#validation-baseline-recovery).
 - `/theme`: choose one built-in or configured theme with the filtered Up/Down/Enter modal; Esc cancels.
 - `/theme <id>`: switch directly and save the user-level default; `/theme current` reports the effective theme.
 - `/thinking [on|off]`: enable, disable, or toggle live streaming of future sanitized reasoning using the `Reasoning` semantic style, equivalent to `Ctrl+T` on an empty composer when no argument is supplied. Previously displayed reasoning remains in the retained transcript.

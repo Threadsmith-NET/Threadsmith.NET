@@ -100,12 +100,17 @@ Packaged releases are available on the [releases](https://github.com/Threadsmith
 ```text
 Threadsmith/
 ├── src/
+│   ├── Threadsmith.sln                    # product solution
 │   ├── Threadsmith.App/                  # composition root and executable host
 │   ├── Threadsmith.Core/                 # commands, events, projections, and core contracts
+│   ├── Threadsmith.Policies/              # command-policy contracts and shipped defaults
 │   ├── Threadsmith.Execution/            # governed turn and run orchestration
-│   ├── Threadsmith.Extensions/           # packaged extensions
+│   ├── Extensions/                       # packaged extension implementations (Neo4j)
 │   ├── Threadsmith.Context/              # evidence, conversation context, prompts, and model resolution
-│   ├── Threadsmith.Models/               # provider-neutral model contracts and adapters
+│   ├── Threadsmith.Models/               # provider-neutral model contracts
+│   ├── Threadsmith.Models.OpenAiCompatible/ # generic OpenAI-compatible provider adapter
+│   ├── Threadsmith.Models.OpenAiCodex/    # native Codex provider adapter
+│   ├── Threadsmith.Models.Anthropic/      # Anthropic provider adapter
 │   ├── Threadsmith.Tools/                # tool registry, policy, and built-ins
 │   ├── Threadsmith.DotNet/               # Roslyn/MSBuild discovery and semantic operations
 │   ├── Threadsmith.Workspaces/            # repository lifecycle and transactional mutation
@@ -114,9 +119,19 @@ Threadsmith/
 │   ├── Threadsmith.Persistence/           # durable events, artifacts, and migrations
 │   ├── Threadsmith.Interaction/           # frontend-neutral interactive coordination
 │   ├── Threadsmith.Tui.TuiKit/            # default terminal frontend
-│   └── Threadsmith.Extensions.*/          # extension contracts and runtime
+│   ├── Threadsmith.Extensions.Abstractions/ # stable extension contracts
+│   ├── Threadsmith.Extensions.Runtime/    # extension host runtime and loading
+│   ├── Threadsmith.Cli/                   # headless shell
+│   ├── Threadsmith.Mcp/                   # MCP connectivity and imported tools
+│   ├── Threadsmith.Hooks/                 # lifecycle hooks
+│   ├── Threadsmith.Telemetry/             # host telemetry
+│   ├── Threadsmith.RepositoryIntelligence/ # repository intelligence collection
+│   ├── Threadsmith.Embeddings.Local/      # local embeddings adapter
+│   ├── Threadsmith.Reranking.Local/       # local reranking adapter
+│   └── Threadsmith.Scripting.Worker/         # isolated C# scripting host worker
 ├── tests/                                 # architecture and behavior verification
 ├── docs/                                  # user, operations, authoring, and architecture documentation
+├── eng/                                   # release, packaging, and CI validation scripts
 └── .threadsmith/config.example             # annotated repository configuration schema
 ```
 

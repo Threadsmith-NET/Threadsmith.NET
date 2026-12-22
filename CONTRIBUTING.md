@@ -61,7 +61,7 @@ dotnet --version
 4. Run the test suite:
 
    ```powershell
-   dotnet test --solution src/Threadsmith.sln --configuration Debug --no-build --max-parallel-test-modules 6
+   dotnet test --solution src/Threadsmith.sln --configuration Debug --no-build --max-parallel-test-modules 4
    ```
 
 5. Create a focused branch:
@@ -84,7 +84,7 @@ Important repository conventions include:
 
 - Target .NET 11 and the repository's latest C# language version; keep portable compiler components on `netstandard2.0`.
 - Follow G-1 for nullable analysis and the test-project null-suppression exception.
-- Treat warnings and enabled analyzer findings as errors.
+- Treat warnings and enabled analyzer findings as errors at their configured severity; `.editorconfig` intentionally lowers selected rules to suggestion level.
 - Add external package versions to [`Directory.Packages.props`](https://github.com/Threadsmith-NET/Threadsmith.NET/blob/main/Directory.Packages.props), not individual project files.
 - Preserve dependency direction; architecture tests enforce subsystem boundaries.
 - Propagate cancellation through asynchronous boundaries.
@@ -142,8 +142,10 @@ For product changes, validate the final code revision with:
 ```powershell
 dotnet restore src/Threadsmith.sln
 dotnet build src/Threadsmith.sln --configuration Debug --no-restore
-dotnet test --solution src/Threadsmith.sln --configuration Debug --no-build --max-parallel-test-modules 6
+dotnet test --solution src/Threadsmith.sln --configuration Debug --no-build --max-parallel-test-modules 4
 ```
+
+CI runs with 4 parallel test modules on Windows and Linux and 1 on macOS, and executes each test project separately with its own report evidence. Match `--max-parallel-test-modules` to the target platform when validating CI parity.
 
 For the fast model/tool contract suite, run:
 

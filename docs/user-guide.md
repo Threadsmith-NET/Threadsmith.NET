@@ -630,7 +630,7 @@ Trust-based choices print a warning. Every policy still requires `TrustedMutatio
 
 Without local consent or an explicit trusted-source opt-in, the effective default is `ReviewAll`. A repository `mutation.approvalPolicy` requests a mode; it cannot authorize automation. Existing repository-only automation requests receive a one-time local choice on interactive opening. Choosing Review All or the requested automation mode is remembered; deferring leaves Review All active. Headless opening never invents consent. Explicit trusted `ReviewAll` or `ReviewRisky` restrictions still apply, and `/policy current` shows the resulting effective mode. A persisted `trustSession` setting does not grant session trust; select it interactively. Required reviews open the normal Apply/Discard selection modal; F2 shows the staged diff and Escape declines the edit without applying it.
 
-Optional Git-worktree isolation may be used by configured workflows, but Threadsmith does not treat Git as a transaction mechanism and does not perform destructive Git operations.
+Optional Git-worktree isolation may be used by configured workflows, but Threadsmith does not treat Git as a transaction mechanism: governed mutation paths never stage, commit, push, reset, or clean, while shell Git commands remain subject to the configured command policy.
 
 ### Structured file lifecycle mutations
 
@@ -1227,7 +1227,7 @@ Credential-bearing web-search provider settings and the network-host allowlist c
 - user-wide: `~/.threadsmith/config.json`;
 - exact `THREADSMITH_` environment variables for ordinary configuration keys.
 
-Repository and session configuration may narrow tool availability and policy, but cannot replace the Brave endpoint/reference, grant its network-host allowlist, or create outbound consent. `--set:` participates in ordinary effective configuration but is intentionally excluded from this credential-bearing trusted view. Never put the Brave API key in any ordinary configuration file or command argument; provide it through the separate static-secret resolver described below.
+Repository and session configuration may express tool-availability preferences, but they grant no invocation permissions and cannot replace the Brave endpoint/reference, grant its network-host allowlist, or create outbound consent. `--set:` participates in ordinary effective configuration but is intentionally excluded from this credential-bearing trusted view. Never put the Brave API key in any ordinary configuration file or command argument; provide it through the separate static-secret resolver described below.
 
 A complete provider and tool-policy example is:
 
@@ -2079,8 +2079,8 @@ In normal mode (YOLO off), enforced boundaries include:
 - immutable baseline hashes and turn-boundary invalidation;
 - explicit trust and approval checks;
 - central tool policy and bounded result handling;
-- no destructive Git operations;
-- no writes outside approved repository roots;
+- governed mutation never stages, commits, pushes, resets, or cleans; shell Git commands remain subject to the configured command policy;
+- host-managed file operations never write outside approved repository roots or explicitly granted external write folders; approved shell commands, builds, and executed scripts retain the user's OS account authority and can write elsewhere;
 - logical secret references resolved only at the final invocation boundary;
 - transactional mutation with rollback;
 - tracked process-tree termination on cancellation and timeout;
@@ -2139,7 +2139,7 @@ This is expected when it has never been enabled or when the server capability/sc
 
 ### Model requests fail immediately
 
-Verify the endpoint is the complete chat-completions URL, the profile advertises the capabilities required by the interactive flow, and the logical secret reference resolves. Credentials are intentionally absent from logs.
+Verify the endpoint configuration composes the intended URL (generic OpenAI-compatible providers combine `baseUri` with `chatCompletionsPath`; native providers compile their own endpoint), that the profile advertises the capabilities required by the interactive flow, and that the logical secret reference resolves. Credentials are intentionally absent from logs.
 
 ### Startup reports a prompt catalog error
 

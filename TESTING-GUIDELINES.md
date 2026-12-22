@@ -19,5 +19,5 @@
 - **Review test fixtures for CI independence before running them.** Trace nested deadlines (including regex matching), shared resources, ambient machine configuration, and the exact producer/phase of completion events. Force competing completion orders with barriers. Keep functional semantics separate from timeout configuration and failure-handling tests; use scoped dependencies, never process-wide test switches. G-24 and `CONTRIBUTING.md` describe the required review and validation evidence.
 
 ## Workflow & Verification
-- **Prefer focused tests during development:** Verify changed behavior with targeted tests, for example `dotnet test --filter "FullyQualifiedName~<ClassName>"`. Run broader checks when required by `PR-VALIDATION.md` or another applicable gate.
+- **Prefer focused tests during development:** Verify changed behavior with targeted tests, for example `dotnet test --project tests/<Project>/<Project>.csproj` — this solution runs on Microsoft.Testing.Platform, which does not accept the VSTest `--filter` option. Run broader checks when required by `PR-VALIDATION.md` or another applicable gate.
 - **Refactor for testability over heavy setup:** If a method requires a full `DbContext` or `HttpContext` just to test a calculation or rule, extract the pure logic into a static or isolated method instead of building a heavy test fixture.

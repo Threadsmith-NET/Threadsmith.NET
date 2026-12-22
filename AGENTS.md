@@ -52,13 +52,13 @@ When reviewing implementation changes, read and follow `ADVERSARIAL-REVIEW.md` f
 
 ## Dependency direction
 
-Enforced by `tests/Threadsmith.Architecture.Tests/DependencyDirectionTests.cs` (the build gate; fails fast on a wrong reference):
+Enforced by the `tests/Threadsmith.Architecture.Tests/Architecture/DependencyDirectionTests.cs` architecture test, which parses the explicitly enumerated product and host projects listed in the test (`_productProjects` under `src/`; new or extension-implementation projects are not auto-discovered) and fails the test suite when a wrong reference is added:
 
 - `Threadsmith.Core` references no UI, no Roslyn, no terminal libraries, no model-provider SDK, and no extension implementations.
 - `Threadsmith.Extensions.Abstractions` stays small + stable; references no host implementation.
 - Extension implementations reference `Threadsmith.Extensions.Abstractions`, **not** `Threadsmith.Extensions.Runtime`.
 - `Threadsmith.Interaction` owns frontend-neutral interactive coordination and references no terminal library; concrete frontends depend on it, never the reverse.
-- `Threadsmith.Tui` references no persistence implementations.
+- `Threadsmith.Tui.TuiKit` references only `Threadsmith.Interaction` and no persistence implementations.
 - External SDKs are isolated behind internal adapters.
 - Terminal-library types never appear in core interfaces; Roslyn types don't leak across boundaries unless the consumer is explicitly compiler-aware.
 

@@ -4,11 +4,11 @@ We take the security of Threadsmith.NET seriously. If you believe you have found
 
 ## Supported Versions
 
-We actively maintain and patch the current major version of this C#/.NET library. Older versions may not receive security updates.
+We actively maintain and patch the current released version of this application. Older versions may not receive security updates.
 
 | Version | Supported |
 | :--- | :--- |
-| Current (NuGet) | :white_check_mark: Yes |
+| Current release (GitHub Releases) | :white_check_mark: Yes |
 | Legacy Versions | :x: No |
 
 ## Reporting a Vulnerability
@@ -30,5 +30,5 @@ We will acknowledge receipt of your report within 48 to 72 hours.
 ## Disclosure Process
 
 * **Fixing:** We will work to patch the vulnerability as quickly as possible.
-* **Release:** A new version containing the fix will be published to NuGet.
+* **Release:** A new version containing the fix will be published as a GitHub release.
 * **Credit:** We will gladly credit you for your responsible disclosure in our release notes, unless you prefer to remain anonymous.

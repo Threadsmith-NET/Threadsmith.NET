@@ -74,10 +74,6 @@ internal static class InteractionEventSegments
                     Add(segments, diagnostic.Message + Environment.NewLine, diagnosticRole);
                     break;
                 }
-                else if (diagnostic.Code.StartsWith("intelligence.", StringComparison.Ordinal))
-                {
-                    Add(segments, Environment.NewLine, diagnosticRole);
-                }
 
                 Add(segments, $"[{diagnostic.Code}] {diagnostic.Message}{Environment.NewLine}", diagnosticRole);
                 break;
@@ -121,8 +117,7 @@ internal static class InteractionEventSegments
         switch (domainEvent)
         {
             case MemoriesIncluded memories:
-                var visible = memories.Items.Where(item => item.Ownership == RepositoryMemoryOwnership.Intelligence
-                    || item.MemoryType != RepositoryMemoryType.StandingPreference).ToArray();
+                var visible = memories.Items.Where(item => item.MemoryType != RepositoryMemoryType.StandingPreference).ToArray();
                 if (visible.Length == 0 || segments.Count == 0)
                 {
                     return null;

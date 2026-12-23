@@ -712,8 +712,6 @@ public sealed class HeadlessShell
             var sessionId = await _dispatcher.DispatchAsync(
                 new CreateSessionCommand(sessionName),
                 cancellationToken);
-            var intelligenceRequest = request.Trim().Equals("/intelligence", StringComparison.OrdinalIgnoreCase)
-                || request.TrimStart().StartsWith("/intelligence ", StringComparison.OrdinalIgnoreCase);
 
             // Open the repository and stop if the required setup cannot complete.
             var repositoryReady = await OpenRepositoryForHeadlessRunAsync(
@@ -721,7 +719,7 @@ public sealed class HeadlessShell
                 repositoryPath,
                 trustLevel,
                 solutionPath,
-                intelligenceRequest ? RepositoryOperation.Intelligence : RepositoryOperation.Request,
+                RepositoryOperation.Request,
                 cancellationToken);
             if (!repositoryReady)
             {
@@ -729,7 +727,8 @@ public sealed class HeadlessShell
             }
 
             // Dispatch the prepared request through the shared input path.
-            return await RunRepositoryInputAsync(sessionId, repositoryPath, request, cancellationToken);
+            var runId = await _dispatcher.DispatchAsync(new SubmitRequestCommand(sessionId, request), cancellationToken);
+            return await WaitAndWriteRunAsync(sessionId, runId, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -849,62 +848,6 @@ public sealed class HeadlessShell
                 $"Repository discovery failed: {exception.Message}".AsMemory(),
                 cancellationToken);
             return 1;
-        }
-    }
-
-    private async Task<int> RunRepositoryInputAsync(SessionId sessionId, string repositoryPath, string request, CancellationToken cancellationToken)
-    {
-        // Parse any intelligence command before submitting a model request.
-        var operation = RepositoryIntelligenceOperation.None;
-        int? historyDepth = null;
-        var parts = request.Trim().Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length > 0 && parts[0].Equals("/intelligence", StringComparison.OrdinalIgnoreCase))
-        {
-            var action = parts.Length > 1 ? parts[1].ToLowerInvariant() : "status";
-
-            // Keep destructive reset confirmation on the interactive surface.
-            if (action == "reset")
-            {
-                throw new InvalidOperationException("Run /intelligence reset in the interactive terminal (--tui) and confirm Yes to reset repository intelligence.");
-            }
-
-            // Handle metadata and enablement commands without starting a run.
-            if (action is "status" or "enable" or "disable")
-            {
-                var status = await _dispatcher.DispatchAsync(new ManageRepositoryIntelligenceCommand(sessionId, repositoryPath, action), cancellationToken);
-                await _output.WriteLineAsync(JsonSerializer.Serialize(status).AsMemory(), cancellationToken);
-                return 0;
-            }
-
-            // Translate collection commands into their operation and request text.
-            operation = action switch
-            {
-                "onboard" => RepositoryIntelligenceOperation.Onboard,
-                "refresh" => RepositoryIntelligenceOperation.Refresh,
-                "archeology" when parts.Length == 3 => RepositoryIntelligenceOperation.Archeology,
-                _ => throw new ArgumentException("Use /intelligence onboard, refresh, archeology <question>, enable, disable, or status."),
-            };
-            request = operation == RepositoryIntelligenceOperation.Archeology ? parts[2] : action + " repository intelligence.";
-            if (operation == RepositoryIntelligenceOperation.Onboard)
-            {
-                historyDepth = RepositoryIntelligenceDepth.Parse(parts.Length == 3 ? parts[2] : null);
-            }
-        }
-
-        // Run the request and consume any follow-up refresh requested after a commit.
-        while (true)
-        {
-            var runId = await _dispatcher.DispatchAsync(new SubmitRequestCommand(sessionId, request) { IntelligenceOperation = operation, IntelligenceHistoryDepth = historyDepth }, cancellationToken);
-            var result = await WaitAndWriteRunAsync(sessionId, runId, cancellationToken);
-            if (result != 0 || !await _dispatcher.DispatchAsync(new TakeRepositoryIntelligenceRefreshCommand(sessionId, repositoryPath), cancellationToken))
-            {
-                return result;
-            }
-
-            // Prepare the next iteration as a refresh rather than repeating the original request.
-            request = "Refresh repository intelligence after an observed commit.";
-            operation = RepositoryIntelligenceOperation.Refresh;
-            historyDepth = null;
         }
     }
 
@@ -1093,7 +1036,6 @@ public sealed class HeadlessShell
     {
         Inspect,
         Request,
-        Intelligence,
     }
 
     private async Task<bool> OpenRepositoryForHeadlessRunAsync(
@@ -1133,12 +1075,6 @@ public sealed class HeadlessShell
             }
 
             return false;
-        }
-
-        // Intelligence commands need neither a mutation baseline nor a semantic workspace.
-        if (operation == RepositoryOperation.Intelligence)
-        {
-            return true;
         }
 
         // Resolve the requested or remembered solution and reject ambiguous discovery.

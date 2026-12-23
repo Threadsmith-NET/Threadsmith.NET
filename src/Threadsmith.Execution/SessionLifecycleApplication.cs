@@ -206,6 +206,51 @@ public sealed class SessionLifecycleApplication :
         }
     }
 
+    /// <summary>Records and persists background usage in one lifecycle transition without changing the active session or its model selection.</summary>
+    public async Task CheckpointBackgroundUsageAsync(
+        string repositoryIdentity,
+        SessionId sessionId,
+        ModelRequestUsageId requestId,
+        ModelUsage? usage,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
+        ArgumentNullException.ThrowIfNull(requestId);
+
+        // Serialize with foreground checkpoints and repository/session transitions.
+        await _transitionGate.WaitAsync(cancellationToken);
+        try
+        {
+            var entry = await _lifecycleStore.GetAsync(sessionId, cancellationToken)
+                ?? throw new InvalidOperationException("The originating usage session is missing.");
+            if (!string.Equals(entry.RepositoryIdentity, repositoryIdentity, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("The originating usage repository does not match the session.");
+            }
+
+            // Resume must not restore an old subtotal between observation and persistence.
+            if (usage is null)
+            {
+                _usage.ObserveMissing(sessionId, requestId);
+            }
+            else
+            {
+                _usage.Observe(sessionId, requestId, usage);
+            }
+
+            // Use durable source metadata, not the current repository, state, or selector.
+            var checkpoint = await CheckpointAsync(entry, entry.State, cancellationToken, preserveModelSelection: true);
+            if (_active?.SessionId == sessionId)
+            {
+                _active = checkpoint;
+            }
+        }
+        finally
+        {
+            _transitionGate.Release();
+        }
+    }
+
     /// <summary>Rejects repository changes while session work is active.</summary>
     public void EnsureIdle()
     {

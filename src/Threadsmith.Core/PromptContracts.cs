@@ -1,6 +1,7 @@
 namespace Threadsmith.Core;
 
 using System.Collections.ObjectModel;
+using System.Security.Cryptography;
 using System.Text;
 
 /// <summary>Provides cached prompt assets with immutable receiving-model views for active operations.</summary>
@@ -16,6 +17,10 @@ public interface IPromptLoader
     /// <param name="promptFileName">A filename from <see cref="PromptFileNames"/>.</param>
     /// <returns>The cached prompt text.</returns>
     string Get(string promptFileName);
+
+    /// <summary>Gets a content digest for the captured receiving-model prompt, for extraction provenance.</summary>
+    string GetVersion(string promptFileName)
+        => "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Get(promptFileName))));
 
     /// <summary>Renders one code-declared prompt asset using strict named-token substitution.</summary>
     /// <param name="promptFileName">A filename from <see cref="PromptFileNames"/>.</param>
@@ -191,21 +196,6 @@ public static class PromptFileNames
     /// <summary>Gets the relevance caveat preceding optional repository memory references.</summary>
     public const string SystemRepositoryMemoryGuidance = "System-RepositoryMemoryGuidance.md";
 
-    /// <summary>Enabled-only advisory exploration and supporting-source guidance.</summary>
-    public const string SystemRepositoryIntelligenceGuidance = "System-RepositoryIntelligenceGuidance.md";
-
-    /// <summary>Restricted architectural collection through the shared memory workflow.</summary>
-    public const string ContextRepositoryIntelligenceCollection = "Context-RepositoryIntelligenceCollection.md";
-
-    /// <summary>Chronological onboarding batch guidance surrounding untrusted Git metadata.</summary>
-    public const string ContextRepositoryIntelligenceHistory = "Context-RepositoryIntelligenceHistory.md";
-
-    /// <summary>Host-requested final investigation pass after chronological history completes.</summary>
-    public const string ContextRepositoryIntelligenceCoverage = "Context-RepositoryIntelligenceCoverage.md";
-
-    /// <summary>On-demand source and history investigation without mutation authority.</summary>
-    public const string ContextRepositoryArcheology = "Context-RepositoryArcheology.md";
-
     /// <summary>Gets the guidance for standing preferences included independently of query relevance.</summary>
     public const string SystemStandingPreferenceGuidance = "System-StandingPreferenceGuidance.md";
 
@@ -226,6 +216,9 @@ public static class PromptFileNames
 
     /// <summary>Explains how the worker can report its own completion status.</summary>
     public const string ContextGoalWorkContext = "Context-GoalWorkContext.md";
+
+    /// <summary>Extracts selective historical knowledge from one serialized completed turn without tools.</summary>
+    public const string ContextAutomaticMemoryExtraction = "Context-AutomaticMemory-Extraction.md";
 
     /// <summary>Gets the stable filename for the ContextActiveTurnCompactionSystem prompt asset.</summary>
     public const string ContextActiveTurnCompactionSystem = "Context-ActiveTurnCompaction-System.md";
@@ -304,12 +297,6 @@ public static class PromptFileNames
 
     /// <summary>Gets the stable filename for request-authorized active-turn evidence recovery.</summary>
     public const string ToolReadActiveTurnEvidenceDescription = "Tool-read_active_turn_evidence-Description.md";
-
-    /// <summary>Gets the stable filename for explicit stored repository intelligence queries.</summary>
-    public const string ToolRepositoryIntelligenceDescription = "Tool-repository_intelligence-Description.md";
-
-    /// <summary>Bounded repository history investigation tool.</summary>
-    public const string ToolRepositoryArcheologyDescription = "Tool-repository_archeology-Description.md";
 
     /// <summary>Ordinary memory management tool.</summary>
     public const string ToolMemoriesDescription = "Tool-memories-Description.md";
@@ -697,9 +684,6 @@ public static class PromptFileNames
 
     /// <summary>Gets the stable filename for the ContextChildAgentStructuredFindingsTask prompt asset.</summary>
     public const string ContextChildAgentStructuredFindingsTask = "Context-ChildAgent-StructuredFindingsTask.md";
-
-    /// <summary>Gets the final onboarding investigator task asset.</summary>
-    public const string ContextChildAgentIntelligenceInvestigation = "Context-ChildAgent-IntelligenceInvestigation.md";
 
     /// <summary>Gets the stable filename for the ContextChildAgentEvidenceProgressExpanded prompt asset.</summary>
     public const string ContextChildAgentEvidenceProgressExpanded = "Context-ChildAgent-EvidenceProgressExpanded.md";
@@ -1101,11 +1085,6 @@ public static class PromptFileNames
         SystemConversationOutput,
         SystemRepositoryInstructionsNone,
         SystemRepositoryMemoryGuidance,
-        SystemRepositoryIntelligenceGuidance,
-        ContextRepositoryIntelligenceCollection,
-        ContextRepositoryIntelligenceHistory,
-        ContextRepositoryIntelligenceCoverage,
-        ContextRepositoryArcheology,
         SystemStandingPreferenceGuidance,
         SystemGovernedRequestState,
         SystemLegacyRequestEnvelope,
@@ -1113,6 +1092,7 @@ public static class PromptFileNames
         SystemToolInventoryNativeSeparate,
         ContextGoalContinuationStatus,
         ContextGoalWorkContext,
+        ContextAutomaticMemoryExtraction,
         ContextActiveTurnCompactionSystem,
         ContextActiveTurnCompactionInitial,
         ContextActiveTurnCompactionUpdate,
@@ -1143,8 +1123,6 @@ public static class PromptFileNames
         ToolWriteFileDescription,
         ToolWriteFileStaleRead,
         ToolMemoriesDescription,
-        ToolRepositoryIntelligenceDescription,
-        ToolRepositoryArcheologyDescription,
         ToolSearchDescription,
         ToolGitStatusDescription,
         ToolFindSymbolDescription,
@@ -1271,7 +1249,6 @@ public static class PromptFileNames
         ContextChildAgentInitialEvidenceNone,
         ContextChildAgentTask,
         ContextChildAgentStructuredFindingsTask,
-        ContextChildAgentIntelligenceInvestigation,
         ContextChildAgentEvidenceProgressExpanded,
         ContextChildAgentEvidenceProgressPayloadOnly,
         ContextChildAgentEvidenceProgressNoProgress,
@@ -1438,12 +1415,12 @@ public static class PromptAssetCatalog
             PromptFileNames.SystemConversationOutput,
             PromptFileNames.SystemRepositoryInstructionsNone,
             PromptFileNames.SystemRepositoryMemoryGuidance,
-            PromptFileNames.SystemRepositoryIntelligenceGuidance,
             PromptFileNames.SystemStandingPreferenceGuidance,
             PromptFileNames.SystemGovernedRequestState,
             PromptFileNames.SystemLegacyRequestEnvelope,
             PromptFileNames.ContextGoalContinuationStatus,
             PromptFileNames.ContextGoalWorkContext,
+            PromptFileNames.ContextAutomaticMemoryExtraction,
             PromptFileNames.ContextActiveTurnCompactionSystem,
             PromptFileNames.ContextActiveTurnCompactionInitial,
             PromptFileNames.ContextActiveTurnCompactionUpdate,
@@ -1493,7 +1470,6 @@ public static class PromptAssetCatalog
             PromptFileNames.ContextChildAgentInitialEvidenceNone,
             PromptFileNames.ContextChildAgentTask,
             PromptFileNames.ContextChildAgentStructuredFindingsTask,
-            PromptFileNames.ContextChildAgentIntelligenceInvestigation,
             PromptFileNames.ContextChildAgentEvidenceProgressExpanded,
             PromptFileNames.ContextChildAgentEvidenceProgressPayloadOnly,
             PromptFileNames.ContextChildAgentEvidenceProgressNoProgress,
@@ -1597,11 +1573,6 @@ public static class PromptAssetCatalog
 
         string ResolveOwner(string fileName)
         {
-            if (fileName is PromptFileNames.ContextRepositoryIntelligenceCollection or PromptFileNames.ContextRepositoryIntelligenceHistory or PromptFileNames.ContextRepositoryIntelligenceCoverage or PromptFileNames.ContextRepositoryArcheology)
-            {
-                return "Threadsmith.RepositoryIntelligence";
-            }
-
             if (contextAssets.Contains(fileName))
             {
                 return "Threadsmith.Context";
@@ -1757,8 +1728,6 @@ public static class PromptAssetCatalog
                         "RejectedQuery"),
                     [PromptFileNames.CorrectionGitDiffMissingRevision] = Set("FieldName", "ModeDescription"),
                     [PromptFileNames.CorrectionGitLogInvalidRevision] = Set("FieldName"),
-                    [PromptFileNames.ContextRepositoryIntelligenceHistory] = Set("HistoryJson"),
-                    [PromptFileNames.ContextRepositoryIntelligenceCoverage] = Set("CoverageJson"),
                     [PromptFileNames.CorrectionGitBlameInvalidRevision] = Set("FieldName"),
                     [PromptFileNames.CorrectionSearchBounds] = Set("MaximumMatches", "MaximumQueryCharacters"),
                     [PromptFileNames.ToolSearchDescription] = Set("MaximumQueryCharacters"),

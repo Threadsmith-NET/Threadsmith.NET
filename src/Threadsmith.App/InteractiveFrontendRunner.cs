@@ -171,7 +171,8 @@ internal static class InteractiveFrontendRunner
             agentNames: names.Catalog,
             semanticStartupProgress: context.SemanticStartupProgress,
             commandPolicies: context.CommandPolicies,
-            startupSessionId: context.CommandLine.RequestedSession);
+            startupSessionId: context.CommandLine.RequestedSession,
+            automaticMemoryHistory: context.AutomaticMemoryHistory);
     }
 
     private static Task RunCoordinatorAsync(InteractionCoordinator coordinator, ShellRunContext context, CancellationToken cancellationToken)

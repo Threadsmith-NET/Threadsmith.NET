@@ -33,7 +33,7 @@ public sealed partial class SessionConversationTests
 
         public ConceptMemory Memory { get; }
 
-        public static async Task<ConversationScenario> CreateMemoryReplayAsync(IModelProvider provider, bool matches, bool intelligenceOnly = false, IHookCoordinator? hooks = null, SessionModelPreferences? preferences = null)
+        public static async Task<ConversationScenario> CreateMemoryReplayAsync(IModelProvider provider, bool matches, bool automaticOnly = false, IHookCoordinator? hooks = null, SessionModelPreferences? preferences = null)
         {
             var ct = TestContext.Current.CancellationToken;
             var directory = Path.Combine(Path.GetTempPath(), $"threadsmith-conversation-{Guid.NewGuid():N}");
@@ -49,10 +49,10 @@ public sealed partial class SessionConversationTests
             await artifacts.InitializeAsync(ct);
             var store = new SqliteConversationStore(connectionString, artifacts, sanitizer);
             var evidence = new EvidenceStore(events, sanitizer);
-            var memory = new ConceptMemory { Matches = matches, IntelligenceOnly = intelligenceOnly };
-            if (intelligenceOnly)
+            var memory = new ConceptMemory { Matches = matches, AutomaticOnly = automaticOnly };
+            if (automaticOnly)
             {
-                memory.Entry = memory.Entry with { Ownership = RepositoryMemoryOwnership.Intelligence };
+                memory.Entry = memory.Entry with { AutomaticTurnId = "prior-turn" };
             }
 
             // Share memory retrieval and tool execution through the same test services.
@@ -104,7 +104,6 @@ public sealed partial class SessionConversationTests
                 prompts: TestPromptLoader.Instance,
                 repositoryMemories: memory,
                 repositoryMemoryOptions: memory,
-                repositoryIntelligence: memory,
                 outputClock: clock);
             var dispatcher = new CommandDispatcher([application]);
             var session = await dispatcher.DispatchAsync(new CreateSessionCommand("memory replay"), ct);

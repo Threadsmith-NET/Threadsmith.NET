@@ -183,9 +183,6 @@ public sealed record RepositoryMemoryContextItemProjection
     /// <summary>Immutable category ownership of the assertion.</summary>
     public RepositoryMemoryOwnership Ownership { get; init; }
 
-    /// <summary>Supporting-source provenance captured with the inspected request.</summary>
-    public IReadOnlyList<RepositoryMemorySupport> Supports { get; init; } = [];
-
     /// <summary>Stable repository-memory identifier.</summary>
     public required RepositoryMemoryId Id { get; init; }
 
@@ -479,9 +476,6 @@ public sealed record ContextInspectionProjection
 
     /// <summary>Branch availability and search-window omissions before context admission.</summary>
     public RepositoryMemorySearchDetails? RepositoryMemorySearch { get; init; }
-
-    /// <summary>Independent intelligence recall branch outcomes, including incomplete comparisons.</summary>
-    public RepositoryMemorySearchDetails? RepositoryIntelligenceSearch { get; init; }
 
     /// <summary>Estimated percentage of the selected model context window used.</summary>
     public double ContextPressurePercent { get; init; }

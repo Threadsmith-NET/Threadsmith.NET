@@ -27,10 +27,7 @@ public sealed record RepositoryMemorySearchRequest
     /// <summary>Host instruction epoch expected for this request.</summary>
     public long IntentEpoch { get; init; }
 
-    /// <summary>Host-owned collection whose provisional contents use the shared search implementation.</summary>
-    public RepositoryMemoryCollection? Collection { get; init; }
-
-    /// <summary>Ownership filter applied before qualification and ranking; null searches both for reconciliation.</summary>
+    /// <summary>Ownership filter applied before qualification and ranking; null leaves ownership unfiltered.</summary>
     public RepositoryMemoryOwnership? Ownership { get; init; }
 
     /// <summary>Canonical repository identity.</summary>

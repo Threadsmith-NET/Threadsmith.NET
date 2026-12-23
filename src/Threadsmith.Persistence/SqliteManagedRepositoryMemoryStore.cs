@@ -12,7 +12,6 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
     private readonly string _connectionString;
     private readonly TimeProvider _timeProvider;
     private readonly IRepositoryMemoryTermResolver _termResolver;
-    private RepositoryMemoryCollection? _collection;
 
     /// <summary>Initializes a new instance of the <see cref="SqliteManagedRepositoryMemoryStore"/> class.</summary>
     public SqliteManagedRepositoryMemoryStore(string connectionString, TimeProvider? timeProvider = null, IRepositoryMemoryTermResolver? termResolver = null)
@@ -27,13 +26,11 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
     public async Task<RepositoryMemoryEntry?> GetEntryAsync(string repositoryIdentity, RepositoryMemoryId id, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
-        await using var transaction = connection.BeginTransaction(deferred: _collection is null);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
-        var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], memoryId: id, cancellationToken: cancellationToken);
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, false, cancellationToken);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], memoryId: id, automatic: _automaticCutoff is not null, cutoff: _automaticCutoff, cancellationToken: cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return entries.FirstOrDefault();
     }
 
@@ -42,14 +39,10 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
         cancellationToken.ThrowIfCancellationRequested();
-        if (_collection is not null)
-        {
-            return null;
-        }
-
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var command = CreateCommand(connection, null, "SELECT revision FROM managed_memory_repositories WHERE repository_identity = $repo;", repositoryIdentity);
+        ScopeAutomaticCommand(command, _automaticCutoff is not null);
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     }
 
@@ -84,17 +77,16 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         ArgumentNullException.ThrowIfNull(lexicalTerms);
         ArgumentNullException.ThrowIfNull(lexicalOptions);
         lexicalOptions.Validate();
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
-        await using var transaction = connection.BeginTransaction(deferred: _collection is null);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
+        await using var transaction = connection.BeginTransaction(deferred: true);
         var warnings = new List<string>();
-        var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, warnings, ownership: ownership, cancellationToken: cancellationToken);
+        var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, warnings, ownership: ownership, automatic: _automaticCutoff is not null, cutoff: _automaticCutoff, cancellationToken: cancellationToken);
 
         await using var generation = CreateCommand(connection, transaction, "SELECT revision FROM managed_memory_repositories WHERE repository_identity = $repo;", repositoryIdentity);
+        ScopeAutomaticCommand(generation, _automaticCutoff is not null);
         var revision = Convert.ToInt64(await generation.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-        var matches = await ReadLexicalMatchesAsync(connection, transaction, repositoryIdentity, lexicalTerms, null, cancellationToken);
+        var matches = await ReadLexicalMatchesAsync(connection, transaction, repositoryIdentity, lexicalTerms, null, _automaticCutoff is not null, cancellationToken);
         var snapshot = new RepositoryMemoryReadSnapshot(repositoryIdentity, revision, entries, matches, warnings);
         if (lexicalOptions.FuzzyEnabled)
         {
@@ -105,7 +97,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         var ids = entries.Select(entry => entry.Id).ToHashSet();
         snapshot = snapshot with { LexicalMatches = snapshot.LexicalMatches.Where(match => ids.Contains(match.Id)).ToArray() };
 
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, false, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return snapshot;
     }
 
@@ -118,14 +110,13 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         RepositoryMemoryOptions options,
         CancellationToken cancellationToken = default)
     {
+        EnsureWritableMemoryView();
         ValidateWrite(repositoryIdentity, write, model, embedding, options);
         var hash = ComputeHash(write.Text);
         var now = _timeProvider.GetUtcNow();
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
         var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], cancellationToken: cancellationToken);
         var duplicate = entries.FirstOrDefault(entry => entry.Ownership == write.Ownership && entry.ContentHash == hash && entry.Text == write.Text);
         if (duplicate is not null)
@@ -147,11 +138,8 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         var evicted = await EvictAsync(connection, transaction, repositoryIdentity, [.. entries.Where(entry => entry.Ownership == write.Ownership)], Capacity(options, write.Ownership) - 1, now, cancellationToken);
         var entry = CreateEntry(repositoryIdentity, RepositoryMemoryId.New(), write, hash, now, now, 1, model, embedding);
         await InsertEntryAsync(connection, transaction, entry, cancellationToken: cancellationToken);
-        List<RepositoryMemoryEntry> committed = [entry];
-        await ReadSupportsAsync(connection, transaction, repositoryIdentity, committed, entry.Id, null, cancellationToken);
-        entry = committed[0];
         await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, cancellationToken);
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new RepositoryMemoryWriteResult(RepositoryMemoryWriteStatus.Added, entry, evicted)
         {
             StandingPreferenceCount = entries.Count(candidate => candidate.MemoryType == RepositoryMemoryType.StandingPreference && !evicted.Contains(candidate.Id)) +
@@ -170,14 +158,13 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         RepositoryMemoryOptions options,
         CancellationToken cancellationToken = default)
     {
+        EnsureWritableMemoryView();
         ValidateWrite(repositoryIdentity, write, options);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedRevision);
         var hash = ComputeHash(write.Text);
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
         var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], cancellationToken: cancellationToken);
         var existing = entries.FirstOrDefault(entry => entry.Id == id);
         if (existing is null)
@@ -197,8 +184,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
 
         var sameText = existing.ContentHash == hash && existing.Text == write.Text;
         if (sameText && existing.MemoryType == write.MemoryType && existing.Kind == write.Kind
-            && existing.Concepts.SequenceEqual(write.Concepts, StringComparer.Ordinal)
-            && existing.Supports.SequenceEqual(write.Supports))
+            && existing.Concepts.SequenceEqual(write.Concepts, StringComparer.Ordinal))
         {
             return new RepositoryMemoryWriteResult(RepositoryMemoryWriteStatus.Unchanged, existing, []);
         }
@@ -238,16 +224,12 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             """;
         AddEntryParameters(command, updated);
         await command.ExecuteNonQueryAsync(cancellationToken);
-        await ReplaceConceptsAsync(connection, transaction, updated, cancellationToken);
-        await ReplaceSupportsAsync(connection, transaction, updated, cancellationToken);
-        List<RepositoryMemoryEntry> committed = [updated];
-        await ReadSupportsAsync(connection, transaction, repositoryIdentity, committed, updated.Id, null, cancellationToken);
-        updated = committed[0];
+        await ReplaceConceptsAsync(connection, transaction, updated, false, cancellationToken);
         entries.Remove(existing);
         entries.Add(updated);
         var evicted = await EvictAsync(connection, transaction, repositoryIdentity, [.. entries.Where(entry => entry.Ownership == write.Ownership)], Capacity(options, write.Ownership), _timeProvider.GetUtcNow(), cancellationToken);
         await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, cancellationToken);
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new RepositoryMemoryWriteResult(RepositoryMemoryWriteStatus.Updated, updated, evicted)
         {
             StandingPreferenceCount = entries.Count(candidate => candidate.MemoryType == RepositoryMemoryType.StandingPreference && !evicted.Contains(candidate.Id)),
@@ -257,23 +239,22 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
     /// <inheritdoc />
     public async Task<RepositoryMemoryEntry?> RemoveAsync(string repositoryIdentity, RepositoryMemoryId id, CancellationToken cancellationToken = default)
     {
+        EnsureWritableMemoryView();
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
         var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], memoryId: id, cancellationToken: cancellationToken);
         var existing = entries.FirstOrDefault(entry => entry.Id == id);
         if (existing is null)
         {
-            await CompleteTransactionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return null;
         }
 
         await DeleteEntryAsync(connection, transaction, repositoryIdentity, id, cancellationToken);
         await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, cancellationToken);
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return existing;
     }
 
@@ -285,25 +266,21 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
         ArgumentNullException.ThrowIfNull(options);
+        EnsureWritableMemoryView();
         options.Validate();
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
         var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], cancellationToken: cancellationToken);
         var evicted = new List<RepositoryMemoryId>();
-        foreach (var ownership in Enum.GetValues<RepositoryMemoryOwnership>())
-        {
-            evicted.AddRange(await EvictAsync(connection, transaction, repositoryIdentity, [.. entries.Where(entry => entry.Ownership == ownership)], Capacity(options, ownership), _timeProvider.GetUtcNow(), cancellationToken));
-        }
+        evicted.AddRange(await EvictAsync(connection, transaction, repositoryIdentity, entries, options.MaxNumberOfRepoMemories, _timeProvider.GetUtcNow(), cancellationToken));
 
         if (evicted.Count > 0)
         {
             await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, cancellationToken);
         }
 
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return evicted;
     }
 
@@ -321,18 +298,16 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedContentHash);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedRevision);
         ValidateEmbedding(model, embedding);
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
-        var attached = await AttachStoredEmbeddingAsync(connection, transaction, repositoryIdentity, id, expectedRevision, expectedContentHash, model.SpaceId, model.Dimensions, embedding.Vector, cancellationToken);
+        var attached = await AttachStoredEmbeddingAsync(connection, transaction, repositoryIdentity, id, expectedRevision, expectedContentHash, model.SpaceId, model.Dimensions, embedding.Vector, _automaticCutoff is not null, cancellationToken);
         if (attached)
         {
-            await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, cancellationToken);
+            await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, _automaticCutoff is not null, cancellationToken);
         }
 
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return attached;
     }
 
@@ -345,12 +320,11 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
         ArgumentNullException.ThrowIfNull(inclusions);
+        EnsureWritableMemoryView();
         var now = _timeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        await ApplyCollectionAsync(connection, transaction, cancellationToken);
         foreach (var inclusion in inclusions.Distinct())
         {
             await using var command = connection.CreateCommand();
@@ -371,14 +345,14 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await CompleteTransactionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task PruneInclusionsAsync(string repositoryIdentity, RunId runId, CancellationToken cancellationToken = default)
     {
+        EnsureWritableMemoryView();
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
-        using var collectionLease = await EnterCollectionAsync(repositoryIdentity, cancellationToken);
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var command = CreateCommand(connection, null, "DELETE FROM managed_memory_inclusions WHERE repository_identity = $repo AND run_id = $run;", repositoryIdentity);
@@ -433,24 +407,9 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             throw new ArgumentException("Memory origin, type and sensitivity must be host-owned supported values.", nameof(write));
         }
 
-        if (!Enum.IsDefined(write.Ownership)
-            || (write.Ownership == RepositoryMemoryOwnership.Intelligence && write.MemoryType != RepositoryMemoryType.Situational)
-            || (write.Ownership == RepositoryMemoryOwnership.Ordinary && write.Supports.Count != 0))
+        if (write.Ownership != RepositoryMemoryOwnership.Ordinary)
         {
-            throw new ArgumentException("Memory ownership and provenance are inconsistent.", nameof(write));
-        }
-
-        var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (var support in write.Supports)
-        {
-            if (string.IsNullOrWhiteSpace(support.Path) || support.Path.Contains('\\') || support.Path.Contains(':')
-                || support.Path.Any(char.IsControl) || support.Path.Split('/').Any(segment => segment is "" or "." or "..")
-                || RepositoryObservationPaths.IsHostStatePath(support.Path)
-                || support.ContentHash.Length != 64 || support.ContentHash.Any(character => !Uri.IsHexDigit(character))
-                || support.ObservedChangeSequence < 0 || !paths.Add(support.Path))
-            {
-                throw new ArgumentException("Primary supports require unique normalized repository-relative paths and complete SHA-256 identities.", nameof(write));
-            }
+            throw new ArgumentException("Curated storage accepts only ordinary memories.", nameof(write));
         }
     }
 
@@ -469,7 +428,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
     }
 
     private static async Task<bool> AttachStoredEmbeddingAsync(
-        SqliteConnection connection, SqliteTransaction transaction, string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, string expectedContentHash, string spaceId, int dimensions, ReadOnlyMemory<float> vector, CancellationToken cancellationToken)
+        SqliteConnection connection, SqliteTransaction transaction, string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, string expectedContentHash, string spaceId, int dimensions, ReadOnlyMemory<float> vector, bool automatic, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -486,12 +445,18 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         command.Parameters.AddWithValue("$embedding", EncodeVector(vector.Span));
         command.Parameters.AddWithValue("$space", spaceId);
         command.Parameters.AddWithValue("$dimensions", dimensions);
+        ScopeAutomaticCommand(command, automatic);
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     private static int Capacity(RepositoryMemoryOptions options, RepositoryMemoryOwnership ownership)
     {
-        return ownership == RepositoryMemoryOwnership.Intelligence ? options.Intelligence.MaximumStoredMemories : options.MaxNumberOfRepoMemories;
+        if (ownership != RepositoryMemoryOwnership.Ordinary)
+        {
+            throw new InvalidOperationException("Only ordinary memories can use curated storage.");
+        }
+
+        return options.MaxNumberOfRepoMemories;
     }
 
     private static RepositoryMemoryEntry CreateEntry(
@@ -509,7 +474,6 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             Kind = write.Kind,
             Concepts = write.Concepts.ToArray(),
             Ownership = write.Ownership,
-            Supports = write.Supports.ToArray(),
             Sensitivity = write.Sensitivity,
             CreatedAt = createdAt,
             UpdatedAt = updatedAt,
@@ -537,7 +501,6 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
             Kind = write.Kind,
             Concepts = write.Concepts.ToArray(),
             Ownership = write.Ownership,
-            Supports = write.Supports.ToArray(),
             Sensitivity = write.Sensitivity,
             UpdatedAt = updatedAt,
             InclusionCount = 0,

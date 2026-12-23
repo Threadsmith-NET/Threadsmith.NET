@@ -11,8 +11,8 @@ public sealed record RepositoryMemoryOptions
     /// <summary>Bounded configuration diagnostics without setting contents.</summary>
     public IReadOnlyList<string> ConfigurationDiagnostics { get; init; } = [];
 
-    /// <summary>Independent ownership, retrieval and collection settings for intelligence.</summary>
-    public RepositoryIntelligenceOptions Intelligence { get; init; } = new();
+    /// <summary>Optional cross-session turn history.</summary>
+    public AutomaticMemoryOptions AutomaticMemory { get; init; } = new();
 
     /// <summary>Displays actually submitted memory content through the shared output projection.</summary>
     public bool ShowMemoryOutput { get; init; } = true;
@@ -85,7 +85,7 @@ public sealed record RepositoryMemoryOptions
     public int MaximumTextCharacters { get; init; } = 2000;
 
     /// <summary>Maximum retrieval query characters.</summary>
-    public int MaximumQueryCharacters { get; init; } = IRepositoryIntelligenceQuery.MaximumQueryCharacters;
+    public int MaximumQueryCharacters { get; init; } = 8000;
 
     /// <summary>Maximum distinct lexical query terms.</summary>
     public int MaximumQueryTerms { get; init; } = 32;
@@ -105,8 +105,8 @@ public sealed record RepositoryMemoryOptions
     /// <summary>Rejects invalid configuration before it affects storage or retrieval.</summary>
     public void Validate()
     {
-        ArgumentNullException.ThrowIfNull(Intelligence);
-        Intelligence.Validate();
+        ArgumentNullException.ThrowIfNull(AutomaticMemory);
+        AutomaticMemory.Validate();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ReconciliationCandidateLimit);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ConceptCandidateLimit);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ReconciliationConceptCandidateLimit);
@@ -182,17 +182,11 @@ public enum RepositoryMemoryType
 /// <summary>Detached repository memory content, usage and compatible embedding metadata.</summary>
 public sealed record RepositoryMemoryEntry
 {
-    /// <summary>Immutable owner of capacity, duplicate detection and collection lifecycle.</summary>
+    /// <summary>Original turn for read-only history, absent on curated memories.</summary>
+    public string? AutomaticTurnId { get; init; }
+
+    /// <summary>Immutable owner of capacity and duplicate detection.</summary>
     public RepositoryMemoryOwnership Ownership { get; init; }
-
-    /// <summary>Primary observed evidence; bookkeeping never changes embedded assertion text.</summary>
-    public IReadOnlyList<RepositoryMemorySupport> Supports { get; init; } = [];
-
-    /// <summary>At least one primary source has changed since collection.</summary>
-    public bool IsDirty => Supports.Any(support => support.IsDirty);
-
-    /// <summary>At least one primary source has incomplete observation coverage.</summary>
-    public bool IsUnknown => Supports.Any(support => support.IsUnknown);
 
     /// <summary>Stable memory identity.</summary>
     public required RepositoryMemoryId Id { get; init; }
@@ -267,9 +261,6 @@ public sealed record RepositoryMemoryWrite
 {
     /// <summary>Host-authorized immutable ownership partition.</summary>
     public RepositoryMemoryOwnership Ownership { get; init; }
-
-    /// <summary>Complete primary-source replacement prepared by the collection owner.</summary>
-    public IReadOnlyList<RepositoryMemorySupport> Supports { get; init; } = [];
 
     /// <summary>Complete sanitized text, with normalized newlines and outer whitespace trimmed.</summary>
     public required string Text { get; init; }
@@ -365,71 +356,8 @@ public sealed record RepositoryMemoryInclusion(RepositoryMemoryId Id, long Revis
 /// <summary>Transactional repository-local persistence independent of inference and provider types.</summary>
 public interface IManagedRepositoryMemoryStore
 {
-    /// <summary>Loads unfinished onboarding independently of published memory retrieval.</summary>
-    Task<RepositoryIntelligenceCheckpoint?> ReadOnboardingCheckpointAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult<RepositoryIntelligenceCheckpoint?>(null);
-    }
-
-    /// <summary>Atomically replaces the last completed onboarding batch without publishing its memories.</summary>
-    Task SaveOnboardingCheckpointAsync(RepositoryIntelligenceCheckpoint checkpoint, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support resumable onboarding.");
-    }
-
-    /// <summary>Atomically removes this repository's intelligence and tracking state while preserving ordinary memories.</summary>
-    Task ResetIntelligenceAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support intelligence reset.");
-    }
-
-    /// <summary>Reads one bounded ordered page of pending paths through a collection checkpoint.</summary>
-    Task<RepositoryIntelligenceChangePage> ReadIntelligenceChangesAsync(string repositoryIdentity, long checkpoint, string? afterPath, int maximumBytes, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support intelligence tracking.");
-    }
-
-    /// <summary>Reads only the scalar observation checkpoint before a collection source read.</summary>
-    async Task<long> GetIntelligenceCheckpointAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        return (await GetIntelligenceStateAsync(repositoryIdentity, cancellationToken)).ChangeSequence;
-    }
-
-    /// <summary>Clears a persisted fault only after explicit recovery established healthy observation.</summary>
-    Task ClearIntelligenceFaultAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support intelligence recovery.");
-    }
-
-    /// <summary>Uses the same store implementation with short rolled-back preparation transactions.</summary>
-    IManagedRepositoryMemoryStore ForCollection(RepositoryMemoryCollection collection)
-    {
-        throw new NotSupportedException("The memory store does not support collection preparation.");
-    }
-
-    /// <summary>Atomically publishes prepared intelligence while retaining concurrent source changes.</summary>
-    Task CommitCollectionAsync(RepositoryMemoryCollection collection, RepositoryMemoryOptions options, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support collection publication.");
-    }
-
-    /// <summary>Resolves background support observations only while their captured change checkpoint is current.</summary>
-    Task ReconcileIntelligenceObservationAsync(string repositoryIdentity, long checkpoint, IReadOnlyList<RepositoryMemorySupport> observations, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support intelligence tracking.");
-    }
-
-    /// <summary>Reads collection state without scanning sources or invoking inference.</summary>
-    Task<RepositoryIntelligenceState> GetIntelligenceStateAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support intelligence tracking.");
-    }
-
-    /// <summary>Atomically records observations and advances retrieval revision only when support metadata changes.</summary>
-    Task RecordIntelligenceChangesAsync(string repositoryIdentity, IReadOnlyList<string> paths, bool observationGap, string? fault = null, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("The memory store does not support intelligence tracking.");
-    }
+    /// <summary>Opaque reference shared only by views of the same physical revision sequence.</summary>
+    object RevisionScope => this;
 
     /// <summary>Reads the retrieval revision without materializing entries; null disables early cache lookup.</summary>
     Task<long?> GetRevisionAsync(string repositoryIdentity, CancellationToken cancellationToken = default)

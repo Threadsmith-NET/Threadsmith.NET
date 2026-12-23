@@ -19,6 +19,18 @@ public interface IRepositoryMemoryListSurface
     {
         return ShowRepositoryMemoriesAsync(snapshot, cancellationToken);
     }
+
+    /// <summary>Also permits deletion of automatic history after explicit frontend confirmation.</summary>
+    Task ManageRepositoryMemoriesAsync(
+        RepositoryMemoryListSnapshot snapshot,
+        Func<RepositoryMemoryListItem, string?, CancellationToken, Task<RepositoryMemoryListSnapshot>> change,
+        Func<RepositoryMemoryType, RepositoryMemoryOwnership, string, CancellationToken, Task<RepositoryMemoryListSnapshot>> add,
+        Func<CancellationToken, Task<RepositoryMemoryListSnapshot>>? clearAutomaticHistory,
+        Func<AutomaticHistoryCursor, CancellationToken, Task<AutomaticMemoryHistorySnapshot>>? loadHistoryPage,
+        CancellationToken cancellationToken = default)
+    {
+        return ManageRepositoryMemoriesAsync(snapshot, change, add, cancellationToken);
+    }
 }
 
 /// <summary>Optional retained statistics browser whose storage requests remain host-owned.</summary>

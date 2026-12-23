@@ -9,7 +9,7 @@ public sealed partial class DeployedPromptLoaderTests
 {
     /// <summary>Resolved fallback rebinds all current instructions before estimating the actual request.</summary>
     [Fact]
-    public async Task ContextAssembly_ResolvedFallback_RebuildsPolicyToolDescriptionsAndIntelligenceBeforeAdmission()
+    public async Task ContextAssembly_ResolvedFallback_RebuildsPolicyAndToolDescriptionsBeforeAdmission()
     {
         using var fixture = await OverrideFixture.CreateAsync(sourceAssets: true);
         var secondPolicy = "policy-B" + new string('p', 8192);
@@ -18,7 +18,6 @@ public sealed partial class DeployedPromptLoaderTests
         {
             await fixture.WriteAsync(true, model, PromptFileNames.SystemSystemPrompt, label == "B" ? secondPolicy : "policy-A");
             await fixture.WriteAsync(true, model, PromptFileNames.ToolListFilesDescription, label == "B" ? secondDescription : "tool-A");
-            await fixture.WriteAsync(true, model, PromptFileNames.ContextRepositoryIntelligenceCollection, $"intelligence-{label}");
         }
 
         await fixture.ReloadAsync();
@@ -51,15 +50,12 @@ public sealed partial class DeployedPromptLoaderTests
                     DescriptionResolver = () => fixture.Loader.Get(PromptFileNames.ToolListFilesDescription),
                 },
             ],
-                IntelligenceInstructionResolver = () => fixture.Loader.Get(PromptFileNames.ContextRepositoryIntelligenceCollection),
             },
             TestContext.Current.CancellationToken);
 
         Assert.Equal(fixture.SecondModel, result.ModelResolution?.ProfileId);
         Assert.Contains("policy-B", result.Messages![0].GetModelVisibleContent(), StringComparison.Ordinal);
         Assert.DoesNotContain("policy-A", result.ModelInput, StringComparison.Ordinal);
-        Assert.Contains("intelligence-B", result.ModelInput, StringComparison.Ordinal);
-        Assert.DoesNotContain("intelligence-A", result.ModelInput, StringComparison.Ordinal);
         Assert.True(result.WireEstimate?.NativeToolTokens > 0);
 
         // Rebuild the expected tool inventory and wire estimate from the receiving model's description.

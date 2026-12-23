@@ -415,8 +415,6 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
 
         if (input.Snapshot)
         {
-            var observationCheckpoint = context.Invocation.IntelligenceSourceObserver is { } intelligence && !ToolPathRules.IsWithinScratchpad(path, context.Invocation) && RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, path)
-                ? await intelligence.CaptureSourceCheckpointAsync(Path.GetRelativePath(context.Invocation.RepositoryPath, path).Replace('\\', '/'), cancellationToken) : 0;
             var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
             if (bytes.Length > _limits.ReadFileMaximumBytes)
             {
@@ -449,11 +447,6 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
 
             content = encoding.GetString(bytes, input.SnapshotOffset, end - input.SnapshotOffset);
             var relativePath = GetDisplayPath(path, context.Invocation);
-            if (!ToolPathRules.IsWithinScratchpad(path, context.Invocation) && RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, path))
-            {
-                context.Invocation.IntelligenceSourceObserver?.ObserveSource(Path.GetRelativePath(context.Invocation.RepositoryPath, path).Replace('\\', '/'), digest, observationCheckpoint);
-            }
-
             var snapshot = new ReadFileOutput(relativePath, 1, null, 0, [], false, null, null)
             {
                 Content = content,
@@ -465,8 +458,6 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
         }
 
         // Capture and sanitize the complete text before selecting a bounded line page.
-        var sourceCheckpoint = context.Invocation.IntelligenceSourceObserver is { } intelligenceRun && !ToolPathRules.IsWithinScratchpad(path, context.Invocation) && RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, path)
-            ? await intelligenceRun.CaptureSourceCheckpointAsync(Path.GetRelativePath(context.Invocation.RepositoryPath, path).Replace('\\', '/'), cancellationToken) : 0;
         var sourceBytes = await File.ReadAllBytesAsync(path, cancellationToken);
         await using var sourceStream = new MemoryStream(sourceBytes, writable: false);
         using var sourceReader = new StreamReader(
@@ -504,11 +495,6 @@ public sealed partial class ReadFileTool : Tool<ReadFileInput, ReadFileOutput>
         int? nextStartLine = truncated ? input.StartLine + selected.Count : null;
         var relative = GetDisplayPath(path, context.Invocation);
         var sourceHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sourceBytes));
-        if (!ToolPathRules.IsWithinScratchpad(path, context.Invocation) && RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, path))
-        {
-            context.Invocation.IntelligenceSourceObserver?.ObserveSource(Path.GetRelativePath(context.Invocation.RepositoryPath, path).Replace('\\', '/'), sourceHash, sourceCheckpoint);
-        }
-
         var sourceLocation = endLine is null
             ? $"L{input.StartLine}"
             : $"L{input.StartLine}-L{endLine.Value}";

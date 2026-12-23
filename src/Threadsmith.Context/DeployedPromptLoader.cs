@@ -228,6 +228,12 @@ public sealed class DeployedPromptLoader : IPromptLoader
     }
 
     /// <inheritdoc />
+    public string GetVersion(string promptFileName)
+    {
+        return Resolve(promptFileName).Digest;
+    }
+
+    /// <inheritdoc />
     public string Render(string promptFileName, IReadOnlyDictionary<string, string> tokens)
     {
         ArgumentNullException.ThrowIfNull(tokens);
@@ -314,7 +320,7 @@ public sealed class DeployedPromptLoader : IPromptLoader
             var content = Decode(bytes, definition.FileName);
             ValidateTemplate(definition, content);
             var digest = ComputeDigest(bytes);
-            loaded.Add(definition.FileName, new LoadedPrompt(definition, content));
+            loaded.Add(definition.FileName, new LoadedPrompt(definition, content, digest));
             metadata.Add(new LoadedPromptAssetMetadata
             {
                 FileName = definition.FileName,
@@ -398,13 +404,14 @@ public sealed class DeployedPromptLoader : IPromptLoader
                             var bytes = await ReadPromptBytesAsync(path, definition.FileName, _limits.MaximumFileBytes, cancellationToken);
                             var content = Decode(bytes, definition.FileName);
                             ValidateTemplate(definition, content);
+                            var digest = ComputeDigest(bytes);
                             replacement = new LoadedOverride(
-                                new LoadedPrompt(definition, content),
+                                new LoadedPrompt(definition, content, digest),
                                 new LoadedPromptAssetMetadata
                                 {
                                     FileName = definition.FileName,
                                     Bytes = bytes.Length,
-                                    Digest = ComputeDigest(bytes),
+                                    Digest = digest,
                                 });
                             cache.Files.Add(path, replacement);
                             cache.TotalBytes = checked(cache.TotalBytes + bytes.Length);
@@ -787,7 +794,7 @@ public sealed class DeployedPromptLoader : IPromptLoader
             : throw new ArgumentException("The prompt filename is not declared by the host catalog.", nameof(promptFileName));
     }
 
-    private sealed record LoadedPrompt(PromptAssetDefinition Definition, string Content);
+    private sealed record LoadedPrompt(PromptAssetDefinition Definition, string Content, string Digest);
 
     private sealed record LoadedOverride(LoadedPrompt Prompt, LoadedPromptAssetMetadata Metadata);
 

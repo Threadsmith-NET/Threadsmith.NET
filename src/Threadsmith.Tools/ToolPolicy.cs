@@ -87,14 +87,6 @@ public sealed class DefaultPolicyEngine : IPolicyEngine
             return new ToolPolicyDecision(false, ApprovalLevel.None, "The child assignment does not authorize this tool.");
         }
 
-        if ((tool.Definition.Id == "repository_archeology" && (context.IsChildAgent || context.IntelligenceRun is not null))
-            || !RepositoryIntelligenceToolPolicy.IsAllowed(tool.Definition, context)
-            || (context.IntelligenceRun?.Operation == RepositoryIntelligenceOperation.Archeology
-                && input is MemoriesInput { Action: not "list" }))
-        {
-            return new ToolPolicyDecision(false, ApprovalLevel.None, "Intelligence work permits repository/history reads and host-authorized intelligence memory operations only.");
-        }
-
         var requiredApproval = (tool.Definition.RequiredApproval == ApprovalLevel.User
                 && !(tool.Definition.Id == "run_process" && context.SecurityPolicy is not null))
             || (context.SecurityPolicy?.ReviewTools.Contains(tool.Definition.Id, StringComparer.OrdinalIgnoreCase) ?? false)

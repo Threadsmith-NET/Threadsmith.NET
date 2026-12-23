@@ -2,6 +2,7 @@ namespace Threadsmith.Tui.TuiKit;
 
 using System.Threading.Channels;
 using Threadsmith.Core;
+using Threadsmith.Interaction.Contracts;
 using Threadsmith.Interaction.Presentation;
 using TUIKit;
 using TUIKit.Content;
@@ -14,12 +15,15 @@ internal sealed class RepositoryMemoryModal : Modal
 {
     private readonly TabView _tabs = new();
     private readonly MemoryListView[] _lists;
+    private readonly AutomaticMemoryHistoryView _history;
     private readonly Func<PresentationTextRole, CellStyle> _style;
     private readonly Action _interrupt;
     private readonly Action _toggleMouse;
     private readonly Func<bool> _canHandleMouse;
     private readonly CachedTextRun _title = new();
-    private readonly Channel<(RepositoryMemoryListItem? Item, bool Delete, int Tab)> _changes = Channel.CreateUnbounded<(RepositoryMemoryListItem?, bool, int)>();
+    private readonly Channel<MemoryRequest> _changes = Channel.CreateUnbounded<MemoryRequest>();
+    private bool _confirmClear;
+    private bool _clearSelected;
     private Rect _tabBounds;
     private bool _fits;
     private bool _busy;
@@ -27,8 +31,14 @@ internal sealed class RepositoryMemoryModal : Modal
     /// <summary>Gets whether mutation commands are available.</summary>
     internal bool CanManage { get; init; }
 
-    /// <summary>Gets serialized add, edit and delete requests; a null item requests creation on the specified tab.</summary>
-    internal ChannelReader<(RepositoryMemoryListItem? Item, bool Delete, int Tab)> Changes => _changes.Reader;
+    /// <summary>Gets whether the host permits confirmed automatic history deletion.</summary>
+    internal bool CanClearAutomaticHistory { get; init; }
+
+    /// <summary>Gets serialized ordinary changes, or a confirmed history clear with null item, Delete true, and tab 2.</summary>
+    internal ChannelReader<MemoryRequest> Changes => _changes.Reader;
+
+    /// <summary>One serialized browser action; page navigation cannot authorize a clear.</summary>
+    internal sealed record MemoryRequest(RepositoryMemoryListItem? Item, bool Delete, int Tab, AutomaticHistoryCursor? Cursor = null);
 
     private string? _error;
 
@@ -43,12 +53,14 @@ internal sealed class RepositoryMemoryModal : Modal
         _lists = [
             new("Preferences", snapshot.Entries.Where(item => item.Ownership == RepositoryMemoryOwnership.Ordinary && item.MemoryType == RepositoryMemoryType.StandingPreference).ToArray(), snapshot.Warnings, style),
             new("Situational", snapshot.Entries.Where(item => item.Ownership == RepositoryMemoryOwnership.Ordinary && item.MemoryType == RepositoryMemoryType.Situational).ToArray(), snapshot.Warnings, style),
-            new("Intelligence", snapshot.Entries.Where(item => item.Ownership == RepositoryMemoryOwnership.Intelligence).ToArray(), snapshot.Warnings, style),
         ];
         foreach (var list in _lists)
         {
             _tabs.Add(list.Name, list);
         }
+
+        _history = new AutomaticMemoryHistoryView(snapshot.AutomaticHistory, style);
+        _tabs.Add("Automatic memories", _history);
     }
 
     /// <inheritdoc />
@@ -60,17 +72,55 @@ internal sealed class RepositoryMemoryModal : Modal
             return true;
         }
 
+        // Keep deletion separate from entry navigation, with No selected first.
+        if (_confirmClear)
+        {
+            if (!_fits)
+            {
+                _confirmClear = false;
+                _clearSelected = false;
+                return true;
+            }
+
+            if (key.Code is KeyCode.Left or KeyCode.Right or KeyCode.Tab)
+            {
+                _clearSelected = !_clearSelected;
+            }
+            else if (key.Code is KeyCode.Enter or KeyCode.Escape)
+            {
+                _confirmClear = false;
+                if (key.Code == KeyCode.Enter && _clearSelected)
+                {
+                    _busy = true;
+                    _changes.Writer.TryWrite(new(null, true, 2));
+                }
+            }
+
+            return true;
+        }
+
+        if (_tabs.ActiveIndex == 2 && _fits && key.Code is KeyCode.Insert or KeyCode.Enter or KeyCode.F4 or KeyCode.Delete)
+        {
+            if (CanClearAutomaticHistory && key.Code == KeyCode.Delete)
+            {
+                _confirmClear = true;
+                _clearSelected = false;
+            }
+
+            return true;
+        }
+
         if (CanManage && _fits && key.Code == KeyCode.Insert)
         {
             _busy = true;
-            _changes.Writer.TryWrite((null, false, _tabs.ActiveIndex));
+            _changes.Writer.TryWrite(new(null, false, _tabs.ActiveIndex));
         }
         else if (CanManage && _fits && key.Code is KeyCode.Enter or KeyCode.F4 or KeyCode.Delete)
         {
             if (_lists[_tabs.ActiveIndex].Selected is { } selected)
             {
                 _busy = true;
-                _changes.Writer.TryWrite((selected, key.Code == KeyCode.Delete, _tabs.ActiveIndex));
+                _changes.Writer.TryWrite(new(selected, key.Code == KeyCode.Delete, _tabs.ActiveIndex));
             }
         }
         else if (key.Code == KeyCode.Escape)
@@ -87,7 +137,14 @@ internal sealed class RepositoryMemoryModal : Modal
         }
         else if (_fits && !_tabs.HandleKey(key))
         {
-            _lists[_tabs.ActiveIndex].HandleKey(key);
+            if (_tabs.ActiveIndex == 2)
+            {
+                RequestPage(_history.HandleKey(key));
+            }
+            else
+            {
+                _lists[_tabs.ActiveIndex].HandleKey(key);
+            }
         }
 
         return true;
@@ -99,7 +156,7 @@ internal sealed class RepositoryMemoryModal : Modal
     /// <inheritdoc />
     public override bool HandleMouse(MouseEvent mouse)
     {
-        if (_busy || !_fits || !_canHandleMouse() || mouse.X < _tabBounds.Left || mouse.X >= _tabBounds.Left + _tabBounds.Width
+        if (_busy || _confirmClear || !_fits || !_canHandleMouse() || mouse.X < _tabBounds.Left || mouse.X >= _tabBounds.Left + _tabBounds.Width
             || mouse.Y < _tabBounds.Top || mouse.Y >= _tabBounds.Top + _tabBounds.Height)
         {
             return true;
@@ -107,7 +164,15 @@ internal sealed class RepositoryMemoryModal : Modal
 
         if (mouse.Kind == MouseEventKind.Wheel)
         {
-            _lists[_tabs.ActiveIndex].Scroll(mouse.Button == MouseButton.WheelUp ? -3 : 3);
+            var delta = mouse.Button == MouseButton.WheelUp ? -3 : 3;
+            if (_tabs.ActiveIndex == 2)
+            {
+                RequestPage(_history.Scroll(delta));
+            }
+            else
+            {
+                _lists[_tabs.ActiveIndex].Scroll(delta);
+            }
         }
         else
         {
@@ -124,16 +189,37 @@ internal sealed class RepositoryMemoryModal : Modal
         _fits = view is not null;
         if (view is null)
         {
+            _confirmClear = false;
+            _clearSelected = false;
             return;
         }
 
         var frame = ModalFrame.Bounds(surface.Size, large: true);
         var content = WorkspaceLayout.ModalContent(new Size(frame.Width, frame.Height));
-        var title = _error is null ? $"{(view.Size.Width < 50 ? "Memories" : "Repository memories")} / {_lists[_tabs.ActiveIndex].Name}" : "Error: " + _error;
+        var category = _tabs.ActiveIndex == 2 ? "Automatic memories" : _lists[_tabs.ActiveIndex].Name;
+        var title = _error is null ? $"{(view.Size.Width < 50 ? "Memories" : "Repository memories")} / {category}" : "Error: " + _error;
         var footer = _busy ? "Applying memory change..." : view.Size.Width < 80 ? "Ins: add Enter: edit Del: delete Esc" : "Ins: add  Enter/F4: edit  Del: delete  Tab: category  Up/Down: select  PgUp/PgDn: scroll  F2: IDs  Esc: close";
+        if (_confirmClear)
+        {
+            title = "Clear all automatic history? Ordinary memories stay unchanged.";
+            footer = _clearSelected ? "No  [Yes, clear]  Left/Right: choose  Enter: confirm  Esc: cancel" : "[No]  Yes, clear  Left/Right: choose  Enter: confirm  Esc: cancel";
+        }
+        else if (_tabs.ActiveIndex == 2)
+        {
+            footer = _busy ? "Updating automatic history..." : CanClearAutomaticHistory
+                ? "Read-only  Del: clear all history  Tab: category  PgUp/PgDn: scroll  Esc: close"
+                : "Read-only  Tab: category  PgUp/PgDn: scroll  Esc: close";
+        }
+
         var body = ModalFrame.CreateBody(view, _title, _style, title, string.Empty, string.Empty, footer);
         var bodyBounds = ModalFrame.BodyBounds(view.Size, title, string.Empty, string.Empty, footer);
         _fits = body.Size.Height >= 4;
+        if (!_fits)
+        {
+            _confirmClear = false;
+            _clearSelected = false;
+        }
+
         _tabBounds = new Rect(frame.Left + content.Left, frame.Top + content.Top + bodyBounds.Y, body.Size.Width, body.Size.Height);
         _tabs.ActiveStyle = _style(PresentationTextRole.AgentSelectedTabRole);
         _tabs.InactiveStyle = _style(PresentationTextRole.AgentNotSelectedTabRole);
@@ -144,17 +230,31 @@ internal sealed class RepositoryMemoryModal : Modal
     }
 
     /// <summary>Reconciles host results without losing the active tab.</summary>
-    internal void CompleteChange(RepositoryMemoryListSnapshot? snapshot, string? error = null)
+    internal void CompleteChange(RepositoryMemoryListSnapshot? snapshot, string? error = null, AutomaticMemoryHistorySnapshot? page = null, bool atEnd = false)
     {
+        // Paging replaces only the automatic tab, leaving ordinary selection intact.
         _busy = false;
+        _error = error;
+        if (page is not null)
+        {
+            _history.Update(page, atEnd);
+        }
+
+        // Mutations refresh the full browser snapshot.
         if (snapshot is not null)
         {
             _lists[0].Update(snapshot.Entries.Where(item => item.Ownership == RepositoryMemoryOwnership.Ordinary && item.MemoryType == RepositoryMemoryType.StandingPreference).ToArray(), snapshot.Warnings);
             _lists[1].Update(snapshot.Entries.Where(item => item.Ownership == RepositoryMemoryOwnership.Ordinary && item.MemoryType == RepositoryMemoryType.Situational).ToArray(), snapshot.Warnings);
-            _lists[2].Update(snapshot.Entries.Where(item => item.Ownership == RepositoryMemoryOwnership.Intelligence).ToArray(), snapshot.Warnings);
+            _history.Update(snapshot.AutomaticHistory);
         }
+    }
 
-        _error = error;
+    private void RequestPage(AutomaticHistoryCursor? cursor)
+    {
+        if (cursor is not null)
+        {
+            _busy = _changes.Writer.TryWrite(new(null, false, 2, cursor));
+        }
     }
 
     private sealed class MemoryListView : IWidget

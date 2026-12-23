@@ -1,7 +1,5 @@
 namespace Threadsmith.Context;
 
-using System.Security.Cryptography;
-using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Core;
@@ -40,27 +38,6 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
     }
 
     /// <inheritdoc />
-    public async Task<RepositoryMemoryOperationResult> ExecuteAsync(
-        RepositoryMemoryOperationRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        if (request.Collection is not null && request.Ownership != RepositoryMemoryOwnership.Intelligence)
-        {
-            throw new InvalidOperationException("Collection may only mutate intelligence memories.");
-        }
-
-        var result = await ExecuteCoreAsync(request, cancellationToken);
-        request.Collection?.Accept(result);
-        if (result.Entry is { } accepted && result.Outcome is "added" or "updated" or "unchanged" or "duplicate")
-        {
-            request.Collection?.CompleteReconciliation(accepted.Text);
-        }
-
-        return result;
-    }
-
-    /// <inheritdoc />
     public Task<long?> GetRevisionAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
     {
         return _store.GetRevisionAsync(repositoryIdentity, cancellationToken);
@@ -95,7 +72,8 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
         return _store.RecordInclusionsAsync(repositoryIdentity, runId, inclusions, cancellationToken);
     }
 
-    private async Task<RepositoryMemoryOperationResult> ExecuteCoreAsync(
+    /// <inheritdoc />
+    public async Task<RepositoryMemoryOperationResult> ExecuteAsync(
         RepositoryMemoryOperationRequest request,
         CancellationToken cancellationToken = default)
     {
@@ -104,7 +82,7 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
         request.Options.Validate();
         cancellationToken.ThrowIfCancellationRequested();
         ValidateArguments(request);
-        var store = request.Collection is null ? _store : _store.ForCollection(request.Collection);
+        var store = _store;
         var snapshot = request.Action == "remove" ? null : await store.GetSnapshotAsync(request.RepositoryIdentity, [], cancellationToken);
         var target = request.Id is { } targetId
             ? snapshot is null ? await store.GetEntryAsync(request.RepositoryIdentity, targetId, cancellationToken) : snapshot.Entries.FirstOrDefault(entry => entry.Id == targetId)
@@ -146,22 +124,10 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
         }
 
         var duplicate = snapshot.Entries.FirstOrDefault(entry => entry.Ownership == request.Ownership && string.Equals(entry.Text, text, StringComparison.Ordinal));
-        if (request.Action == "add" && duplicate is { Ownership: RepositoryMemoryOwnership.Intelligence })
-        {
-            existing = duplicate;
-        }
-
         var kind = request.Kind ?? existing?.Kind ?? ManagedRepositoryMemoryKind.Unspecified;
         var concepts = request.Concepts is null ? existing?.Concepts ?? [] : MemoryConcepts.Normalize(request.Concepts.Select(_sanitizer.Sanitize).ToArray());
         var memoryType = request.MemoryType ?? existing?.MemoryType ?? RepositoryMemoryType.Situational;
-        var supports = request.Supports ?? existing?.Supports ?? [];
-        if (request.Ownership == RepositoryMemoryOwnership.Intelligence && supports.Count == 0
-            && (request.Origin != RepositoryMemoryOrigin.Manual || request.Collection is not null))
-        {
-            throw new ArgumentException("An intelligence assertion requires at least one observed primary support.");
-        }
-
-        if (duplicate is not null && (request.Ownership != RepositoryMemoryOwnership.Intelligence || duplicate.Supports.SequenceEqual(supports))
+        if (duplicate is not null
             && (duplicate.Id != request.Id || (duplicate.MemoryType == memoryType && duplicate.Kind == kind
                 && duplicate.Concepts.SequenceEqual(concepts, StringComparer.Ordinal))))
         {
@@ -173,7 +139,6 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
         {
             Text = text,
             Ownership = request.Ownership,
-            Supports = supports,
             Origin = request.Origin,
             Sensitivity = request.Sensitivity,
             SourceSessionId = request.SourceSessionId,
@@ -208,7 +173,7 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
                 throw new InvalidOperationException("Embedding generation returned an invalid vector. No memory was changed; retry after fixing local embeddings.");
             }
 
-            if (existing is null && (request.Ownership == RepositoryMemoryOwnership.Intelligence ? request.Options.Intelligence.ReconciliationEnabled : request.Options.ReconciliationEnabled))
+            if (existing is null && request.Options.ReconciliationEnabled)
             {
                 var search = _search ?? throw new InvalidOperationException("Memory reconciliation search is unavailable. No memory was added.");
                 result = new RepositoryMemoryWriteResult(RepositoryMemoryWriteStatus.Conflict, null, []);
@@ -220,13 +185,12 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
                         new RepositoryMemorySearchRequest
                         {
                             RepositoryIdentity = request.RepositoryIdentity,
-                            Collection = request.Collection,
                             Query = text,
                             Concepts = concepts,
                             IncludeStandingPreferences = true,
                             PreparedEmbedding = embedding,
                             PreparedEmbeddingSpaceId = model.SpaceId,
-                            Options = request.Ownership == RepositoryMemoryOwnership.Intelligence ? request.Options.Intelligence.Reconciliation : RepositoryMemorySearchOptions.ForReconciliation(request.Options),
+                            Options = RepositoryMemorySearchOptions.ForReconciliation(request.Options),
                         },
                         cancellationToken);
                     searchDetails = matches.SearchDetails;
@@ -237,23 +201,12 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
                             + (overflow is null ? string.Empty : " " + overflow));
                     }
 
-                    var proposalKey = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
-                    {
-                        text,
-                        memoryType,
-                        kind,
-                        concepts,
-                        request.Sensitivity,
-                    })));
-                    var confirmations = request.Collection?.ConfirmReconciliation(proposalKey, text, request.ConfirmDistinctFrom, snapshot.Entries, write)
-                        ?? request.ConfirmDistinctFrom;
-                    var collisions = matches.Selected.Where(candidate => !confirmations.Contains(
+                    var collisions = matches.Selected.Where(candidate => !request.ConfirmDistinctFrom.Contains(
                         new RepositoryMemoryInclusion(candidate.Entry.Id, candidate.Entry.Revision))).Select(candidate => candidate.Entry).ToArray();
                     if (collisions.Length > 0)
                     {
                         return new RepositoryMemoryOperationResult("reconciliationRequired", null, null, collisions, [])
                         {
-                            ReconciliationKey = request.Collection is null ? null : proposalKey,
                             Diagnostics = matches.Diagnostics,
                             SearchDetails = searchDetails,
                         };
@@ -274,25 +227,7 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
             }
         }
 
-        // Merge changed supports through revision-checked update when a concurrent intelligence add becomes a duplicate.
-        if (request.Action == "add" && result is { Status: RepositoryMemoryWriteStatus.Duplicate, Entry: { Ownership: RepositoryMemoryOwnership.Intelligence } concurrent }
-            && request.Supports is not null && !concurrent.Supports.SequenceEqual(request.Supports))
-        {
-            return await ExecuteAsync(
-            request with
-            {
-                Action = "update",
-                Id = concurrent.Id,
-                ExpectedRevision = concurrent.Revision,
-                ConfirmDistinctFrom = [],
-            },
-            cancellationToken);
-        }
-
-        if (request.Collection is null)
-        {
-            LogEvictions(result.EvictedIds);
-        }
+        LogEvictions(result.EvictedIds);
 
         return new RepositoryMemoryOperationResult(
             result.Status.ToString().ToLowerInvariant(), result.Entry?.Id ?? request.Id, result.Entry, [], result.EvictedIds)
@@ -317,17 +252,15 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
 
     private static void ValidateArguments(RepositoryMemoryOperationRequest request)
     {
-        if (!Enum.IsDefined(request.Ownership)
-            || (request.Ownership == RepositoryMemoryOwnership.Intelligence && request.MemoryType == RepositoryMemoryType.StandingPreference)
-            || (request.Ownership == RepositoryMemoryOwnership.Ordinary && request.Supports is { Count: > 0 }))
+        if (request.Ownership != RepositoryMemoryOwnership.Ordinary)
         {
-            throw new ArgumentException("Intelligence ownership cannot be assigned to ordinary preferences or provenance.");
+            throw new ArgumentException("Only ordinary memories can be managed through this service.");
         }
 
         var validType = (request.MemoryType is null || Enum.IsDefined(request.MemoryType.Value))
             && (request.Kind is null || Enum.IsDefined(request.Kind.Value));
         if (request.ExpectedRevision is <= 0 || (request.ExpectedRevision is not null && request.Action != "update")
-            || request.ConfirmDistinctFrom.Count > (long)request.Options.MaxNumberOfRepoMemories + request.Options.Intelligence.MaximumStoredMemories
+            || request.ConfirmDistinctFrom.Count > request.Options.MaxNumberOfRepoMemories
             || (request.ConfirmDistinctFrom.Count > 0 && request.Action != "add")
             || request.ConfirmDistinctFrom.Any(item => item.Id.Value == Guid.Empty || item.Revision <= 0))
         {

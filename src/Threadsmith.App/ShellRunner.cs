@@ -6,6 +6,7 @@ using Threadsmith.Cli;
 using Threadsmith.Core;
 using Threadsmith.Execution;
 using Threadsmith.Extensions.Runtime;
+using Threadsmith.Interaction.Contracts;
 using Threadsmith.Interaction.Markdown;
 using Threadsmith.Interaction.Presentation;
 using Threadsmith.Tools;
@@ -125,8 +126,8 @@ internal static class ShellRunner
                     processCancellation.Token);
             }
 
-            // Repository options and intelligence commands require the repository-aware path.
-            if (context.CommandLine.RepositoryOptionsSpecified || request.TrimStart().StartsWith("/intelligence", StringComparison.OrdinalIgnoreCase))
+            // Explicit repository options require the repository-aware path.
+            if (context.CommandLine.RepositoryOptionsSpecified)
             {
                 if (context.CommandLine.RequestArguments.Count > 0)
                 {
@@ -242,16 +243,10 @@ internal static class ShellRunner
                 return;
             }
 
-            // Encode provider and intelligence diagnostic text before terminal delivery.
+            // Encode provider diagnostic text before terminal delivery.
             if (domainEvent is DiagnosticObserved { Code: "ModelProviderBusy" } busy)
             {
                 await output.WriteLineAsync((Environment.NewLine + TerminalControlEncoder.Encode(busy.Message)).AsMemory(), cancellationToken);
-                return;
-            }
-
-            if (domainEvent is DiagnosticObserved diagnostic && diagnostic.Code.StartsWith("intelligence.", StringComparison.Ordinal))
-            {
-                await output.WriteLineAsync((Environment.NewLine + TerminalControlEncoder.Encode($"[{diagnostic.Code}] {diagnostic.Message}")).AsMemory(), cancellationToken);
                 return;
             }
 
@@ -396,6 +391,9 @@ internal static class ShellRunner
 /// <summary>Collects immutable shell dependencies produced by earlier startup phases.</summary>
 internal sealed record ShellRunContext
 {
+    /// <summary>Gets repository-captured history access shared by command surfaces.</summary>
+    internal IAutomaticMemoryHistoryOperations? AutomaticMemoryHistory { get; init; }
+
     /// <summary>Gets the live host-session permission choice, never included in resume commands.</summary>
     internal SessionYoloMode? YoloMode { get; init; }
 

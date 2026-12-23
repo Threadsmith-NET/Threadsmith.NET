@@ -73,7 +73,7 @@ Tools default to three total exact invocations per turn. `run_process` declares 
 
 Exact identity uses the canonical tool ID and the caller's existing tracked argument string. Operational identity ignores concept hints where the tool declares them as hints. Each argument string has its own allowance. Admission records the complete valid batch before dispatch. Failed, denied, timed-out, or subsequently cancelled admitted calls consume allowance. Rejected calls and rejected batches do not. Identical siblings in one response are always invalid. No automatic retry occurs. Every admitted repeat passes normal policy, approval, cancellation, and activity handling.
 
-Parent turns, child executions, and skill procedures retain independent histories. Model continuations and context summaries do not reset them; a new execution does. File reads, native validation, memories, skill invocation, and repository archeology use the shared default of three. Skill lifecycle deduplication still applies.
+Parent turns, child executions, and skill procedures retain independent histories. Model continuations and context summaries do not reset them; a new execution does. File reads, native validation, memories, and skill invocation use the shared default of three. Automatic-memory extraction is background host work, not a model tool call. Skill lifecycle deduplication still applies.
 
 **Limits compose.** To enlarge a result, raise each relevant layer: source-file/read window, service/projection size, then tool serialization size. For MCP, profile request timeouts and response/frame/line limits also apply. For scripts, worker timeout/output and outer tool timeout/output are separate. Model context budgets remain independent; a large tool result can still require compaction. Truncation, existing fallback behavior, or an explicit failure applies at the enforcing layer.
 
@@ -513,14 +513,25 @@ Trusted machine/user/environment configuration. Implementation: `src/Threadsmith
 
 ### `tools:config:memories`
 
-Ordinary configuration; repository rebinding supported. Binding: `src/Threadsmith.Tools/RepositoryMemoryConfiguration.cs`. Recall and reconciliation have independent blocks with the same search settings; see [memory operations](conversation-context.md#reconciliation-and-concept-recall) for the full schema and migration guidance. [Intelligence settings](conversation-context.md#repository-intelligence) use the same search mechanics with separate recall and reconciliation blocks; shared text/query/output/cache bounds still apply.
+Ordinary note settings support repository rebinding. Binding: `src/Threadsmith.Tools/RepositoryMemoryConfiguration.cs`. Ordinary recall and reconciliation use independent blocks with shared search mechanics; see [memory operations](conversation-context.md#reconciliation-and-concept-recall). `AutomaticMemory` settings come only from trusted machine/user/environment configuration, not repository or repository-owned session overrides. Automatic history has separate retention and result limits, with no reconciliation or ordinary storage-capacity limit. See [automatic memory](conversation-context.md#automatic-memory) for the complete configuration.
+
+Use the nested configuration paths in this table. The parser maps them to runtime options; for example, `Recall:MaximumResults` maps to `RepositoryMemoryOptions.MaxRepoMemoriesInContext`, and `AutomaticMemory:Recall:Concepts:Enabled` maps to `AutomaticMemory.Recall.ConceptRecallEnabled`. The sample test uses this trusted parser, compares the complete result with compiled defaults, and checks that each sample leaf rejects an invalid scalar value. Other typed sample sections keep strict unknown-property binding.
 
 | Field | Default | Purpose |
 |---|---:|---|
 | `MaxNumberOfRepoMemories` | `20` | Ordinary memory storage capacity, including standing preferences. |
-| `Intelligence:MaximumStoredMemories` | `20` | Independent intelligence storage capacity. |
-| `Intelligence:Recall:MaximumResults` | `3` | Independent intelligence context limit; zero disables intelligence recall. |
-| `Intelligence:Reconciliation:MaximumResults` | `24` | Intelligence reconciliation result limit. |
+| `AutomaticMemory:Enabled` | `false` | Trusted activation for extraction and recall; cleanup remains active when disabled. |
+| `AutomaticMemory:RetentionDays` | `14` | Positive whole rolling days from original turn completion, across sessions. |
+| `AutomaticMemory:MaximumSummaryTokens` | `192` | Complete encoder input limit, including boundaries; 1–256. |
+| `AutomaticMemory:TimeoutSeconds` | `60` | Background processing deadline; 1–3600 seconds. |
+| `AutomaticMemory:DisplayWhenIdle` | `true` | Permit full summary output when idle. TUIKit evaluation and recording toasts are independent of this setting. |
+| `AutomaticMemory:Recall:MaximumResults` | `5` | Independent history context limit; zero disables recall, not extraction. |
+| `AutomaticMemory:Recall:SemanticMinimum` | `0.47` | Strict finite cosine minimum in `[-1,1]`. |
+| `AutomaticMemory:Recall:RerankerEnabled` | `false` | Optional shared reranker; final history order remains chronological. |
+| `AutomaticMemory:Recall:RerankerCandidateLimit` | `32` | Positive window over newest qualified candidates. |
+| `AutomaticMemory:Recall:Concepts:Enabled` / `CandidateLimit` | `true` / `16` | Shared concept controls; no semantic bypass. |
+| `AutomaticMemory:Recall:Fuzzy:Enabled` / `MaximumDistance` | `false` / `1` | Shared text/concept spelling controls. |
+| `AutomaticMemory:Recall:Lexical:MaximumExpansionsPerTerm` / `MaximumExpansions` | `3` / `16` | Shared lexical expansion bounds. |
 | `standingPreferenceWarningThreshold` | `3` | Warning threshold for committed standing preferences. |
 | `MaximumTextCharacters` | `2000` | Complete sanitized memory text limit. |
 | `MaximumQueryTerms` | `32` | Shared lexical query-term bound. |

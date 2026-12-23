@@ -75,6 +75,7 @@ public sealed partial class InteractionCoordinator
     private readonly SemaphoreSlim _modalGate = new(1, 1);
     private readonly IFrontendCommandContribution? _frontendCommands;
     private readonly SemanticStartupProgress? _semanticStartupProgress;
+    private readonly IAutomaticMemoryHistoryOperations? _automaticMemoryHistory;
 
     /// <summary>Initializes a new instance of the <see cref="InteractionCoordinator" /> class.</summary>
     /// <param name="presenter">Command and projection adapter.</param>
@@ -106,6 +107,7 @@ public sealed partial class InteractionCoordinator
     /// <param name="semanticStartupProgress">Transient startup timings owned by semantic operations.</param>
     /// <param name="commandPolicies">Host-owned scoped command approval adapter.</param>
     /// <param name="startupSessionId">Exact durable session to resume instead of creating a new session.</param>
+    /// <param name="automaticMemoryHistory">Optional repository history and confirmed clear boundary.</param>
     public InteractionCoordinator(
         InteractionPresenter presenter,
         IDomainEventStream events,
@@ -135,7 +137,8 @@ public sealed partial class InteractionCoordinator
         AgentNameCatalog? agentNames = null,
         SemanticStartupProgress? semanticStartupProgress = null,
         CommandPolicyCoordinator? commandPolicies = null,
-        SessionId? startupSessionId = null)
+        SessionId? startupSessionId = null,
+        IAutomaticMemoryHistoryOperations? automaticMemoryHistory = null)
     {
         ArgumentNullException.ThrowIfNull(presenter);
         ArgumentNullException.ThrowIfNull(events);
@@ -167,6 +170,7 @@ public sealed partial class InteractionCoordinator
         _commandPolicies = commandPolicies;
         _frontendCommands = frontendCommands;
         _semanticStartupProgress = semanticStartupProgress;
+        _automaticMemoryHistory = automaticMemoryHistory;
         _standingPreferenceWarningThreshold = standingPreferenceWarningThreshold;
         _standingPreferenceWarningThresholdProvider = standingPreferenceWarningThresholdProvider;
     }
@@ -738,7 +742,7 @@ public sealed partial class InteractionCoordinator
                                 Disclosure = InteractionEventSegments.CreateDisclosure(domainEvent, eventSegments, transcript.ToolMemorySummary),
                                 SourceDetail = InteractionEventSegments.GetSourceDetail(domainEvent),
                                 EndsWithToolDetailPlaceholder = transcript.EndsWithToolDetailPlaceholder,
-                                WakeIdleInput = domainEvent is DiagnosticObserved { Code: "intelligence.refresh.pending" },
+                                WakeIdleInput = false,
                             });
                         }
                     }
@@ -1014,16 +1018,9 @@ public sealed partial class InteractionCoordinator
                     break;
                 }
 
-                var automaticRefresh = input.Kind == InteractionInputKind.IdleOutputYield;
-                if (automaticRefresh)
+                if (input.Kind == InteractionInputKind.IdleOutputYield)
                 {
-                    var intelligencePath = activeRepository?.Repository?.RepositoryPath ?? snapshot.RepositoryPath;
-                    if (intelligencePath is null || !await _presenter.TakeIntelligenceRefreshAsync(sessionId, intelligencePath, lifetime.Token))
-                    {
-                        continue;
-                    }
-
-                    input = new InteractionInput(true, "/intelligence refresh", lifetime.Token);
+                    continue;
                 }
 
                 if (input.Kind == InteractionInputKind.ContextMap)
@@ -1756,69 +1753,6 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
-                var intelligenceOperation = RepositoryIntelligenceOperation.None;
-                int? intelligenceDepth = null;
-                if (commandText.Equals("/intelligence", StringComparison.OrdinalIgnoreCase)
-                    || commandText.StartsWith("/intelligence ", StringComparison.OrdinalIgnoreCase))
-                {
-                    var argument = commandText.Length == 13 ? "status" : commandText[13..].Trim();
-                    var parts = argument.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-                    var action = parts[0].ToLowerInvariant();
-                    if (action is "enable" or "disable" or "status" or "reset")
-                    {
-                        try
-                        {
-                            var path = activeRepository?.Repository?.RepositoryPath ?? throw new InvalidOperationException("Open a repository first.");
-                            if (action == "reset")
-                            {
-                                var confirmation = await _surface.SelectAsync("Are you sure?", ["No", "Yes"], lifetime.Token);
-                                if (confirmation != 1)
-                                {
-                                    await _surface.WriteAsync("Repository intelligence reset cancelled.\n", PresentationTextRole.Status, lifetime.Token);
-                                    continue;
-                                }
-                            }
-
-                            var status = await _presenter.ManageIntelligenceAsync(
-                                new ManageRepositoryIntelligenceCommand(sessionId, path, action) { ResetConfirmed = action == "reset" }, lifetime.Token);
-                            var description = status.Fault ?? (!status.Onboarded ? "Onboarding required; use /intelligence onboard."
-                                : status.IsEffective ? "Ready." : "Disabled or monitoring is starting.");
-                            await _surface.WriteAsync("Repository intelligence: " + description + "\n", PresentationTextRole.Status, lifetime.Token);
-                        }
-                        catch (Exception exception) when (exception is not OperationCanceledException)
-                        {
-                            await _surface.WriteAsync(FormatStatusError(exception) + "\n", PresentationTextRole.Error, lifetime.Token);
-                        }
-
-                        continue;
-                    }
-
-                    intelligenceOperation = action switch
-                    {
-                        "onboard" => RepositoryIntelligenceOperation.Onboard,
-                        "refresh" => RepositoryIntelligenceOperation.Refresh,
-                        "archeology" when parts.Length == 2 => RepositoryIntelligenceOperation.Archeology,
-                        _ => RepositoryIntelligenceOperation.None,
-                    };
-                    if (intelligenceOperation != RepositoryIntelligenceOperation.None)
-                    {
-                        if (intelligenceOperation == RepositoryIntelligenceOperation.Onboard)
-                        {
-                            try
-                            {
-                                intelligenceDepth = RepositoryIntelligenceDepth.Parse(parts.Length == 2 ? parts[1] : null);
-                            }
-                            catch (ArgumentException exception)
-                            {
-                                await _surface.WriteAsync(FormatStatusError(exception) + "\n", PresentationTextRole.Error, lifetime.Token);
-                                continue;
-                            }
-                        }
-
-                        submittedText = action == "archeology" ? parts[1] : $"{action} repository intelligence.";
-                    }
-                }
-
                 if (TryGetCommandArgument(commandText, "/goal", out var goalArgument))
                 {
                     if (!await HandleGoalCommandAsync(sessionId, goalArgument, lifetime.Token))
@@ -1828,7 +1762,7 @@ public sealed partial class InteractionCoordinator
 
                     submittedText = "continue";
                 }
-                else if (commandText.StartsWith('/') && intelligenceOperation == RepositoryIntelligenceOperation.None)
+                else if (commandText.StartsWith('/'))
                 {
                     await _surface.WriteAsync(
                         $"Unknown command: {commandText}. Enter /help for commands.\n",
@@ -1845,7 +1779,7 @@ public sealed partial class InteractionCoordinator
                 try
                 {
                     await EnsureCurrentUserUrlConsentAsync(submittedText, operation.Token);
-                    if (!automaticRefresh && _surface.Surface is IAgentWorkspaceSurface workspace)
+                    if (_surface.Surface is IAgentWorkspaceSurface workspace)
                     {
                         await workspace.BeginUserTurnAsync(sessionId, operation.Token);
                     }
@@ -1853,7 +1787,7 @@ public sealed partial class InteractionCoordinator
                     renderedRunCompletion = new TaskCompletionSource<string?>(
                         TaskCreationOptions.RunContinuationsAsynchronously);
                     runCompletionQueued = false;
-                    _ = await controller.SubmitAsync(submittedText, intelligenceOperation, intelligenceDepth, input.Images, operation.Token);
+                    _ = await controller.SubmitAsync(submittedText, input.Images, operation.Token);
                     waitTask = controller.WaitForActiveRunAsync(operation.Token);
                     var awaitingMutationReview = false;
                     var activeInput = _surface.BeginActiveRunInput(_timeProvider);
@@ -3602,6 +3536,10 @@ public sealed partial class InteractionCoordinator
         {
             switch (operation.ToLowerInvariant())
             {
+                case "automatic":
+                    await HandleAutomaticHistoryCommandAsync(repositoryIdentity, remainder, cancellationToken);
+                    return;
+
                 case "remember":
                     var rememberText = remainder.StartsWith("repo ", StringComparison.OrdinalIgnoreCase)
                         ? remainder[5..].Trim()
@@ -3663,13 +3601,27 @@ public sealed partial class InteractionCoordinator
                             var refreshed = await _presenter.ListRepositoryMemoryAsync(sessionId, repositoryIdentity, token);
                             return new RepositoryMemoryListSnapshot(
                                 refreshed.Entries.Select(entry => new RepositoryMemoryListItem(entry.Id, entry.Text, entry.Origin, entry.MemoryType, entry.Ownership) { Revision = entry.Revision }).ToArray(),
-                                refreshed.Warnings.ToArray());
+                                refreshed.Warnings.ToArray())
+                            {
+                                AutomaticHistory = _automaticMemoryHistory is null ? null : await _automaticMemoryHistory.LoadAsync(repositoryIdentity, null, token),
+                            };
                         }
 
+                        async Task<RepositoryMemoryListSnapshot> ClearAutomaticHistoryAsync(CancellationToken token)
+                        {
+                            var operations = _automaticMemoryHistory ?? throw new InvalidOperationException("Automatic history is not available.");
+                            await operations.ClearAsync(repositoryIdentity, confirmed: true, cancellationToken: token);
+                            return await RefreshMemoriesAsync(token);
+                        }
+
+                        Func<CancellationToken, Task<RepositoryMemoryListSnapshot>>? clearHistory = _automaticMemoryHistory is null ? null : ClearAutomaticHistoryAsync;
                         await memorySurface.ManageRepositoryMemoriesAsync(
                             new RepositoryMemoryListSnapshot(
                                 listed.Entries.Select(item => new RepositoryMemoryListItem(item.Id, item.Text, item.Origin, item.MemoryType, item.Ownership) { Revision = item.Revision }).ToArray(),
-                                listed.Warnings.ToArray()),
+                                listed.Warnings.ToArray())
+                            {
+                                AutomaticHistory = _automaticMemoryHistory is null ? null : await _automaticMemoryHistory.LoadAsync(repositoryIdentity, null, cancellationToken),
+                            },
                             async (item, text, token) =>
                             {
                                 if (text is null)
@@ -3699,6 +3651,8 @@ public sealed partial class InteractionCoordinator
 
                                 return await RefreshMemoriesAsync(token);
                             },
+                            clearHistory,
+                            _automaticMemoryHistory is null ? null : (cursor, token) => _automaticMemoryHistory.LoadAsync(repositoryIdentity, cursor, token),
                             cancellationToken);
                     }
                     else

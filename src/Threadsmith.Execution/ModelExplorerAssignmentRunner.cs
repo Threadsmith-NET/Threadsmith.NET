@@ -116,17 +116,6 @@ public sealed class ModelExplorerAssignmentRunnerFactory : IExplorerAssignmentRu
         return CreateCore(parentContext, [], _options, prepared);
     }
 
-    /// <summary>Uses the narrowed snapshot supplied only by the host archeology orchestrator.</summary>
-    internal IAgentAssignmentRunner CreateArcheology(ToolExecutionContext context, IReadOnlyList<ToolRegistration> registrations, DelegateAgentsOptions options)
-    {
-        if (context.Invocation.IsChildAgent || context.Invocation.IntelligenceRun?.Operation != RepositoryIntelligenceOperation.Archeology)
-        {
-            throw new UnauthorizedAccessException("A host-owned archeology scope is required.");
-        }
-
-        return CreateCore(context, registrations, options);
-    }
-
     private IAgentAssignmentRunner CreateCore(
         ToolExecutionContext parentContext,
         IReadOnlyList<ToolRegistration> registrations,

@@ -17,7 +17,7 @@ public sealed class MemoryDisclosureTests
 {
     /// <summary>Tool disclosures hide note bodies until expanded without changing full output.</summary>
     [Theory]
-    [InlineData("repository_intelligence", "matches", "situational", "1 memory recalled")]
+    [InlineData("memories", "matches", "situational", "1 memory recalled")]
     [InlineData("memories", "listed", "situational", "1 memory listed")]
     [InlineData("memories", "reconciliationRequired", "situational", "1 memory to reconcile (not added)")]
     [InlineData("memories", "reconciliationRequired", "standingPreference", "1 memory to reconcile (not added)")]
@@ -28,7 +28,7 @@ public sealed class MemoryDisclosureTests
         {
             Action = reconciliation ? "add" : "list",
             Outcome = outcome,
-            Entries = new[] { new { Id = "candidate-id", Text = "recalled note\nsecond line\u001b[31m", MemoryType = memoryType, Supports = new[] { new { Path = "src/Example.cs" } } } },
+            Entries = new[] { new { Id = "candidate-id", Text = "recalled note\nsecond line\u001b[31m", MemoryType = memoryType } },
             OmittedEntries = 2,
         });
         var started = new ToolInvocationStarted(SessionId.New(), DateTimeOffset.UnixEpoch, ToolInvocationId.New(), toolName, TransientActivityDetail: "proposed note\nsecond line\u001b[31m");
@@ -51,7 +51,6 @@ public sealed class MemoryDisclosureTests
         Assert.DoesNotContain("[-]", Render(view), StringComparison.Ordinal);
         Assert.DoesNotContain("recalled note", screen, StringComparison.Ordinal);
         Assert.DoesNotContain("proposed note", screen, StringComparison.Ordinal);
-        Assert.DoesNotContain("src/Example.cs", screen, StringComparison.Ordinal);
         var fullOutput = string.Concat(TranscriptView.Project(item, 160).Select(segment => segment.Text));
         Assert.Equal(transcript.Text, fullOutput);
         Assert.Contains(reconciliation ? "proposed note" : "recalled note", fullOutput, StringComparison.Ordinal);
@@ -76,10 +75,6 @@ public sealed class MemoryDisclosureTests
         else
         {
             Assert.Contains("Omitted memories: 2", screen, StringComparison.Ordinal);
-            if (toolName == "repository_intelligence")
-            {
-                Assert.Contains("Source: src/Example.cs", screen, StringComparison.Ordinal);
-            }
         }
 
         // Collapse, reflow, and reopen using the expander's new mouse coordinates.
@@ -118,7 +113,6 @@ public sealed class MemoryDisclosureTests
             [
                 ordinaryPreference,
                 ordinaryPreference with { Id = RepositoryMemoryId.New(), MemoryType = RepositoryMemoryType.Situational, Text = "situational note" },
-                ordinaryPreference with { Id = RepositoryMemoryId.New(), Ownership = RepositoryMemoryOwnership.Intelligence, Text = "intelligence note" },
                 ordinaryPreference with { Id = RepositoryMemoryId.New(), MemoryType = RepositoryMemoryType.Situational, Text = "omitted note", Included = false, Rationale = "budget" },
             ]);
         var transcript = new ConversationTranscript(string.Empty);
@@ -127,20 +121,19 @@ public sealed class MemoryDisclosureTests
         var view = new TranscriptView();
         view.Present(new PresentationBatch([item]));
         var screen = Render(view);
-        Assert.Contains("[+] 2 memories recalled; 1 omitted", screen, StringComparison.Ordinal);
+        Assert.Contains("[+] 1 memory recalled; 1 omitted", screen, StringComparison.Ordinal);
         Assert.DoesNotContain("situational note", screen, StringComparison.Ordinal);
         var lines = screen.Split('\n');
         var row = Array.FindIndex(lines, line => line.Contains("[+]", StringComparison.Ordinal));
         Assert.True(row > 0);
         Assert.Equal("MEMORIES: automatic recall - completed", lines[row - 1].Trim());
-        Assert.Equal("   └ [+] 2 memories recalled; 1 omitted", lines[row].TrimEnd());
+        Assert.Equal("   └ [+] 1 memory recalled; 1 omitted", lines[row].TrimEnd());
         Assert.Equal(transcript.Text, string.Concat(TranscriptView.Project(item, 160).Select(segment => segment.Text)));
         Assert.DoesNotContain("MEMORIES:", transcript.Text, StringComparison.Ordinal);
         var column = lines[row].IndexOf("[+]", StringComparison.Ordinal);
         Assert.True(view.HandleMouse(new MouseEvent(MouseEventKind.Press, MouseButton.Left, column, row, KeyModifiers.None, 1)));
         screen = Render(view);
         Assert.Contains("situational note", screen, StringComparison.Ordinal);
-        Assert.Contains("intelligence note", screen, StringComparison.Ordinal);
         Assert.Contains("omitted note", screen, StringComparison.Ordinal);
         Assert.DoesNotContain("hidden preference", screen, StringComparison.Ordinal);
         Assert.Contains("Situational memories", screen, StringComparison.Ordinal);
@@ -149,11 +142,9 @@ public sealed class MemoryDisclosureTests
         Assert.Null(InteractionEventSegments.CreateDisclosure(preferenceOnly, []));
     }
 
-    /// <summary>Each automatically recalled category uses a header followed by an indented disclosure.</summary>
-    [Theory]
-    [InlineData(RepositoryMemoryOwnership.Ordinary)]
-    [InlineData(RepositoryMemoryOwnership.Intelligence)]
-    public void AutomaticRecallUsesBracketedLayoutForEachCategory(RepositoryMemoryOwnership ownership)
+    /// <summary>Automatically recalled memories use a header followed by an indented disclosure.</summary>
+    [Fact]
+    public void AutomaticRecallUsesBracketedLayout()
     {
         var memories = new MemoriesIncluded(
             SessionId.New(),
@@ -164,7 +155,6 @@ public sealed class MemoryDisclosureTests
                 {
                     Id = RepositoryMemoryId.New(),
                     MemoryType = RepositoryMemoryType.Situational,
-                    Ownership = ownership,
                     Text = "category note",
                     Included = true,
                     Rationale = "selected",
@@ -188,7 +178,7 @@ public sealed class MemoryDisclosureTests
         var screen = Render(view);
         Assert.Contains("   │ [-] 1 memory recalled", screen, StringComparison.Ordinal);
         Assert.Contains("category note", screen, StringComparison.Ordinal);
-        Assert.Contains(ownership == RepositoryMemoryOwnership.Intelligence ? "Repository Intelligence" : "Situational memories", screen, StringComparison.Ordinal);
+        Assert.Contains("Situational memories", screen, StringComparison.Ordinal);
         Assert.True(view.HandleKey(KeyEvent.Char(' ')));
         Assert.DoesNotContain("category note", Render(view, 80), StringComparison.Ordinal);
     }
@@ -197,7 +187,7 @@ public sealed class MemoryDisclosureTests
     [Fact]
     public void ZeroRecallIsCountedButFailuresAndMalformedResultsStayUncollapsed()
     {
-        var started = new ToolInvocationStarted(SessionId.New(), DateTimeOffset.UnixEpoch, ToolInvocationId.New(), "repository_intelligence");
+        var started = new ToolInvocationStarted(SessionId.New(), DateTimeOffset.UnixEpoch, ToolInvocationId.New(), "memories");
         var completed = new ToolInvocationCompleted(started.SessionId, started.OccurredAt, started.ToolInvocationId, true, ResultJson: "{\"Outcome\":\"noMatches\",\"Entries\":[]}");
         var transcript = new ConversationTranscript(string.Empty);
         transcript.Apply(started);
@@ -232,7 +222,7 @@ public sealed class MemoryDisclosureTests
             Resolution = "Query unavailable or incomplete; inspect the repository state.",
             Entries = hasEntry ? new[] { new { Id = "partial", Text = "partial note" } } : [],
         });
-        var started = new ToolInvocationStarted(SessionId.New(), DateTimeOffset.UnixEpoch, ToolInvocationId.New(), "repository_intelligence");
+        var started = new ToolInvocationStarted(SessionId.New(), DateTimeOffset.UnixEpoch, ToolInvocationId.New(), "memories");
         var completed = new ToolInvocationCompleted(started.SessionId, started.OccurredAt, started.ToolInvocationId, true, ResultJson: result);
         var transcript = new ConversationTranscript(string.Empty);
         transcript.Apply(started);
@@ -243,7 +233,7 @@ public sealed class MemoryDisclosureTests
         view.Present(new PresentationBatch([item]));
 
         var screen = Render(view);
-        Assert.Contains("TOOLS: repository_intelligence - completed", screen, StringComparison.Ordinal);
+        Assert.Contains("TOOLS: memories - completed", screen, StringComparison.Ordinal);
         Assert.Contains("Outcome: " + outcome, screen, StringComparison.Ordinal);
         Assert.Contains("IsComplete: False", screen, StringComparison.Ordinal);
         Assert.Contains("Query unavailable or incomplete; inspect the repository state.", screen, StringComparison.Ordinal);
@@ -260,7 +250,7 @@ public sealed class MemoryDisclosureTests
     [InlineData(false)]
     public void FittingMemoryDetailsRemainExpandableAtRetentionBoundary(bool byteLimited)
     {
-        const string header = " TOOLS: repository_intelligence - completed · 306ms\n";
+        const string header = " TOOLS: memories - completed · 306ms\n";
         const string details = "   └ recalled note\n";
         const string summary = "1 memory recalled";
         const string expanded = header + "   │ [-] " + summary + "\n" + details;

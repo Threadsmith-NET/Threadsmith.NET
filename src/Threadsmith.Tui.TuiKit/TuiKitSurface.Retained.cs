@@ -40,17 +40,45 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
         Func<RepositoryMemoryType, RepositoryMemoryOwnership, string, CancellationToken, Task<RepositoryMemoryListSnapshot>> add,
         CancellationToken cancellationToken = default)
     {
-        var modal = new RepositoryMemoryModal(snapshot, ResolveStyle, _interrupt, () => _app.ToggleMouseCapture(), () => _app.MouseCaptureEnabled) { CanManage = true };
+        return ManageRepositoryMemoriesAsync(snapshot, change, add, null, null, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task ManageRepositoryMemoriesAsync(
+        RepositoryMemoryListSnapshot snapshot,
+        Func<RepositoryMemoryListItem, string?, CancellationToken, Task<RepositoryMemoryListSnapshot>> change,
+        Func<RepositoryMemoryType, RepositoryMemoryOwnership, string, CancellationToken, Task<RepositoryMemoryListSnapshot>> add,
+        Func<CancellationToken, Task<RepositoryMemoryListSnapshot>>? clearAutomaticHistory,
+        Func<AutomaticHistoryCursor, CancellationToken, Task<AutomaticMemoryHistorySnapshot>>? loadHistoryPage,
+        CancellationToken cancellationToken = default)
+    {
+        var modal = new RepositoryMemoryModal(snapshot, ResolveStyle, _interrupt, () => _app.ToggleMouseCapture(), () => _app.MouseCaptureEnabled)
+        {
+            CanManage = true,
+            CanClearAutomaticHistory = clearAutomaticHistory is not null,
+        };
         return RunRetainedActionModalAsync(
             modal,
             modal.Changes,
             async (request, token) =>
         {
             RepositoryMemoryListSnapshot? refreshed = null;
+            AutomaticMemoryHistorySnapshot? page = null;
             string? error = null;
             try
             {
-                if (request.Item is { } item)
+                if (request.Tab == 2)
+                {
+                    if (request.Cursor is { } cursor && loadHistoryPage is not null)
+                    {
+                        page = await loadHistoryPage(cursor, token);
+                    }
+                    else if (request.Delete && clearAutomaticHistory is not null)
+                    {
+                        refreshed = await clearAutomaticHistory(token);
+                    }
+                }
+                else if (request.Item is { } item)
                 {
                     refreshed = request.Delete
                         ? await change(item, null, token)
@@ -59,8 +87,8 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
                 else
                 {
                     var type = request.Tab == 0 ? RepositoryMemoryType.StandingPreference : RepositoryMemoryType.Situational;
-                    var ownership = request.Tab == 2 ? RepositoryMemoryOwnership.Intelligence : RepositoryMemoryOwnership.Ordinary;
-                    var category = request.Tab == 0 ? "Preferences" : request.Tab == 1 ? "Situational" : "Intelligence";
+                    const RepositoryMemoryOwnership ownership = RepositoryMemoryOwnership.Ordinary;
+                    var category = request.Tab == 0 ? "Preferences" : "Situational";
                     refreshed = await EditRepositoryMemoryAsync(string.Empty, "Add memory / " + category, (text, ct) => add(type, ownership, text, ct), token);
                 }
             }
@@ -69,7 +97,7 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
                 error = exception.Message;
             }
 
-            await EnqueueAsync(() => modal.CompleteChange(refreshed, error), token);
+            await EnqueueAsync(() => modal.CompleteChange(refreshed, error, page, request.Cursor?.Newer == true), token);
             return false;
         },
             nested: false,

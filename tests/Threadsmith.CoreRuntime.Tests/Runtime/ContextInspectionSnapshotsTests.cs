@@ -39,7 +39,6 @@ public static class ContextInspectionSnapshotsTests
         Assert.Equal(JsonSerializer.Serialize(original), JsonSerializer.Serialize(copy));
         Assert.Null(copy.RequestUsage);
         Assert.Null(copy.RepositoryMemorySearch);
-        Assert.Null(copy.RepositoryIntelligenceSearch);
         Assert.Null(copy.RepositoryMemoryDispatch);
         Assert.Null(copy.ActiveTurnCompaction);
         Assert.Null(copy.VisibleSourceFrontier);

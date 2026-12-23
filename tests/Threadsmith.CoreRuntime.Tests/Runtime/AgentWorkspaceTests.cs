@@ -334,7 +334,7 @@ public static partial class AgentWorkspaceTests
         await projection.ObserveAsync(new AgentRunLifecycleObserved(session, DateTimeOffset.UnixEpoch, target.DelegationId, target.AssignmentId, target.RunId, AgentRole.Explorer, AgentRunStatus.Running, 1, string.Empty), ct);
         await projection.ObserveAsync(Instructions(target), ct);
         sink.Output.Clear();
-        var started = new ToolInvocationStarted(session, DateTimeOffset.UnixEpoch, ToolInvocationId.New(), "repository_intelligence", target.RunId);
+        var started = new ToolInvocationStarted(session, DateTimeOffset.UnixEpoch, ToolInvocationId.New(), "memories", target.RunId);
         var result = JsonSerializer.Serialize(new
         {
             Outcome = outcome,

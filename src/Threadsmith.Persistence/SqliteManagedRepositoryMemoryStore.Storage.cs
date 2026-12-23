@@ -10,7 +10,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
 {
     /// <summary>Reads detached rows in the caller transaction for CRUD, migration and retrieval.</summary>
     internal static async Task<List<RepositoryMemoryEntry>> ReadEntriesAsync(
-        SqliteConnection connection, SqliteTransaction? transaction, string repositoryIdentity, List<string> warnings, bool includesMemoryType = true, RepositoryMemoryOwnership? ownership = null, RepositoryMemoryId? memoryId = null, CancellationToken cancellationToken = default)
+        SqliteConnection connection, SqliteTransaction? transaction, string repositoryIdentity, List<string> warnings, bool includesMemoryType = true, RepositoryMemoryOwnership? ownership = null, RepositoryMemoryId? memoryId = null, bool automatic = false, DateTimeOffset? cutoff = null, CancellationToken cancellationToken = default)
     {
         await using var command = connection.CreateCommand();
         if (transaction is not null)
@@ -24,7 +24,8 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 SELECT memory_id, text, content_hash, content_revision, origin, memory_type, sensitivity,
                     created_at, updated_at, inclusion_count, last_included_at,
                     source_session_id, source_run_id, source_invocation_id,
-                    embedding, embedding_space_id, embedding_dimensions, embedding_content_hash, embedding_revision, kind, ownership
+                    embedding, embedding_space_id, embedding_dimensions, embedding_content_hash, embedding_revision, kind, ownership,
+                    NULL AS automatic_turn_id
                 FROM managed_memories WHERE repository_identity = $repo ORDER BY created_at, memory_id;
                 """
             : """
@@ -35,6 +36,27 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 FROM managed_memories WHERE repository_identity = $repo ORDER BY created_at, memory_id;
                 """;
         ApplyReadFilters(command, ownership, memoryId);
+        ScopeAutomaticCommand(command, automatic);
+
+        // Read the original turn from provenance in the same snapshot, not from the memory or run ID.
+        if (automatic && includesMemoryType)
+        {
+            command.CommandText = command.CommandText.Replace(
+                "NULL AS automatic_turn_id",
+                """
+                (SELECT p.turn_id FROM automatic_turn_provenance p
+                    WHERE p.repository_identity = automatic_memories.repository_identity
+                        AND p.memory_id = automatic_memories.memory_id) AS automatic_turn_id
+                """,
+                StringComparison.Ordinal);
+        }
+
+        if (cutoff is { } minimum)
+        {
+            command.CommandText = command.CommandText.Replace(" ORDER BY", " AND created_at >= $cutoff ORDER BY", StringComparison.Ordinal);
+            command.Parameters.AddWithValue("$cutoff", minimum.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        }
+
         var entries = new List<RepositoryMemoryEntry>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -88,6 +110,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 SourceSessionId = NullableString(reader, 10 + typeOffset),
                 SourceRunId = NullableString(reader, 11 + typeOffset),
                 SourceInvocationId = NullableString(reader, 12 + typeOffset),
+                AutomaticTurnId = includesMemoryType ? NullableString(reader, 21) : null,
                 Ownership = includesMemoryType ? (RepositoryMemoryOwnership)reader.GetInt32(20) : RepositoryMemoryOwnership.Ordinary,
                 Kind = includesMemoryType ? (ManagedRepositoryMemoryKind)reader.GetInt32(19) : ManagedRepositoryMemoryKind.Unspecified,
                 Embedding = vector,
@@ -104,6 +127,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
         {
             await using var concepts = CreateCommand(connection, transaction, "SELECT memory_id, concept FROM managed_memory_concepts WHERE repository_identity = $repo ORDER BY concept;", repositoryIdentity);
             ApplyReadFilters(concepts, ownership, memoryId);
+            ScopeAutomaticCommand(concepts, automatic);
             await using var conceptReader = await concepts.ExecuteReaderAsync(cancellationToken);
             var byId = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             while (await conceptReader.ReadAsync(cancellationToken))
@@ -125,11 +149,6 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                     entries[index] = entries[index] with { Concepts = values.Order(StringComparer.Ordinal).ToArray() };
                 }
             }
-        }
-
-        if (includesMemoryType)
-        {
-            await ReadSupportsAsync(connection, transaction, repositoryIdentity, entries, memoryId, ownership, cancellationToken);
         }
 
         return entries;
@@ -158,7 +177,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
 
     /// <summary>Inserts content and its complete vector within a caller-owned transaction.</summary>
     internal static async Task InsertEntryAsync(
-        SqliteConnection connection, SqliteTransaction? transaction, RepositoryMemoryEntry entry, bool includesMemoryType = true, CancellationToken cancellationToken = default)
+        SqliteConnection connection, SqliteTransaction? transaction, RepositoryMemoryEntry entry, bool includesMemoryType = true, bool automatic = false, CancellationToken cancellationToken = default)
     {
         await using var command = connection.CreateCommand();
         if (transaction is not null)
@@ -185,17 +204,23 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                     $session, $run, $invocation, 0, NULL, $embedding, $space, $dimensions, $vectorHash, $vectorRevision);
                 """;
         AddEntryParameters(command, entry);
+        ScopeAutomaticCommand(command, automatic);
         await command.ExecuteNonQueryAsync(cancellationToken);
         if (includesMemoryType)
         {
-            await ReplaceConceptsAsync(connection, transaction, entry, cancellationToken);
-            await ReplaceSupportsAsync(connection, transaction, entry, cancellationToken);
+            await ReplaceConceptsAsync(connection, transaction, entry, automatic, cancellationToken);
         }
     }
 
     /// <summary>Invalidates repository ranking caches after content or vector changes.</summary>
-    internal static async Task AdvanceRevisionAsync(
+    internal static Task AdvanceRevisionAsync(
         SqliteConnection connection, SqliteTransaction? transaction, string repositoryIdentity, CancellationToken cancellationToken)
+    {
+        return AdvanceRevisionAsync(connection, transaction, repositoryIdentity, false, cancellationToken);
+    }
+
+    private static async Task AdvanceRevisionAsync(
+        SqliteConnection connection, SqliteTransaction? transaction, string repositoryIdentity, bool automatic, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
         if (transaction is not null)
@@ -208,15 +233,18 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             INSERT INTO managed_memory_repositories(repository_identity, revision) VALUES($repo, 1)
             ON CONFLICT(repository_identity) DO UPDATE SET revision = revision + 1;
             """;
+        ScopeAutomaticCommand(command, automatic);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task ReplaceConceptsAsync(SqliteConnection connection, SqliteTransaction? transaction, RepositoryMemoryEntry entry, CancellationToken cancellationToken)
+    private static async Task ReplaceConceptsAsync(SqliteConnection connection, SqliteTransaction? transaction, RepositoryMemoryEntry entry, bool automatic, CancellationToken cancellationToken)
     {
         await using var command = CreateCommand(connection, transaction, "DELETE FROM managed_memory_concepts WHERE repository_identity = $repo AND memory_id = $id;", entry.RepositoryIdentity);
         command.Parameters.AddWithValue("$id", entry.Id.Value.ToString());
+        ScopeAutomaticCommand(command, automatic);
         await command.ExecuteNonQueryAsync(cancellationToken);
         command.CommandText = "INSERT INTO managed_memory_concepts(repository_identity, memory_id, concept) VALUES($repo, $id, $concept);";
+        ScopeAutomaticCommand(command, automatic);
         var conceptParameter = command.Parameters.Add("$concept", SqliteType.Text);
         foreach (var concept in entry.Concepts)
         {
@@ -240,7 +268,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
     }
 
     private static async Task<IReadOnlyList<RepositoryMemoryLexicalMatch>> ReadLexicalMatchesAsync(
-        SqliteConnection connection, SqliteTransaction transaction, string repositoryIdentity, IReadOnlyList<string> lexicalTerms, IReadOnlyList<MemoryTermMatch>? expansions, CancellationToken cancellationToken)
+        SqliteConnection connection, SqliteTransaction transaction, string repositoryIdentity, IReadOnlyList<string> lexicalTerms, IReadOnlyList<MemoryTermMatch>? expansions, bool automatic, CancellationToken cancellationToken)
     {
         var terms = lexicalTerms.Where(term => !string.IsNullOrWhiteSpace(term)
                 && !term.Any(char.IsControl))
@@ -267,6 +295,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 JOIN managed_memories m ON m.rowid = managed_memories_fts.rowid
                 WHERE managed_memories_fts MATCH $query AND m.repository_identity = $repo;
                 """;
+            ScopeAutomaticCommand(termCommand, automatic);
             termCommand.Parameters.AddWithValue("$query", string.Join(" OR ", group.Select(QuoteTerm)));
             await using var reader = await termCommand.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -301,6 +330,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             WHERE managed_memories_fts MATCH $query AND m.repository_identity = $repo
             ORDER BY bm25(managed_memories_fts), m.memory_id;
             """;
+        ScopeAutomaticCommand(command, automatic);
         command.Parameters.AddWithValue("$query", string.Join(" OR ", groups.SelectMany(group => group).Distinct(StringComparer.Ordinal).Select(QuoteTerm)));
         var matches = new List<RepositoryMemoryLexicalMatch>();
         await using var result = await command.ExecuteReaderAsync(cancellationToken);

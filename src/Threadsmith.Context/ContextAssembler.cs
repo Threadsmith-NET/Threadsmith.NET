@@ -216,11 +216,6 @@ public sealed class ContextAssembler : IContextAssembler
             systemPolicy += Environment.NewLine + skillGuidance;
         }
 
-        if (request.IntelligenceEnabled)
-        {
-            systemPolicy += Environment.NewLine + _prompts.Get(PromptFileNames.SystemRepositoryIntelligenceGuidance);
-        }
-
         ArgumentNullException.ThrowIfNull(request.Task);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Task.Intent);
         using var activity = _activitySource.StartActivity("context.assemble");
@@ -269,8 +264,6 @@ public sealed class ContextAssembler : IContextAssembler
         string[] currentTurnHostContext =
         [
             .. request.CurrentTurnHostContext.Select(_sanitizer.Sanitize),
-            .. request.IntelligenceInstructionResolver is { } resolveIntelligence
-                ? new[] { _sanitizer.Sanitize(resolveIntelligence()) } : [],
         ];
         var additionalMessages = SanitizeAdditionalMessages(request.AdditionalMessages);
         var additionalMessageContent = RenderAdditionalMessages(additionalMessages);
@@ -838,7 +831,6 @@ public sealed class ContextAssembler : IContextAssembler
             RepositoryMemoryItems = repositoryMemory.CreateProjections(),
             ShowMemoryOutput = request.RepositoryMemoryOptions?.ShowMemoryOutput ?? true,
             RepositoryMemorySearch = repositoryMemory.SearchDetails,
-            RepositoryIntelligenceSearch = repositoryMemory.IntelligenceSearchDetails,
             ContextPressurePercent = contextPressurePercent,
             CompactionRecommended = compactionRecommended,
             CompactionRationale = compactionRecommended
@@ -991,8 +983,7 @@ public sealed class ContextAssembler : IContextAssembler
 
                 var submitted = dispatch.Inclusions.ToHashSet();
                 additions = [.. inspection.RepositoryMemoryItems.Where(item => item.Included
-                    && submitted.Contains(new(item.Id, item.Revision)) && displayed.Add(JsonSerializer.Serialize(new { item.Id, item.Revision, item.Text, item.Ownership, item.Supports })))
-                    .Select(item => item with { Supports = item.Supports.ToArray() })];
+                    && submitted.Contains(new(item.Id, item.Revision)) && displayed.Add(JsonSerializer.Serialize(new { item.Id, item.Revision, item.Text, item.Ownership })))];
             }
         }
 
@@ -1153,7 +1144,6 @@ public sealed class ContextAssembler : IContextAssembler
             new RepositoryMemoryRetrievalRequest
             {
                 RepositoryIdentity = repositoryIdentity,
-                IntelligenceEnabled = request.IntelligenceEnabled,
                 UserTurnId = request.RunId,
                 CurrentInstruction = _sanitizer.Sanitize(request.RepositoryMemoryCurrentInstruction ?? conversation.CurrentTurnContent),
                 TaskIntent = task.Intent,
@@ -1183,7 +1173,6 @@ public sealed class ContextAssembler : IContextAssembler
 
         assembly.ConceptResolutionPending = retrieval.ConceptResolutionPending;
         assembly.SearchDetails = retrieval.SearchDetails;
-        assembly.IntelligenceSearchDetails = retrieval.IntelligenceSearchDetails;
         assembly.Reductions.AddRange(retrieval.Diagnostics);
         assembly.Reductions.Add($"Memory query cache reused: {retrieval.QueryEmbeddingCacheHit}; ranking cache reused: {retrieval.RankingCacheHit}.");
         return assembly;
@@ -1640,8 +1629,6 @@ public sealed class ContextAssembler : IContextAssembler
 
         public RepositoryMemorySearchDetails? SearchDetails { get; set; }
 
-        public RepositoryMemorySearchDetails? IntelligenceSearchDetails { get; set; }
-
         private readonly List<(RepositoryMemoryRetrievalCandidate Candidate, int Tokens)> _included = [];
         private readonly List<RepositoryMemoryContextItemProjection> _excluded = [];
         private readonly List<(RepositoryMemoryRetrievalCandidate Candidate, int Tokens)> _standingPreferences = [];
@@ -1692,7 +1679,9 @@ public sealed class ContextAssembler : IContextAssembler
 
         public IReadOnlyList<RepositoryMemoryInclusion> CreateInclusions()
         {
-            return [.. _standingPreferences.Concat(_included).Select(item => new RepositoryMemoryInclusion(item.Candidate.Entry.Id, item.Candidate.Entry.Revision))];
+            return [.. _standingPreferences.Concat(_included)
+                .Where(item => item.Candidate.Entry.AutomaticTurnId is null)
+                .Select(item => new RepositoryMemoryInclusion(item.Candidate.Entry.Id, item.Candidate.Entry.Revision))];
         }
 
         public IReadOnlyList<ModelContextSource> CreateSources(string content)
@@ -1744,9 +1733,24 @@ public sealed class ContextAssembler : IContextAssembler
 
         private string Render(IEnumerable<RepositoryMemoryRetrievalCandidate> candidates)
         {
-            return _guidance + "\n<repository_memory untrusted=\"true\">\n"
-            + string.Join('\n', candidates.Select(candidate => RenderEntry(candidate.Entry)))
-            + "\n</repository_memory>";
+            // Keep historical evidence outside the curated-memory envelope.
+            var entries = candidates.Select(candidate => candidate.Entry).ToArray();
+            var ordinary = entries.Where(entry => entry.AutomaticTurnId is null).ToArray();
+            var automatic = entries.Where(entry => entry.AutomaticTurnId is not null).ToArray();
+            var sections = new List<string>();
+            if (ordinary.Length > 0)
+            {
+                sections.Add("<repository_memory untrusted=\"true\">\n"
+                    + string.Join('\n', ordinary.Select(RenderEntry)) + "\n</repository_memory>");
+            }
+
+            if (automatic.Length > 0)
+            {
+                sections.Add("<automatic_turn_memories untrusted=\"true\">\n"
+                    + string.Join('\n', automatic.Select(RenderEntry)) + "\n</automatic_turn_memories>");
+            }
+
+            return sections.Count == 0 ? string.Empty : _guidance + "\n" + string.Join('\n', sections);
         }
 
         private string RenderStanding(IEnumerable<RepositoryMemoryRetrievalCandidate> candidates)
@@ -1759,15 +1763,12 @@ public sealed class ContextAssembler : IContextAssembler
 
         private static string RenderEntry(RepositoryMemoryEntry entry)
         {
-            var content = $"<memory id=\"{entry.Id.Value:D}\">{Escape(entry.Text)}";
-            if (entry.Ownership == RepositoryMemoryOwnership.Intelligence)
+            if (entry.AutomaticTurnId is { } turnId)
             {
-                content += "\n<primary_supports>\n" + string.Join('\n', entry.Supports.Select(support =>
-                    $"<support path=\"{Escape(support.Path)}\" dirty=\"{support.IsDirty.ToString().ToLowerInvariant()}\" unknown=\"{support.IsUnknown.ToString().ToLowerInvariant()}\" />"))
-                    + "\n</primary_supports>";
+                return $"<summary id=\"{entry.Id.Value:D}\" turn_id=\"{Escape(turnId)}\" timestamp=\"{entry.CreatedAt.ToUniversalTime():O}\" kind=\"{Escape(entry.Kind.ToString().ToLowerInvariant())}\">{Escape(entry.Text)}</summary>";
             }
 
-            return content + "</memory>";
+            return $"<memory id=\"{entry.Id.Value:D}\">{Escape(entry.Text)}</memory>";
         }
 
         private static RepositoryMemoryContextItemProjection CreateProjection(
@@ -1778,12 +1779,12 @@ public sealed class ContextAssembler : IContextAssembler
                 Id = candidate.Entry.Id,
                 Text = candidate.Entry.Text,
                 Ownership = candidate.Entry.Ownership,
-                Supports = candidate.Entry.Supports,
                 Origin = candidate.Entry.Origin,
                 MemoryType = candidate.Entry.MemoryType,
                 Revision = candidate.Entry.Revision,
                 Included = included,
-                Rationale = reason,
+                Rationale = candidate.Entry.AutomaticTurnId is { } turnId
+                    ? $"Automatic turn history ({turnId}, {candidate.Entry.CreatedAt:O}): {reason}" : reason,
                 EstimatedTokens = tokens,
                 Score = candidate.Entry.MemoryType == RepositoryMemoryType.StandingPreference ? null : candidate.Score,
                 LexicalRank = candidate.LexicalRank,

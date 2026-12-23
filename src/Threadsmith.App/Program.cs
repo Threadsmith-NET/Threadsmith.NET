@@ -454,6 +454,7 @@ public static class Program
                     Sanitizer = foundation.Sanitizer,
                     PromptAppendLoader = foundation.PromptAppendLoader,
                     PromptLoader = foundation.PromptLoader,
+                    AutomaticMemoryNotifications = surface,
                     Budget = foundation.Budget,
                 },
                 Persistence = new PersistenceCompositionInputs
@@ -557,6 +558,7 @@ public static class Program
                     Events = foundation.Events,
                     Models = models,
                     Applications = applications,
+                    AutomaticMemoryHistory = applications.AutomaticMemoryHistory,
                     ExtensionHost = extensionHost,
                     ToolStateManager = foundation.ToolStateManager,
                     CodeExploreOutputOptions = foundation.CodeExploreOutputOptions,

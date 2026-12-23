@@ -12,36 +12,29 @@ using Xunit;
 
 public sealed partial class SessionConversationTests
 {
-    /// <summary>Unchanged recall preserves signed reasoning across two refreshes; changed intelligence still rewrites history.</summary>
+    /// <summary>Ordinary and automatic-only recall preserve signed reasoning across two refreshes.</summary>
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task AnthropicConceptContinuation_PreservesReplayUnlessIntelligenceContextChanges(bool matches, bool intelligenceOnly)
+    public async Task AnthropicConceptContinuation_PreservesReplayAcrossRecallChanges(bool matches, bool automaticOnly)
     {
         var ct = TestContext.Current.CancellationToken;
         using var handler = new MemoryReplayHandler { EmitSecondTool = true };
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         var provider = new MemoryReplayProvider(client);
-        await using var scenario = await ConversationScenario.CreateMemoryReplayAsync(provider, matches, intelligenceOnly);
+        await using var scenario = await ConversationScenario.CreateMemoryReplayAsync(provider, matches, automaticOnly);
         var run = await scenario.Dispatcher.DispatchAsync(new SubmitRequestCommand(scenario.SessionId, "Inspect the repository"), ct);
         Assert.True(await scenario.Dispatcher.DispatchAsync(new WaitForRunCommand(run), ct));
 
         Assert.Equal(3, handler.Requests.Count);
-        if (intelligenceOnly && matches)
-        {
-            Assert.True(provider.Requests[1].HistoryRewriteGeneration > provider.Requests[0].HistoryRewriteGeneration);
-        }
-        else
-        {
-            Assert.Equal(provider.Requests[0].HistoryRewriteGeneration, provider.Requests[1].HistoryRewriteGeneration);
-            Assert.Equal(provider.Requests[0].Messages, provider.Requests[1].Messages.Take(provider.Requests[0].Messages.Count));
-        }
+        Assert.Equal(provider.Requests[0].HistoryRewriteGeneration, provider.Requests[1].HistoryRewriteGeneration);
+        Assert.Equal(provider.Requests[0].Messages, provider.Requests[1].Messages.Take(provider.Requests[0].Messages.Count));
 
         Assert.Equal(provider.Requests[1].HistoryRewriteGeneration, provider.Requests[2].HistoryRewriteGeneration);
         Assert.Equal(provider.Requests[1].Messages, provider.Requests[2].Messages.Take(provider.Requests[1].Messages.Count));
-        Assert.Equal(intelligenceOnly && matches ? 1 : 3, provider.RetainedResponses.Count);
+        Assert.Equal(3, provider.RetainedResponses.Count);
 
         // Inspect native signed reasoning separately from the host-owned history projections.
         for (var round = 1; round <= 2; round++)
@@ -49,12 +42,11 @@ public sealed partial class SessionConversationTests
             var thinking = handler.Requests[round].GetProperty("messages").EnumerateArray()
                 .SelectMany(message => message.GetProperty("content").EnumerateArray())
                 .Where(block => block.GetProperty("type").GetString() == "thinking").ToArray();
-            var firstRetainedRound = intelligenceOnly && matches ? 2 : 1;
             Assert.Equal(
-                Enumerable.Range(firstRetainedRound, round - firstRetainedRound + 1).Select(index => $"private-memory-{index}"),
+                Enumerable.Range(1, round).Select(index => $"private-memory-{index}"),
                 thinking.Select(block => block.GetProperty("thinking").GetString()));
             Assert.Equal(
-                Enumerable.Range(firstRetainedRound, round - firstRetainedRound + 1).Select(index => $"signature-{index}"),
+                Enumerable.Range(1, round).Select(index => $"signature-{index}"),
                 thinking.Select(block => block.GetProperty("signature").GetString()));
         }
 
@@ -76,6 +68,8 @@ public sealed partial class SessionConversationTests
             && snapshot.Epoch == request.IntentEpoch && snapshot.RepositoryIdentity == request.RepositoryIdentity);
         Assert.Equal(matches, provider.Requests[1].Messages.Any(message => message.SectionId == "repository-memory"
             && message.GetModelVisibleContent().Contains(memory.Entry.Text, StringComparison.Ordinal)));
+        Assert.Equal(automaticOnly && matches, provider.Requests[1].Messages.Any(message => message.SectionId == "repository-memory"
+            && message.GetModelVisibleContent().Contains("<automatic_turn_memories untrusted=\"true\">", StringComparison.Ordinal)));
     }
 
     /// <summary>Later memory replacement/removal appends a current snapshot without changing prior replay prefixes.</summary>
@@ -112,18 +106,19 @@ public sealed partial class SessionConversationTests
         Assert.Equal(0, memory.SnapshotReads);
     }
 
-    /// <summary>Concepts and admitted memory belong to one ordinary run and reset for the next request.</summary>
+    /// <summary>Concepts and admitted ordinary or automatic memory reset for the next request.</summary>
     [Theory]
-    [InlineData(SituationalConceptFilterMode.Off, true)]
-    [InlineData(SituationalConceptFilterMode.Shadow, true)]
-    [InlineData(SituationalConceptFilterMode.Enforce, false)]
-    public async Task OrdinaryRuns_ResetConceptRecall(SituationalConceptFilterMode mode, bool expansion)
+    [InlineData(SituationalConceptFilterMode.Off, true, false)]
+    [InlineData(SituationalConceptFilterMode.Shadow, true, false)]
+    [InlineData(SituationalConceptFilterMode.Enforce, false, false)]
+    [InlineData(SituationalConceptFilterMode.Off, true, true)]
+    public async Task UserRuns_ResetConceptRecall(SituationalConceptFilterMode mode, bool expansion, bool automaticOnly)
     {
         var ct = TestContext.Current.CancellationToken;
         using var handler = new MemoryReplayHandler();
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         var provider = new MemoryReplayProvider(client);
-        await using var scenario = await ConversationScenario.CreateMemoryReplayAsync(provider, matches: true);
+        await using var scenario = await ConversationScenario.CreateMemoryReplayAsync(provider, matches: true, automaticOnly: automaticOnly);
         scenario.Memory.FilterMode = mode;
         scenario.Memory.ExpansionEnabled = expansion;
         var first = await scenario.Dispatcher.DispatchAsync(new SubmitRequestCommand(scenario.SessionId, "Inspect cancellation"), ct);
@@ -136,6 +131,7 @@ public sealed partial class SessionConversationTests
 
         // Begin a fresh user run without carrying the prior turn's concept evidence.
         var count = memory.Requests.Count;
+        var requestCount = provider.Requests.Count;
         var next = await scenario.Dispatcher.DispatchAsync(new SubmitRequestCommand(scenario.SessionId, "Explain another topic"), ct);
         Assert.True(await scenario.Dispatcher.DispatchAsync(new WaitForRunCommand(next), ct));
         var subsequent = memory.Requests.Skip(count).ToArray();
@@ -146,6 +142,9 @@ public sealed partial class SessionConversationTests
             Assert.Empty(request.RetainedMemories);
             Assert.Empty(request.IntentConcepts?.Concepts ?? []);
         });
+        Assert.All(provider.Requests.Skip(requestCount), request =>
+            Assert.DoesNotContain(request.Messages, message => message.SectionId == "repository-memory"
+                && message.GetModelVisibleContent().Contains(memory.Entry.Text, StringComparison.Ordinal)));
     }
 
     /// <summary>Shadow collects hints without introducing non-baseline retrieval or replay rewrites.</summary>
@@ -379,7 +378,7 @@ public sealed partial class SessionConversationTests
         }
     }
 
-    private sealed class ConceptMemory : IManagedRepositoryMemoryService, IHybridRepositoryMemoryRetriever, IRepositoryMemoryOptionsProvider, IRepositoryIntelligenceStatusProvider
+    private sealed class ConceptMemory : IManagedRepositoryMemoryService, IHybridRepositoryMemoryRetriever, IRepositoryMemoryOptionsProvider
     {
         public bool DirectRevisionAvailable { get; set; } = true;
 
@@ -395,12 +394,7 @@ public sealed partial class SessionConversationTests
 
         public bool Matches { get; set; } = true;
 
-        public bool IntelligenceOnly { get; set; }
-
-        RepositoryIntelligenceStatus IRepositoryIntelligenceStatusProvider.Capture(string repositoryIdentity)
-        {
-            return new() { RepositoryIdentity = repositoryIdentity, Enabled = IntelligenceOnly, Onboarded = IntelligenceOnly };
-        }
+        public bool AutomaticOnly { get; set; }
 
         public RepositoryMemoryEntry Entry { get; set; } = new()
         {
@@ -420,9 +414,13 @@ public sealed partial class SessionConversationTests
         {
             return new()
             {
-                ConceptRecallEnabled = !IntelligenceOnly && ExpansionEnabled,
+                ConceptRecallEnabled = !AutomaticOnly && ExpansionEnabled,
                 SituationalConceptFilterMode = FilterMode,
-                Intelligence = new() { Enabled = IntelligenceOnly },
+                AutomaticMemory = new()
+                {
+                    Enabled = AutomaticOnly,
+                    Recall = new() { ConceptRecallEnabled = ExpansionEnabled },
+                },
             };
         }
 
@@ -531,7 +529,7 @@ public sealed partial class SessionConversationTests
             };
             _inner = _definition.Registration.CreateProvider(new ModelProviderActivationContext
             {
-                TimeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow),
+                TimeProvider = new FakeTimeProvider(),
                 HttpClient = client,
                 Profile = _profile,
                 ResolvedSecret = "test-key",

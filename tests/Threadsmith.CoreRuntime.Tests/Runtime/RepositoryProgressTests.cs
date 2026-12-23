@@ -69,7 +69,7 @@ public static class RepositoryProgressTests
         await using var output = new StringWriter();
         var shell = new HeadlessShell(new CommandDispatcher([handler]), projections, output);
 
-        // Run the ordinary request path, not an intelligence-only command.
+        // Run the ordinary request path with baseline capture.
         var exit = await shell.RunRepositoryRequestAsync(
             "CLI", "repo", RepositoryTrustLevel.TrustedMutation, null, "Edit .gitignore", TestContext.Current.CancellationToken);
 
@@ -88,8 +88,7 @@ public static class RepositoryProgressTests
         ICommandHandler<SelectSolutionCommand, SolutionSelectionResult>,
         ICommandHandler<RecordBaselineCommand, WorkspaceBaseline>,
         ICommandHandler<SubmitRequestCommand, RunId>,
-        ICommandHandler<WaitForRunCommand, bool>,
-        ICommandHandler<TakeRepositoryIntelligenceRefreshCommand, bool>
+        ICommandHandler<WaitForRunCommand, bool>
     {
         private readonly WorkspaceId _workspace = WorkspaceId.New();
         private readonly string? _candidate;
@@ -131,7 +130,7 @@ public static class RepositoryProgressTests
             return new RepositoryOpenResult(
                 _workspace,
                 command.RepositoryPath,
-                new RepositoryTrustState(command.RepositoryPath, command.RequestedTrust, DateTimeOffset.UtcNow),
+                new RepositoryTrustState(command.RepositoryPath, command.RequestedTrust, DateTimeOffset.UnixEpoch),
                 new RepositoryConfigurationSnapshot(null, [], []),
                 null,
                 _candidate is null ? [] : [_candidate])
@@ -151,7 +150,7 @@ public static class RepositoryProgressTests
         {
             Baselines.Add(command);
             SelectedAtCapture = SolutionStarted;
-            return Task.FromResult(new WorkspaceBaseline(_workspace, "repo", DateTimeOffset.UtcNow, []));
+            return Task.FromResult(new WorkspaceBaseline(_workspace, "repo", DateTimeOffset.UnixEpoch, []));
         }
 
         public Task<RunId> HandleAsync(SubmitRequestCommand command, CancellationToken cancellationToken = default)
@@ -163,11 +162,6 @@ public static class RepositoryProgressTests
         public Task<bool> HandleAsync(WaitForRunCommand command, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(true);
-        }
-
-        public Task<bool> HandleAsync(TakeRepositoryIntelligenceRefreshCommand command, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(false);
         }
     }
 }

@@ -290,7 +290,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     ResolveStyle(PresentationTextRole.SelectionHighlight));
 
                 // Paint toasts after suggestions so a flipped list cannot hide toggle feedback.
-                NotificationOverlay.Render(root.CreateView(output), _app.Notifications, _app.NowMilliseconds, ResolveOutputStyle);
+                RenderNotifications(root, output);
             }
 
             // Keep statistics persistence failures visible above the workspace.

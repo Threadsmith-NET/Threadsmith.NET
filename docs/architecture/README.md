@@ -21,6 +21,6 @@ Key governing decisions include the current [.NET 11 STS toolchain baseline](adr
 
 [ADR-56](adr-56-repository-only-approval-policy-preferences.md), as amended for direct editing, defines repository-only persistence for mutation policy selections, with session-only overrides. Plan policy selection is retired.
 
-[ADR-59](adr-59-model-managed-repository-memories.md) defines explicit repository-memory operations, local embeddings, hybrid retrieval, inclusion accounting, and deterministic capacity eviction.
+[ADR-59](adr-59-model-managed-repository-memories.md) defines ordinary repository-memory operations, local embeddings, hybrid retrieval, inclusion accounting, and deterministic capacity eviction. Its [automatic-memory amendment](adr-59-model-managed-repository-memories.md#automatic-memory-amendment) replaces the historical Intelligence amendment with separate turn history, retention, chronological recall, and idle notices.
 
 [ADR-60](adr-60-native-anthropic-provider-and-transient-replay.md) defines native Anthropic discovery, request preparation, independent thinking controls, and private signed tool continuations.

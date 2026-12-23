@@ -117,12 +117,10 @@ internal sealed class ChildAgentModelLoop
         var deliveredEvidenceIds = context.Evidence.Select(item => item.EvidenceId)
             .Concat(capturedById.Keys).ToHashSet();
 
-        // Derive the child tool surface from captured registrations and current feature availability.
+        // Derive the child tool surface from captured registrations and current tool policy.
         capture?.Revalidate(assignment, childToolContext);
         var registrations = (capture is null ? ResolveRegistrations(assignment) : capture.Registrations)
-            .Where(registration => ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, childToolContext))
-            .Where(registration => registration.Implementation is not IRepositoryFeatureTool feature
-                || feature.CaptureAvailability(childToolContext.RepositoryPath).Ready).ToList();
+            .Where(registration => ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, childToolContext)).ToList();
         if (!childToolContext.DenyAllTools
             && childToolContext.AllowedToolIds.Contains(ChildAgentEvidenceTool.ToolId, StringComparer.OrdinalIgnoreCase)
             && !childToolContext.DeniedToolIds.Contains(ChildAgentEvidenceTool.ToolId, StringComparer.OrdinalIgnoreCase)

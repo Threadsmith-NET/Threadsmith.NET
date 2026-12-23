@@ -1,6 +1,5 @@
 namespace Threadsmith.Tools;
 
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -72,10 +71,10 @@ public sealed record ToolStateEntry
     /// <summary>Effective enabled state.</summary>
     public bool Enabled { get; init; }
 
-    /// <summary>Current repository feature readiness or policy reason.</summary>
+    /// <summary>Current tool preference or policy reason.</summary>
     public string? AvailabilityReason { get; init; }
 
-    /// <summary>Stable current readiness classification.</summary>
+    /// <summary>Stable current preference or policy classification.</summary>
     public string? AvailabilityReasonCode { get; init; }
 
     /// <summary>Whether the tool is protected from disablement.</summary>
@@ -90,7 +89,6 @@ public sealed class ToolStateManager : IToolStateManager
 {
     private static readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true };
 
-    private readonly ConcurrentDictionary<string, IRepositoryFeatureTool> _features = new(StringComparer.OrdinalIgnoreCase);
     private readonly SessionPolicyBinding? _policyBinding;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, ToolDefinition> _definitions;
@@ -153,16 +151,6 @@ public sealed class ToolStateManager : IToolStateManager
         _defaultEnabledOverrides = new HashSet<string>(
             configuration.GetSection("tools:defaultEnabledOverrides").Get<string[]>() ?? [],
             StringComparer.OrdinalIgnoreCase);
-    }
-
-    /// <summary>Registers readiness metadata independently of the common tool preference.</summary>
-    public void RegisterFeature(string toolId, IRepositoryFeatureTool tool)
-    {
-        ArgumentNullException.ThrowIfNull(tool);
-        lock (_definitionsGate)
-        {
-            _features[toolId] = tool;
-        }
     }
 
     /// <summary>Reloads effective state and persistence for the active repository.</summary>
@@ -362,7 +350,6 @@ public sealed class ToolStateManager : IToolStateManager
                 .OrderBy(definition => definition.Id, StringComparer.Ordinal)
                 .Select(definition =>
                 {
-                    var availability = GetFeatureAvailability(definition);
                     var policyReason = GetPolicyRestriction(definition.Id);
                     var defaultDisabled = !definition.EnabledByDefault && !IsEnabledCore(definition);
                     return new ToolStateEntry
@@ -372,8 +359,8 @@ public sealed class ToolStateManager : IToolStateManager
                         Category = definition.Category,
                         Source = definition.Source,
                         Enabled = IsEnabledCore(definition),
-                        AvailabilityReason = policyReason ?? availability?.Message ?? (defaultDisabled ? "Disabled by default. Press Space in Tools to enable; ordinary tool policy still applies." : null),
-                        AvailabilityReasonCode = policyReason is not null ? "policy_denied" : availability?.ReasonCode ?? (defaultDisabled ? "default_disabled" : null),
+                        AvailabilityReason = policyReason ?? (defaultDisabled ? "Disabled by default. Press Space in Tools to enable; ordinary tool policy still applies." : null),
+                        AvailabilityReasonCode = policyReason is not null ? "policy_denied" : defaultDisabled ? "default_disabled" : null,
                         Essential = definition.Essential,
                         ConsentRequired = definition.RequiresOutboundConsent
                             && !HasOutboundConsent(definition),
@@ -401,7 +388,6 @@ public sealed class ToolStateManager : IToolStateManager
         lock (_definitionsGate)
         {
             _definitions.Remove(toolId);
-            _features.TryRemove(toolId, out _);
         }
     }
 
@@ -472,18 +458,6 @@ public sealed class ToolStateManager : IToolStateManager
                 ? definition
                 : throw new KeyNotFoundException($"Tool '{toolId}' is not registered.");
         }
-    }
-
-    private RepositoryIntelligenceAvailability? GetFeatureAvailability(ToolDefinition definition)
-    {
-        if (!_features.TryGetValue(definition.Id, out var feature))
-        {
-            return null;
-        }
-
-        var availability = feature.CaptureAvailability(_repositoryRoot);
-        return availability.ReasonCode == "master_disabled" || IsEnabledCore(definition) ? availability
-            : new(false, "policy_denied", "Tool settings deny this capability; shared enablement does not override that denial.");
     }
 
     private bool IsEnabledCore(ToolDefinition definition)

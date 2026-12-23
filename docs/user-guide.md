@@ -291,7 +291,9 @@ After required startup choices, the TUI paints the startup modal before loading 
 | `/hooks [list\|inspect\|enable\|disable\|test\|approve\|revoke\|audit]` | Open the hook checkbox dialog or manage a specific handler. |
 | `/mcp [action] [profile]` | Open the connection checkbox dialog, authenticate eligible profiles, or manage capabilities and identity. See [MCP commands](operations/mcp-connections.md#lifecycle-commands). |
 | `/memory remember [--type standingPreference\|situational] <text>` | Explicitly save a repository note; the default type is situational. |
-| `/memory list` | List current note IDs, types, origins, and text. |
+| `/memory` or `/memory list` | Open the memory modal in TUIKit. Text-only lists show ordinary notes. |
+| `/memory automatic` | Check [automatic memory](#automatic-memory) status and page through retained summaries. |
+| `/memory automatic clear` | Ask for confirmation before clearing **all** automatic history for this repository. Ordinary notes stay intact. |
 | `/memory inspect <id>` | Inspect one note with timestamps, usage, and embedding status; no vector components. |
 | `/memory update <id> [--type standingPreference\|situational] <text>` | Correct the same stable ID; omitted type preserves it. `supersede` is a compatibility alias. |
 | `/memory forget <id>` | Delete current memory content, search state, and usage. |
@@ -401,17 +403,71 @@ You can also manage notes directly:
 /memory forget <memory-id>
 ```
 
-`supersede` is a compatibility alias for `update`: it now corrects the same ID rather than creating an inactive audit copy. `validate`, old category arguments, and validity filters are retired and return migration guidance. Both terminal frontends and headless commands use the same service. Terminal `/memory list` shows each note’s ID, origin, memory type, and text. `/memory inspect <id>` also shows creation/update times, inclusion count, last inclusion, and embedding identity or unavailability. Headless list output includes the entry metadata. Embedding vector components are excluded from headless JSON and terminal output.
+`supersede` is a compatibility alias for `update`: it now corrects the same ID rather than creating an inactive audit copy. `validate`, old category arguments, and validity filters are retired and return migration guidance. Both terminal frontends and headless commands use the same service. In TUIKit, `/memory` and `/memory list` open the memory modal. The **Preferences** and **Situational** tabs show ordinary notes. Use **Insert** to add, **Enter** or **F4** to edit, and **Delete** to remove the selected note. The third tab shows [automatic memory](#automatic-memory), with different deletion rules. `/memory inspect <id>` also shows creation/update times, inclusion count, last inclusion, and embedding identity or unavailability. Headless list output includes the entry metadata. Embedding vector components are excluded from headless JSON and terminal output.
 
 New and updated text must fit `tools:config:memories:maximumTextCharacters` (default 2,000 characters) after sanitization and the local model's 256-token complete sequence limit, including boundary tokens. Shorten an oversized note; Threadsmith never saves full text with an embedding of only its beginning. Exact normalized duplicates return the existing ID, unchanged updates do nothing, and an update duplicating another note reports that note's ID without merging. If another caller changes a note while an update is being prepared, the update reports a conflict; inspect the current note and retry. Case and meaningful interior whitespace are preserved. Removing a note deletes current search/usage state; already transmitted context and historical conversation records remain historical.
 
 Embedding upgrades preserve note IDs, text, content revisions, and usage history. On the next semantic lookup, vectors from an older embedding space are rebuilt locally against the current text. Notes that no longer fit the encoder remain inspectable and lexically searchable through explicit search, but cannot qualify for automatic recall; shorten them with `update` to restore semantic search. The current encoder counts four boundary tokens within its 256-token limit, leaving up to 252 content tokens.
 
-By default, at most twenty notes are stored. Situational notes use the existing zero-to-three relevant-note context limit; standing preferences are always included when memory is enabled in a non-`Stateless` request. They bypass retrieval, reranking, and that cap, reserve required context, and cause a normal request-capacity failure if they cannot fit rather than being silently omitted. Retrieval combines SQLite lexical matches and local semantic similarity, then applies mode, sensitivity, and token budgets. Every automatic situational candidate, including Repository Intelligence, must have a valid compatible embedding with cosine similarity strictly above its configured `Recall:SemanticMinimum` (default `0.47`) before ranking, reranking, and limits. Lexical evidence affects ranking only after admission; lexical and concept matches cannot bypass it. Unavailable semantic scoring returns no automatic situational memories. Standing preferences, explicit search, and reconciliation retain their existing behavior. Unrelated notes need not appear. Standing repository preferences are not echoed automatically in the output window; situational memories and enabled Repository Intelligence may still be shown. Standing preferences remain included in model context and available through explicit context inspection. `/context inspect` separates selection and final budget inclusion from actual-submission receipt outcomes, and reports branch contributions, the effective semantic threshold, query truncation, cache reuse, and fallback. Listing or previewing context does not count as inclusion; repeated tool rounds count once per user turn/content revision.
+By default, at most twenty notes are stored. Situational notes use the existing zero-to-three relevant-note context limit; standing preferences are always included when memory is enabled in a non-`Stateless` request. They bypass retrieval, reranking, and that cap, reserve required context, and cause a normal request-capacity failure if they cannot fit rather than being silently omitted. Retrieval combines SQLite lexical matches and local semantic similarity, then applies mode, sensitivity, and token budgets. Each ordinary situational candidate must have a valid compatible embedding with cosine similarity strictly above `Recall:SemanticMinimum` (default `0.47`) before ranking, reranking, and limits. Automatic history uses a separate threshold and count. Lexical evidence affects ranking only after admission; lexical and concept matches cannot bypass it. Unavailable semantic scoring returns no automatic situational memories. Standing preferences, explicit search, and reconciliation retain their existing behavior. Unrelated notes need not appear. Standing repository preferences are not echoed automatically in the output window; situational memories may still be shown. Automatic append notices use a separate idle-only setting. Standing preferences remain included in model context and available through explicit context inspection. `/context inspect` separates selection and final budget inclusion from actual-submission receipt outcomes, and reports branch contributions, the effective semantic threshold, query truncation, cache reuse, and fallback. Listing or previewing context does not count as inclusion; repeated tool rounds count once per user turn/content revision.
 
-Memory is best-effort recall. At capacity, older/disused notes may be evicted, with the same policy for manual and model notes. Meaningful adds/corrections receive a seven-day recency window when older candidates exist; if all notes are new, the oldest can still be evicted. Put instructions that must always apply in `AGENTS.md`. Routine conversation, approvals, mutations, rollback, and completion do not automatically create notes, and repository edits do not automatically invalidate them.
+Memory is best-effort recall. At capacity, older/disused notes may be evicted, with the same policy for manual and model notes. Meaningful adds/corrections receive a seven-day recency window when older candidates exist; if all notes are new, the oldest can still be evicted. Put instructions that must always apply in `AGENTS.md`. Routine conversation, approvals, mutations, rollback, and completion do not automatically create ordinary notes. Repository edits do not automatically invalidate them.
 
-Configure these memory settings through ordinary machine, user, repository, session, CLI, and `THREADSMITH_` environment layering:
+#### Automatic memory
+
+Automatic memory is **off by default**. When enabled, a separate model request can save a useful conclusion from a successful conversation turn. This sends turn content to the configured model, can add cost, and stores selected summaries locally. Use an ordinary note instead if you need to save specific wording or edit it later.
+
+**Upgrading:** Repository Intelligence and Archeology have been removed. The old `Intelligence.Enabled` setting does not enable automatic memory, and old assertions are not imported. There is no onboarding scan or commit monitor. Ask Threadsmith directly to inspect source or Git history when you need that evidence.
+
+##### Enable and verify
+
+Merge this example into your **user** configuration, `~/.threadsmith/config.json` (`%USERPROFILE%\.threadsmith\config.json` on Windows). If `tools.config.memories` already exists, add only the `AutomaticMemory` property alongside `Recall` and `Reconciliation`. Do not replace your other settings. Only trusted machine, user, or environment settings control automatic memory, not the repository’s `.threadsmith/config.json`.
+
+```json
+{
+  "tools": {
+    "config": {
+      "memories": {
+        "AutomaticMemory": { "Enabled": true }
+      }
+    }
+  }
+}
+```
+
+Restart Threadsmith and run `/memory automatic`. Look for **Automatic memory: Enabled**. An empty history is normal. The command shows stored summaries, not a list of every evaluation. If it says **Disabled**, check the file location and nesting above.
+
+##### What happens after a turn
+
+The evaluator considers the request, mid-turn clarifications, final response, and technical concepts. It can keep **one** decision, constraint, requirement, convention, or finding per turn. For example, “We chose keyset paging because concurrent inserts shifted the results” gives a decision and its reason. “Try keyset paging” is a proposal, not an accepted decision. Most routine edits, progress updates, and test results produce no entry.
+
+You can start typing or submit another turn immediately. Starting a turn does not cancel the previous evaluation. If the next turn finishes first, its evaluation waits in order behind the earlier one. In the active TUIKit session, watch for two separate toasts:
+
+| What you see | What it means |
+|---|---|
+| **Evaluating turn for memory…** | The model is analyzing a turn now. This is not a queue indicator. It disappears when the request ends, even if nothing is saved. |
+| **Automatic memory: Decision recorded** | A new summary was saved. The kind varies. No new entry means no success toast. |
+
+`DisplayWhenIdle` controls only the extra display of the full summary, not either toast. A draft, open modal, or newer turn can suppress that display without preventing storage. Check history if you missed it.
+
+##### Browse and clear history
+
+1. Run `/memory` or `/memory list`. Use **Tab** or **Left/Right** to switch from **Preferences** or **Situational** to **Automatic memories**.
+2. Read the status and count at the top. Entries show the original UTC completion time, kind, summary, and any concepts, newest first. With multiple pages the count is for the current page.
+3. Scroll with **Up/Down** or **Page Up/Page Down**. Scroll past a boundary to load another page. **Home** jumps to the newest entry, **End** to the oldest, and **Esc** closes the modal.
+4. For text output instead, run `/memory automatic` and choose **Show older summaries** when offered, or **Done** to stop.
+
+**Delete clears the whole automatic history, not one entry.** The tab is read-only: you cannot add or edit individual summaries. Press **Delete** there or run `/memory automatic clear`. The confirmation defaults to **No**. Choose **Yes, clear** only to remove all automatic summaries across local sessions of this repository. Ordinary notes are unaffected. Clearing does not disable future collection.
+
+##### Recall and retention
+
+By default, Threadsmith considers the last **14 days** from each turn’s completion and recalls up to **five** relevant summaries, newest first. It can retain the same conclusion from different turns. These are historical records, not instructions; current user directions and source take precedence. Use `/context inspect` to distinguish history that was stored from history included in a request.
+
+Set `AutomaticMemory.Recall.MaximumResults` to `0` to keep recording without recalling. Set `AutomaticMemory.Enabled` to `false` to stop both. Restart after changes. Disabling does not erase history or stop age-based cleanup. See [automatic memory operations](operations/conversation-context.md#automatic-memory) for all settings, privacy, queue limits, and troubleshooting.
+
+#### Ordinary memory configuration
+
+Configure ordinary notes through machine, user, repository, session, CLI, and `THREADSMITH_` environment layering:
 
 ```json
 {
@@ -595,7 +651,7 @@ Cancellation, hook denial, provider failure, invalid output, validation rejectio
 
 Provider cache support and reporting vary. A successful rewrite increments a provider-neutral history generation, and compiled providers receive the complete rebuilt stateless request rather than reusing an incompatible opaque conversation identity. The unchanged stable prefix remains eligible for provider prefix caching. Threadsmith reports cache-read or cache-write tokens only when the provider supplies them; a missing counter is **unavailable**, not zero, and latency alone is never treated as proof of a cache hit.
 
-Outside the active-turn line, `/context inspect` reports logical content tokens, provider-wire input/budget, stable-prefix tokens, tool transport, mode/source, included/omitted messages and memories, hybrid branch scores, query truncation/cache/fallback diagnostics, actual-submission receipt outcomes, and pressure reductions. Retired automatic summary fields remain empty. Headless callers receive the same host-owned inspection projection as stable JSON.
+Outside the active-turn line, `/context inspect` reports logical content tokens, provider-wire input/budget, stable-prefix tokens, tool transport, mode/source, included/omitted messages and memories, hybrid branch scores, query truncation/cache/fallback diagnostics, actual-submission receipt outcomes, and pressure reductions. Legacy conversation snapshot fields remain empty; [automatic turn summaries](#automatic-memory) are separate. Headless callers receive the same host-owned inspection projection as stable JSON.
 
 Configure bounded cross-turn conversation budgets under `context:conversation` in `.threadsmith/config.*`; `.threadsmith/config.example` documents recent-turn, recommendation-pressure, and artifact bounds. Its `compactionPressurePercent` does not alter active-turn tool-continuation compaction, whose trigger is the host-owned 75% boundary. Invalid values fail before model invocation. See [Conversation context operations](operations/conversation-context.md) for continuity defaults, failure behavior, retention, restoration, and headless contracts. See [Cache-optimized context operations](operations/cache-optimized-context.md) for request ordering, instruction confinement, diagnostics, and provider-acceleration safety.
 

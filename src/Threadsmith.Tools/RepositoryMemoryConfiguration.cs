@@ -1,12 +1,9 @@
 namespace Threadsmith.Tools;
 
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using Threadsmith.Core;
 
-/// <summary>Binds ordinary layered memory settings without carrying overrides across repositories.</summary>
+/// <summary>Binds layered ordinary settings and trusted automatic settings without carrying overrides across repositories.</summary>
 public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProvider
 {
     /// <summary>The sole configuration namespace for repository memories.</summary>
@@ -21,7 +18,10 @@ public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProv
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(fallbackConfiguration);
         var identity = RepositoryIdentity.Create(repositoryPath);
-        _fallback = Read(fallbackConfiguration, new RepositoryMemoryOptions());
+        _fallback = Read(fallbackConfiguration, new RepositoryMemoryOptions
+        {
+            AutomaticMemory = ReadAutomaticMemory(fallbackConfiguration, new AutomaticMemoryOptions()),
+        });
         _current = new Snapshot(identity, Read(configuration, _fallback));
     }
 
@@ -29,40 +29,6 @@ public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProv
     public RepositoryMemoryOptions CaptureCurrent()
     {
         return Volatile.Read(ref _current).Options;
-    }
-
-    /// <summary>Persists explicit intelligence activation through the shared repository settings boundary.</summary>
-    public async Task SetIntelligenceEnabledAsync(string repositoryPath, bool enabled, CancellationToken cancellationToken = default)
-    {
-        var identity = RepositoryIdentity.Create(repositoryPath);
-        var current = Capture(identity);
-        var path = Path.Combine(repositoryPath, ".threadsmith", "config.json");
-        await RepositorySettingsCoordinator.UpdateAsync(
-            path,
-            async token =>
-            {
-                var root = File.Exists(path)
-                    ? JsonNode.Parse(await File.ReadAllTextAsync(path, token), new JsonNodeOptions { PropertyNameCaseInsensitive = true }, RepositorySettingsCoordinator.DocumentOptions) as JsonObject
-                        ?? throw new InvalidOperationException("Repository configuration must contain a JSON object.")
-                    : new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true });
-                var section = root;
-                foreach (var key in (SectionName + ":Intelligence").Split(':'))
-                {
-                    if (section[key] is null)
-                    {
-                        section[key] = new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true });
-                    }
-
-                    section = section[key] as JsonObject ?? throw new InvalidOperationException("Memory configuration sections must be JSON objects.");
-                }
-
-                section["Enabled"] = enabled;
-                return new RepositorySettingsUpdate(Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine));
-            },
-            cancellationToken: cancellationToken);
-
-        // Publish the updated immutable snapshot only after repository persistence succeeds.
-        BindRepository(repositoryPath, current with { Intelligence = current.Intelligence with { Enabled = enabled } });
     }
 
     /// <inheritdoc />
@@ -97,7 +63,7 @@ public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProv
     public void BindRepository(string repositoryPath, RepositoryMemoryOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        options.Validate();
+        Validate(options);
         var identity = RepositoryIdentity.Create(repositoryPath);
         Volatile.Write(ref _current, new Snapshot(identity, options));
     }
@@ -112,7 +78,7 @@ public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProv
             }
         }
 
-        foreach (var route in new[] { "Recall", "Reconciliation", "Intelligence:Recall", "Intelligence:Reconciliation" })
+        foreach (var route in new[] { "Recall", "Reconciliation" })
         {
             if (configuration.GetSection($"{SectionName}:{route}:Scoring").Exists())
             {
@@ -131,16 +97,7 @@ public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProv
             SituationalConceptFilterMode = filter,
             ConfigurationDiagnostics = validFilter ? [] : ["Invalid Recall:SituationalConceptFilterMode; using Off."],
             ShowMemoryOutput = configuration.GetValue($"{SectionName}:ShowMemoryOutput", fallback.ShowMemoryOutput),
-            Intelligence = new RepositoryIntelligenceOptions
-            {
-                Enabled = configuration.GetValue($"{SectionName}:Intelligence:Enabled", fallback.Intelligence.Enabled),
-                AutomaticRecallEnabled = configuration.GetValue($"{SectionName}:Intelligence:AutomaticRecallEnabled", fallback.Intelligence.AutomaticRecallEnabled),
-                RefreshOnCommit = configuration.GetValue($"{SectionName}:Intelligence:RefreshOnCommit", fallback.Intelligence.RefreshOnCommit),
-                MaximumStoredMemories = configuration.GetValue($"{SectionName}:Intelligence:MaximumStoredMemories", fallback.Intelligence.MaximumStoredMemories),
-                Recall = ReadSearch(configuration, "Intelligence:Recall", fallback.Intelligence.Recall),
-                ReconciliationEnabled = configuration.GetValue($"{SectionName}:Intelligence:Reconciliation:Enabled", fallback.Intelligence.ReconciliationEnabled),
-                Reconciliation = ReadSearch(configuration, "Intelligence:Reconciliation", fallback.Intelligence.Reconciliation),
-            },
+            AutomaticMemory = fallback.AutomaticMemory,
             Lexical = recallLexical,
             ReconciliationLexical = reconciliationLexical,
             ReconciliationRerankerEnabled = configuration.GetValue($"{SectionName}:Reconciliation:RerankerEnabled", fallback.ReconciliationRerankerEnabled),
@@ -170,8 +127,36 @@ public sealed class RepositoryMemoryConfiguration : IRepositoryMemoryOptionsProv
                 $"{SectionName}:standingPreferenceWarningThreshold",
                 fallback.StandingPreferenceWarningThreshold),
         };
-        options.Validate();
+        Validate(options);
         return options;
+    }
+
+    private static AutomaticMemoryOptions ReadAutomaticMemory(IConfiguration configuration, AutomaticMemoryOptions fallback)
+    {
+        // Reject retired search policy before reading trusted automatic settings.
+        if (configuration.GetSection($"{SectionName}:AutomaticMemory:Recall:Scoring").Exists())
+        {
+            throw new ArgumentException("Memory setting 'AutomaticMemory:Recall:Scoring' has been retired. Remove the Scoring block; baseline hybrid retrieval and optional reranker ordering are the supported policy.");
+        }
+
+        // Keep automatic extraction and recall independent of ordinary memory capacity.
+        return fallback with
+        {
+            Enabled = configuration.GetValue($"{SectionName}:AutomaticMemory:Enabled", fallback.Enabled),
+            RetentionDays = configuration.GetValue($"{SectionName}:AutomaticMemory:RetentionDays", fallback.RetentionDays),
+            MaximumSummaryTokens = configuration.GetValue($"{SectionName}:AutomaticMemory:MaximumSummaryTokens", fallback.MaximumSummaryTokens),
+            TimeoutSeconds = configuration.GetValue($"{SectionName}:AutomaticMemory:TimeoutSeconds", fallback.TimeoutSeconds),
+            DisplayWhenIdle = configuration.GetValue($"{SectionName}:AutomaticMemory:DisplayWhenIdle", fallback.DisplayWhenIdle),
+            Recall = ReadSearch(configuration, "AutomaticMemory:Recall", fallback.Recall),
+        };
+    }
+
+    private static void Validate(RepositoryMemoryOptions options)
+    {
+        options.Validate();
+        ArgumentNullException.ThrowIfNull(options.AutomaticMemory);
+        ArgumentNullException.ThrowIfNull(options.AutomaticMemory.Recall);
+        options.AutomaticMemory.Validate();
     }
 
     private static RepositoryMemoryLexicalOptions ReadLexical(IConfiguration configuration, string scenario, RepositoryMemoryLexicalOptions fallback)

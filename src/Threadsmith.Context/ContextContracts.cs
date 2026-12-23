@@ -323,9 +323,6 @@ public sealed record ContextAssemblyRequest
     /// <summary>Whether host tool enable/deny policy permits automatic memory injection.</summary>
     public bool RepositoryMemoriesEnabled { get; init; } = true;
 
-    /// <summary>Host-confirmed effective intelligence eligibility for this submission.</summary>
-    public bool IntelligenceEnabled { get; init; }
-
     /// <summary>Immutable effective memory limits for the current turn.</summary>
     public RepositoryMemoryOptions? RepositoryMemoryOptions { get; init; }
 
@@ -370,10 +367,6 @@ public sealed record ContextAssemblyRequest
 
     /// <summary>Transient host context visible only to the current assembled request.</summary>
     public IReadOnlyList<string> CurrentTurnHostContext { get; init; } = [];
-
-    /// <summary>Host-only repository intelligence instructions rendered after receiving-model binding.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
-    public Func<string>? IntelligenceInstructionResolver { get; init; }
 
     /// <summary>Request-local host-owned model messages appended to the assembled request.</summary>
     public IReadOnlyList<ModelMessage> AdditionalMessages { get; init; } = [];

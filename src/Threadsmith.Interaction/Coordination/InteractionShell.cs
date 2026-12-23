@@ -95,41 +95,20 @@ public class InteractionPresenter
         string text,
         CancellationToken cancellationToken = default)
     {
-        return SubmitAsync(sessionId, text, RepositoryIntelligenceOperation.None, cancellationToken);
+        return SubmitAsync(sessionId, text, null, cancellationToken);
     }
-
-    /// <summary>Submits explicit intelligence work through ordinary run execution.</summary>
-    public Task<RunId> SubmitAsync(SessionId sessionId, string text, RepositoryIntelligenceOperation operation, CancellationToken cancellationToken = default)
-    {
-        return SubmitAsync(sessionId, text, operation, null, cancellationToken);
-    }
-
-    /// <summary>Submits onboarding depth through the ordinary command boundary.</summary>
-    public Task<RunId> SubmitAsync(SessionId sessionId, string text, RepositoryIntelligenceOperation operation, int? historyDepth, CancellationToken cancellationToken = default) => SubmitAsync(sessionId, text, operation, historyDepth, null, cancellationToken);
 
     /// <summary>Submits image references through the same ordinary foreground lifetime.</summary>
-    public Task<RunId> SubmitAsync(SessionId sessionId, string text, RepositoryIntelligenceOperation operation, int? historyDepth, IReadOnlyList<ImageArtifact>? images, CancellationToken cancellationToken = default)
+    public Task<RunId> SubmitAsync(SessionId sessionId, string text, IReadOnlyList<ImageArtifact>? images, CancellationToken cancellationToken = default)
     {
         return _dispatcher.DispatchAsync(
-            new SubmitRequestCommand(sessionId, text) { IntelligenceOperation = operation, IntelligenceHistoryDepth = historyDepth, Images = images ?? [] },
+            new SubmitRequestCommand(sessionId, text) { Images = images ?? [] },
             cancellationToken);
     }
 
     /// <summary>Reads or changes the session goal through the local command boundary.</summary>
     public Task<SessionGoalResult> ManageGoalAsync(SessionGoalCommand command, CancellationToken cancellationToken = default) =>
         _dispatcher.DispatchAsync(command, cancellationToken);
-
-    /// <summary>Claims coalesced automatic work at the ordinary composer admission boundary.</summary>
-    public Task<bool> TakeIntelligenceRefreshAsync(SessionId sessionId, string repositoryPath, CancellationToken cancellationToken = default)
-    {
-        return _dispatcher.DispatchAsync(new TakeRepositoryIntelligenceRefreshCommand(sessionId, repositoryPath), cancellationToken);
-    }
-
-    /// <summary>Uses the shared command boundary for explicit intelligence state changes.</summary>
-    public Task<RepositoryIntelligenceStatus> ManageIntelligenceAsync(ManageRepositoryIntelligenceCommand command, CancellationToken cancellationToken = default)
-    {
-        return _dispatcher.DispatchAsync(command, cancellationToken);
-    }
 
     /// <summary>Reports or saves the active repository's semantic workload resolver preference.</summary>
     public Task<bool?> WorkloadResolverAsync(WorkloadResolverCommand command, CancellationToken cancellationToken = default) =>

@@ -24,10 +24,7 @@ internal static class ConversationToolAvailability
         ToolRegistration[] registrations =
         [
             .. (callerRegistrations ?? toolRegistry.GetRegistrations(sessionId, runId, invocationContext))
-                .Where(registration => IsAdvertised(registration.Tool.Definition, invocationContext))
-                .Where(registration => invocationContext is null
-                    || registration.Implementation is not IRepositoryFeatureTool feature
-                    || feature.CaptureAvailability(invocationContext.RepositoryPath).Ready),
+                .Where(registration => IsAdvertised(registration.Tool.Definition, invocationContext)),
         ];
         return new ConversationToolSnapshot(
             ProjectDefinitions(registrations, toolPipeline, invocationContext, prompts),
@@ -83,8 +80,7 @@ internal static class ConversationToolAvailability
             context.PolicyBinding?.Validate(captured);
         }
 
-        if (!AgentToolPolicy.IsAllowed(definition, context)
-            || !RepositoryIntelligenceToolPolicy.IsAllowed(definition, context))
+        if (!AgentToolPolicy.IsAllowed(definition, context))
         {
             return false;
         }

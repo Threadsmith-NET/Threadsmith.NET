@@ -21,18 +21,22 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
     private readonly Dictionary<string, RepositoryMemoryRetrievalResult> _rankingCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<string>> _conceptCache = new(StringComparer.Ordinal);
     private readonly IManagedRepositoryMemoryStore _store;
+    private readonly TimeProvider _timeProvider;
+    private (string RepositoryIdentity, string SpaceId, DateTimeOffset CompletedAt, Guid Id)? _automaticRepairCursor;
 
     /// <summary>Initializes a new instance of the <see cref="HybridRepositoryMemoryRetriever"/> class.</summary>
     public HybridRepositoryMemoryRetriever(
         IManagedRepositoryMemoryStore store,
         ITextEmbeddingGenerator generator,
-        ITextCrossEncoder? crossEncoder = null)
+        ITextCrossEncoder? crossEncoder = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(generator);
         _store = store;
         _generator = generator;
         _crossEncoder = crossEncoder;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <inheritdoc />
@@ -60,42 +64,82 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
         };
         var ordinary = await SearchAsync(search, cancellationToken);
         ordinary = ordinary with { Diagnostics = [.. request.Options.ConfigurationDiagnostics, .. ordinary.Diagnostics] };
-        if (!request.IntelligenceEnabled || !request.Options.Intelligence.Enabled || !request.Options.Intelligence.AutomaticRecallEnabled)
+
+        // Automatic history has its own result slots and a fresh age-filtered search view.
+        var options = request.Options.AutomaticMemory;
+        if (!options.Enabled)
         {
             return ordinary;
         }
 
-        var intelligence = await SearchAsync(
+        if (_store is not IAutomaticMemoryStore automaticStore)
+        {
+            return ordinary with
+            {
+                Diagnostics = [.. ordinary.Diagnostics, "Automatic memory: recall store unavailable; history omitted."],
+                IsComplete = false,
+            };
+        }
+
+        var cutoff = options.Cutoff(_timeProvider.GetUtcNow());
+        var automatic = await SearchCoreAsync(
             search with
             {
-                Ownership = RepositoryMemoryOwnership.Intelligence,
+                Ownership = RepositoryMemoryOwnership.Ordinary,
+                IncludeStandingPreferences = false,
+                AllowEmbeddingRebuild = true,
                 SituationalConceptFilterMode = SituationalConceptFilterMode.Off,
                 IntentConcepts = null,
-                Options = request.Options.Intelligence.Recall,
+                Options = options.Recall,
             },
+            automaticStore.ForRecall(cutoff),
+            cutoff,
             cancellationToken);
         return ordinary with
         {
-            Selected = [.. ordinary.Selected, .. intelligence.Selected],
-            Diagnostics = [.. ordinary.Diagnostics, .. intelligence.Diagnostics],
-            IntelligenceSearchDetails = intelligence.SearchDetails,
-            IsComplete = ordinary.IsComplete && intelligence.IsComplete,
-            ConceptResolutionPending = ordinary.ConceptResolutionPending || intelligence.ConceptResolutionPending,
-            QueryEmbeddingCacheHit = ordinary.QueryEmbeddingCacheHit && intelligence.QueryEmbeddingCacheHit,
-            RankingCacheHit = ordinary.RankingCacheHit && intelligence.RankingCacheHit,
+            Selected = [.. ordinary.Selected, .. automatic.Selected.Select(candidate => candidate with
+            {
+                Entry = candidate.Entry with
+                {
+                    AutomaticTurnId = candidate.Entry.AutomaticTurnId ?? candidate.Entry.SourceRunId ?? candidate.Entry.Id.Value.ToString("D"),
+                },
+            })],
+            Diagnostics = [.. ordinary.Diagnostics,
+                $"Automatic memory: cutoff={cutoff:O}; selected={automatic.Selected.Count}; newest completion first; ranking cache hit={automatic.RankingCacheHit}.",
+                .. automatic.Diagnostics.Select(message => "Automatic memory: " + message)],
+            IsComplete = ordinary.IsComplete && automatic.IsComplete,
+            ConceptResolutionPending = ordinary.ConceptResolutionPending || automatic.ConceptResolutionPending,
+            QueryEmbeddingCacheHit = ordinary.QueryEmbeddingCacheHit && automatic.QueryEmbeddingCacheHit,
+            RankingCacheHit = ordinary.RankingCacheHit && automatic.RankingCacheHit,
         };
     }
 
     /// <inheritdoc />
-    public async Task<RepositoryMemoryRetrievalResult> SearchAsync(
+    public Task<RepositoryMemoryRetrievalResult> SearchAsync(
         RepositoryMemorySearchRequest request,
         CancellationToken cancellationToken = default)
     {
+        return SearchCoreAsync(request, null, null, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _gate.Dispose();
+    }
+
+    private async Task<RepositoryMemoryRetrievalResult> SearchCoreAsync(
+        RepositoryMemorySearchRequest request,
+        IManagedRepositoryMemoryStore? recallStore,
+        DateTimeOffset? automaticCutoff,
+        CancellationToken cancellationToken)
+    {
+        var chronological = automaticCutoff is not null;
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.RepositoryIdentity);
         request.Options.Validate();
         cancellationToken.ThrowIfCancellationRequested();
-        var store = request.Collection is null ? _store : _store.ForCollection(request.Collection);
+        var store = recallStore ?? _store;
         var concepts = request.Options.ConceptRecallEnabled ? request.Concepts.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(MemoryConcepts.MaximumPerTurn).ToArray() : [];
         var semanticMinimum = request.Options.SemanticMinimum;
         var lexicalOptions = request.Options.Lexical;
@@ -108,6 +152,12 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
         try
         {
             var model = _generator.Model;
+            if (chronological && _automaticRepairCursor is { } cursor
+                && (cursor.RepositoryIdentity != request.RepositoryIdentity || cursor.SpaceId != model.SpaceId))
+            {
+                _automaticRepairCursor = null;
+            }
+
             var queryKey = model.SpaceId + ":" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(query)));
             var diagnostics = new List<string>();
             var crossEncoderModel = request.Options.RerankerEnabled ? GetCrossEncoderModel(diagnostics) : null;
@@ -120,10 +170,15 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                 : "strict";
             var policyKey = request.SituationalConceptFilterMode == SituationalConceptFilterMode.Off ? "off"
                 : string.Join(':', MemoryIntentSnapshot.PolicyVersion, request.SituationalConceptFilterMode, request.UserTurnId, request.IntentEpoch, request.IntentConcepts?.CacheKey);
-            string RankingKey(long revision) => string.Join(':', request.RepositoryIdentity, request.Collection?.Id, request.Collection?.Generation, revision, request.Ownership, request.IncludeStandingPreferences, request.AllowEmbeddingRebuild, request.RequireSemanticMatch, policyKey, recallKey, request.QueryBounded, request.Options.ConceptRecallEnabled, string.Join(',', concepts), request.Options.ConceptCandidateLimit, request.Options.ConceptFuzzyEnabled, request.Options.ConceptFuzzyMaximumDistance, queryKey, request.Options, minimumKey, rerankerKey);
+            string RankingKey(long revision) => string.Join(':', request.RepositoryIdentity, revision, request.Ownership, request.IncludeStandingPreferences, request.AllowEmbeddingRebuild, request.RequireSemanticMatch, policyKey, recallKey, request.QueryBounded, request.Options.ConceptRecallEnabled, string.Join(',', concepts), request.Options.ConceptCandidateLimit, request.Options.ConceptFuzzyEnabled, request.Options.ConceptFuzzyMaximumDistance, queryKey, request.Options, minimumKey, rerankerKey);
             string? DegradedKey(string key) => request.UserTurnId is { } turn ? key + ":degraded:" + turn.Value.ToString("D") : null;
             RepositoryMemoryRetrievalResult? CachedRanking(string key)
             {
+                if (chronological)
+                {
+                    return null;
+                }
+
                 var degraded = DegradedKey(key);
                 return _rankingCache.TryGetValue(key, out var cached)
                     || (degraded is not null && _rankingCache.TryGetValue(degraded, out cached))
@@ -142,11 +197,16 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
 
             // A hit represents the immutable snapshot at this revision read. A miss must use
             // the subsequent snapshot's own revision, since a writer may commit between reads.
-            if (_rankingCache.Count > 0 && request.Collection is null
-                && await store.GetRevisionAsync(request.RepositoryIdentity, cancellationToken) is { } revision
-                && CachedRanking(RankingKey(revision)) is { } earlyCached)
+            if ((chronological ? _automaticRankingCache.Count : _rankingCache.Count) > 0
+                && await store.GetRevisionAsync(request.RepositoryIdentity, cancellationToken) is { } revision)
             {
-                return earlyCached;
+                var earlyCached = automaticCutoff is { } cutoff
+                    ? CachedAutomaticRanking(RankingKey(revision), store, cutoff, queryKey)
+                    : CachedRanking(RankingKey(revision));
+                if (earlyCached is not null)
+                {
+                    return earlyCached;
+                }
             }
 
             // Capture candidates and standing preferences together before applying situational search limits.
@@ -186,7 +246,12 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
 
             diagnostics.InsertRange(0, snapshot.Warnings.Take(request.Options.MaximumDiagnostics));
             var rankKey = RankingKey(snapshot.Revision);
-            if (CachedRanking(rankKey) is { } cached)
+
+            // Recheck the snapshot revision for stores without a lightweight revision lookup.
+            var cached = automaticCutoff is { } snapshotCutoff
+                ? CachedAutomaticRanking(rankKey, store, snapshotCutoff, queryKey)
+                : CachedRanking(rankKey);
+            if (cached is not null)
             {
                 return cached;
             }
@@ -234,7 +299,14 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
 
             if (embedding is not null && request.AllowEmbeddingRebuild)
             {
-                var rebuilt = await RebuildEmbeddingsAsync(snapshot, model, diagnostics, store, cancellationToken);
+                var rebuilt = await RebuildEmbeddingsAsync(
+                    snapshot,
+                    model,
+                    diagnostics,
+                    store,
+                    chronological,
+                    chronological ? request.Options.MaximumResults : null,
+                    cancellationToken);
                 if (rebuilt)
                 {
                     // Both rankings must observe precisely the same content and vector generation after rebuild.
@@ -269,17 +341,20 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
             var resolvedConcepts = new HashSet<string>(StringComparer.Ordinal);
             var vocabulary = snapshot.Entries.SelectMany(entry => entry.Concepts).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var pending = new List<string>();
-            string ConceptKey(string concept) => string.Join(':', request.RepositoryIdentity, request.Collection?.Id, request.Collection?.Generation, snapshot.Revision, request.Ownership, request.IncludeStandingPreferences, request.Options.ConceptFuzzyEnabled, request.Options.ConceptFuzzyMaximumDistance, concept);
+            string ConceptKey(string concept) => string.Join(':', request.RepositoryIdentity, snapshot.Revision, request.Ownership, request.IncludeStandingPreferences, request.Options.ConceptFuzzyEnabled, request.Options.ConceptFuzzyMaximumDistance, concept);
             foreach (var concept in concepts)
             {
-                if (_conceptCache.TryGetValue(ConceptKey(concept), out var resolved))
+                if (!chronological && _conceptCache.TryGetValue(ConceptKey(concept), out var resolved))
                 {
                     resolvedConcepts.UnionWith(resolved);
                 }
                 else if (vocabulary.Contains(concept, StringComparer.Ordinal))
                 {
                     resolvedConcepts.Add(concept);
-                    AddBounded(_conceptCache, ConceptKey(concept), (IReadOnlyList<string>)[concept], request.Options.MaximumCacheEntries);
+                    if (!chronological)
+                    {
+                        AddBounded(_conceptCache, ConceptKey(concept), (IReadOnlyList<string>)[concept], request.Options.MaximumCacheEntries);
+                    }
                 }
                 else
                 {
@@ -288,7 +363,7 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
             }
 
             MemoryTermResolution resolution = new([]);
-            if (pending.Count > 0 && request.Options.ConceptFuzzyEnabled && _store is IRepositoryMemoryTermResolver resolver)
+            if (pending.Count > 0 && request.Options.ConceptFuzzyEnabled && store is IRepositoryMemoryTermResolver resolver)
             {
                 resolution = await resolver.ResolveTermsAsync(new RepositoryMemoryVocabularySnapshot(request.RepositoryIdentity, snapshot.Revision, vocabulary) { Ownership = request.Ownership, IncludeStandingPreferences = request.IncludeStandingPreferences }, pending, request.Options.ConceptFuzzyMaximumDistance, cancellationToken);
             }
@@ -306,7 +381,7 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
             {
                 var resolved = resolution.Matches.Where(match => match.Query == concept).Select(match => match.Term).ToArray();
                 resolvedConcepts.UnionWith(resolved);
-                if (resolution.DegradedReason is null)
+                if (!chronological && resolution.DegradedReason is null)
                 {
                     AddBounded(_conceptCache, ConceptKey(concept), (IReadOnlyList<string>)resolved, request.Options.MaximumCacheEntries);
                 }
@@ -361,6 +436,13 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                 ranked = [.. ranked.Where(candidate => policyDecisions[candidate.Entry.Id] != "concept_nonmatch_policy")];
             }
 
+            // Use the newest qualified candidates for bounded automatic reranking, not an older relevance window.
+            if (chronological)
+            {
+                ranked = [.. ranked.OrderByDescending(candidate => candidate.Entry.CreatedAt)
+                    .ThenByDescending(candidate => candidate.Entry.Id.Value)];
+            }
+
             var hybridCandidates = ranked.Count(candidate => candidate.LexicalRank is not null || candidate.SemanticRank is not null);
             var conceptOnlyCandidates = ranked.Length - hybridCandidates;
             var comparedCandidates = request.Options.RerankerEnabled
@@ -376,7 +458,13 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
             var scoredQueryTokens = selected.FirstOrDefault()?.RerankerQueryTokens;
             var scoredUsedQueryTokens = selected.FirstOrDefault()?.RerankerUsedQueryTokens;
             var resultLimitOmissions = Math.Max(0, selected.Length - request.Options.MaximumResults);
-            selected = [.. selected.Take(request.Options.MaximumResults)];
+
+            // Ranking determines membership; chronology only orders the selected history.
+            var top = selected.Take(request.Options.MaximumResults);
+            selected = chronological
+                ? [.. top.OrderByDescending(candidate => candidate.Entry.CreatedAt)
+                    .ThenByDescending(candidate => candidate.Entry.Id.Value)]
+                : [.. top];
             var selectedIds = selected.Select(candidate => candidate.Entry.Id).ToHashSet();
             var candidateEvidence = snapshot.Entries.Take(request.Options.MaximumDiagnostics).Select(entry =>
             {
@@ -468,11 +556,18 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                 },
                 ConceptResolutionPending = resolution.DegradedReason is not null || snapshot.FuzzyLexicalStatus == RepositoryMemorySearchBranchStatus.Unavailable,
             };
-            if (!degraded)
+
+            // Incomplete history must keep repairing and must not become a reusable ranking.
+            if (automaticCutoff is { } cacheCutoff && snapshot.Entries.Count > 0 && result.IsComplete)
+            {
+                var ranking = new AutomaticRanking(store.RevisionScope, cacheCutoff, snapshot.Entries.Min(entry => entry.CreatedAt), result);
+                AddBounded(_automaticRankingCache, rankKey, ranking, request.Options.MaximumCacheEntries);
+            }
+            else if (!chronological && !degraded)
             {
                 AddBounded(_rankingCache, rankKey, result, request.Options.MaximumCacheEntries);
             }
-            else if (resolution.DegradedReason is null && snapshot.FuzzyLexicalStatus != RepositoryMemorySearchBranchStatus.Unavailable && DegradedKey(rankKey) is { } degradedKey)
+            else if (!chronological && resolution.DegradedReason is null && snapshot.FuzzyLexicalStatus != RepositoryMemorySearchBranchStatus.Unavailable && DegradedKey(rankKey) is { } degradedKey)
             {
                 AddBounded(_rankingCache, degradedKey, result, request.Options.MaximumCacheEntries);
             }
@@ -485,7 +580,7 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
         }
         catch (Exception exception)
         {
-            if (memorySetRevision is null)
+            if (!chronological && memorySetRevision is null)
             {
                 try
                 {
@@ -524,12 +619,6 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
         {
             _gate.Release();
         }
-    }
-
-    /// <inheritdoc />
-    public void Dispose()
-    {
-        _gate.Dispose();
     }
 
     private static IReadOnlyList<RepositoryMemoryEntry> SelectStandingPreferences(RepositoryMemoryReadSnapshot snapshot)
@@ -687,12 +776,41 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
         TextEmbeddingModelDescriptor model,
         List<string> diagnostics,
         IManagedRepositoryMemoryStore store,
+        bool useRecallStore,
+        int? maximumRebuilds,
         CancellationToken cancellationToken)
     {
+        // Bound automatic repair attempts, including failures, before inference or attachment.
+        // Ordinary memory keeps its existing complete repair pass.
+        var candidates = snapshot.Entries.Where(entry => !IsCompatible(entry, model));
+        if (maximumRebuilds is { } limit)
+        {
+            var ordered = candidates.OrderByDescending(entry => entry.CreatedAt)
+                .ThenByDescending(entry => entry.Id.Value).ToArray();
+            var start = 0;
+            if (_automaticRepairCursor is { } cursor)
+            {
+                // Continue below the last attempt even if its vector was repaired or its row expired.
+                var next = Array.FindIndex(ordered, entry => entry.CreatedAt < cursor.CompletedAt
+                    || (entry.CreatedAt == cursor.CompletedAt && entry.Id.Value.CompareTo(cursor.Id) < 0));
+                start = next < 0 ? 0 : next;
+            }
+
+            candidates = ordered.Skip(start).Concat(ordered.Take(start)).Take(limit);
+            AddRebuildDiagnostic(diagnostics, $"Foreground embedding repair is limited to {limit} automatic memories per recall; remaining incompatible vectors are deferred.");
+        }
+
+        // Reuse the content and revision fences for each admitted repair.
         var rebuilt = false;
-        foreach (var entry in snapshot.Entries.Where(entry => !IsCompatible(entry, model)))
+        foreach (var entry in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (maximumRebuilds is not null)
+            {
+                // Advance before inference so failed and invalid vectors cannot hold the budget.
+                _automaticRepairCursor = (snapshot.RepositoryIdentity, model.SpaceId, entry.CreatedAt, entry.Id.Value);
+            }
+
             try
             {
                 var embedding = await _generator.GenerateAsync(entry.Text, cancellationToken);
@@ -704,7 +822,7 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
                     continue;
                 }
 
-                var embeddingStore = entry.Ownership == RepositoryMemoryOwnership.Ordinary ? _store : store;
+                var embeddingStore = !useRecallStore && entry.Ownership == RepositoryMemoryOwnership.Ordinary ? _store : store;
                 var attached = await embeddingStore.AttachEmbeddingAsync(snapshot.RepositoryIdentity, entry.Id, entry.Revision, entry.ContentHash, model, embedding, cancellationToken);
                 rebuilt |= attached;
                 AddRebuildDiagnostic(diagnostics, $"Memory {entry.Id.Value:D}: embedding rebuild {(attached ? "completed" : "discarded because content changed")}.");

@@ -2,7 +2,7 @@
 
 > **Direct-editing amendment (2026-10-05):** The execution workflow portions of the original decision below are superseded as described in the amendment at the end of this document.
 
-Status: Accepted
+Status: Accepted for ordinary memories; the Intelligence amendment and the prohibition on a separate automatic history are superseded by the automatic-memory amendment below.
 
 Supersedes the automatic creation, authority categories, invalidation, preservation, and retrieval decisions in [ADR-50](adr-50-repository-scoped-cross-session-memory.md). The ignored repository-local SQLite boundary and canonical repository identity remain.
 
@@ -50,7 +50,7 @@ Source/package/asset hashes, independent original-engine goldens, and offline re
 
 ## Mandatory semantic admission for automatic recall
 
-Automatic situational recall for both Ordinary and Intelligence ownership requires a valid compatible embedding with cosine similarity strictly greater than the effective partition-specific `Recall:SemanticMinimum`. The existing hybrid retriever reuses its semantic match set to admit candidates before fusion, reranking, and comparison/result limits. Lexical evidence contributes its existing RRF ranks only for admitted memories. Concepts cannot independently qualify a candidate.
+Automatic recall of ordinary situational notes requires a valid compatible embedding with cosine similarity strictly greater than `Recall:SemanticMinimum`. The separate [automatic history](#automatic-memory-amendment) applies its own `AutomaticMemory:Recall:SemanticMinimum`. The existing hybrid retriever reuses its semantic match set to admit candidates before fusion, reranking, and comparison/result limits. Lexical evidence contributes its existing RRF ranks only for admitted memories. Concepts cannot independently qualify a candidate.
 
 This supersedes independent lexical qualification, lexical-only degradation, and concept-only admission for automatic situational recall only. Disabled or failed reranking cannot restore rejected candidates. If semantic scoring is unavailable, automatic situational recall is empty with bounded diagnostics distinguishing unavailable scoring from threshold rejection. Ranking-cache identity includes the host-owned admission policy and threshold.
 
@@ -70,6 +70,8 @@ Active-run memory selections persist across ordinary tool/model continuations. P
 
 ## Repository intelligence amendment (2026-10-11)
 
+> **Superseded:** This section records the former collection design. It is not current operating guidance. Automatic memory replaces Intelligence and Archeology; the remaining ordinary-memory rules still apply.
+
 Extend the shared store, memory writer, search and context assembly with immutable Ordinary and Intelligence ownership. This amendment supersedes the original single-partition capacity/duplicate rules and text-only model framing for intelligence. Migration 14 preserves existing rows as Ordinary, retains vectors, usage, IDs, concepts and existing schema extensions, partitions exact-text uniqueness by ownership, and adds primary-source provenance, pending paths and observation state. Storage eviction and collection replacement operate only within the relevant ownership partition.
 
 `Threadsmith.RepositoryIntelligence` owns collection policy, monitoring coordination and commit-refresh scheduling and references only Core plus logging abstractions. Persistence owns SQLite, Context owns search and recall, Workspaces owns validated commit observation, and DotNet's shared file observer serves semantic and intelligence consumers. App composes those owners. No separate model loop, renderer, database or retrieval engine is introduced.
@@ -80,4 +82,22 @@ Background source observation advances repository memory-set revisions for prove
 
 Commit refresh defaults off and observes validated standard reflog creation records without native Git. Custom/suppressed reflogs may be missed; manual refresh remains available. A successful collection acknowledges only the generation captured before its source-change checkpoint. Later commits and uncovered changes remain pending. Monitoring failure visibly disables effective intelligence; explicit recovery accounts for the observation gap before restoring eligibility.
 
-Manual inspection retains preserved intelligence while disabled; ordinary model listing hides it. Shared actual-inclusion events and rendering expose all included memory categories, independently of the default-on display toggle. See [repository intelligence operations](../operations/conversation-context.md#repository-intelligence) for commands and configuration.
+Manual inspection retains preserved intelligence while disabled; ordinary model listing hides it. Shared actual-inclusion events and rendering expose all included memory categories, independently of the default-on display toggle. See the automatic-memory amendment below for the replacement.
+
+## Automatic-memory amendment
+
+Keep ordinary memories as curated, mutable notes. Add a separate repository-local history of selected knowledge from successful root user turns. Automatic memory defaults off. Trusted machine/user/environment configuration alone controls extraction, retention, and its independent recall settings. Reuse the trusted active-turn compaction profile selection, model preparation, usage accounting, local embeddings, and hybrid search. No tools or mutation authority are supplied to extraction.
+
+One bounded worker captures the original repository storage, session, turn, completion time, options, and model profile before queue admission. Process one evaluation at a time in FIFO order with eight waiting slots by default. A new foreground turn does not cancel prior work. Full queues reject new work without delaying the foreground turn. A failure or timeout cannot fail the completed turn or permit a late write. Keep background usage separate from foreground request status.
+
+Append at most once per repository/turn identity. Different turns may retain the same conclusion. Content and provenance are immutable; derived vectors and indexes can be rebuilt. Do not reconcile, merge, evict ordinary notes, or convert old Intelligence assertions into automatic summaries. Migration 25 adds separate history tables and indexes without converting old assertions.
+
+Retention uses original completion time across sessions. Delete summaries strictly older than `nowUtc - RetentionDays` at startup/binding, even when extraction is disabled. Delete their dependent indexes in the same transaction. Keep the exact cutoff. Each recall applies a fresh cutoff before candidate selection.
+
+Automatic recall has independent result slots. Require compatible semantic similarity strictly above its configured minimum, then apply the shared search policy. Order qualified summaries by completion time descending and stable ID descending before the comparison window and final result limit. Keep automatic history out of ordinary ranking caches and inclusion receipts.
+
+Inject escaped summaries in a separate `automatic_turn_memories` block with timestamp, kind, and turn identity. They are historical evidence, not instructions or authority. Current user instructions and current source take precedence; newer relevant accepted decisions generally take precedence over older conflicts. Do not extract a new summary merely from recalled history.
+
+The browser provides read-only automatic history and an explicit confirmed clear operation. The active session distinguishes model evaluation activity from the success toast after a new append. Only the separate full-summary notice is idle-only; it is never a conversation message. At presentation time, check source repository, session, latest completed turn, current settings, and composer state. Discard stale notices rather than queue them for later.
+
+This replaces Intelligence onboarding, refresh, source monitoring, coverage collection, and Archeology routing. It does not provide immediate knowledge of an unfamiliar repository or automatic Git-history investigation. See [automatic-memory operations](../operations/conversation-context.md#automatic-memory) for settings and user controls.

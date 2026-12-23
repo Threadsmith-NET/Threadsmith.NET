@@ -25,12 +25,16 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             await using var vocabularyCommand = connection.CreateCommand();
             vocabularyCommand.Transaction = transaction;
             vocabularyCommand.CommandText = "CREATE VIRTUAL TABLE IF NOT EXISTS temp.memory_text_terms USING fts5vocab(main, managed_memories_fts, instance);";
+            ScopeAutomaticCommand(vocabularyCommand, _automaticCutoff is not null);
             await vocabularyCommand.ExecuteNonQueryAsync(cancellationToken);
             vocabularyCommand.CommandText = """
                 SELECT DISTINCT v.term FROM temp.memory_text_terms v
                 JOIN managed_memories m ON m.rowid = v.doc
-                WHERE m.repository_identity = $repo AND ($ownership IS NULL OR m.ownership = $ownership) ORDER BY v.term;
+                WHERE m.repository_identity = $repo AND ($ownership IS NULL OR m.ownership = $ownership)
+                    AND ($cutoff IS NULL OR m.created_at >= $cutoff) ORDER BY v.term;
                 """;
+            ScopeAutomaticCommand(vocabularyCommand, _automaticCutoff is not null);
+            vocabularyCommand.Parameters.AddWithValue("$cutoff", _automaticCutoff is { } cutoff ? cutoff.ToString("O", System.Globalization.CultureInfo.InvariantCulture) : DBNull.Value);
             vocabularyCommand.Parameters.AddWithValue("$repo", snapshot.RepositoryIdentity);
             vocabularyCommand.Parameters.AddWithValue("$ownership", ownership is { } owner ? (int)owner : DBNull.Value);
             var vocabulary = new List<string>();
@@ -71,7 +75,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 .DistinctBy(match => match.Term).OrderBy(match => match.Distance).ThenBy(match => match.Term, StringComparer.Ordinal)
                 .Take(options.MaximumExpansionsPerTerm)).Take(options.MaximumExpansions).ToArray();
             var matches = expansions.Length == 0 ? [] : await ReadLexicalMatchesAsync(
-                connection, transaction, snapshot.RepositoryIdentity, terms, expansions, cancellationToken);
+                connection, transaction, snapshot.RepositoryIdentity, terms, expansions, _automaticCutoff is not null, cancellationToken);
             var exactIds = snapshot.LexicalMatches.Select(match => match.Id).ToHashSet();
             return snapshot with
             {

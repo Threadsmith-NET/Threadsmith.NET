@@ -22,8 +22,6 @@ public static class MemoriesToolTests
     [Theory]
     [InlineData("Recall")]
     [InlineData("Reconciliation")]
-    [InlineData("Intelligence:Recall")]
-    [InlineData("Intelligence:Reconciliation")]
     public static void Retired_scoring_configuration_is_rejected(string route)
     {
         var valid = new ConfigurationBuilder().Build();
@@ -198,8 +196,8 @@ public static class MemoriesToolTests
         var definition = Assert.Single(definitions);
         using var schema = JsonDocument.Parse(definition.ArgumentsJsonSchema);
         var fields = schema.RootElement.GetProperty("properties");
-        Assert.Equal(["action", "afterKey", "afterPath", "concepts", "confirmDistinctFrom", "coverage", "coveredPaths", "expectedRevision", "id", "kind", "memoryType", "proposalKey", "proposalOffset", "supportingPaths", "survey", "text"], fields.EnumerateObject().Select(field => field.Name).OrderBy(name => name));
-        Assert.Equal(["add", "update", "remove", "list", "changes", "coverChanges", "coverage", "updateCoverage", "initializeCoverage"], fields.GetProperty("action").GetProperty("enum").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(["action", "concepts", "confirmDistinctFrom", "expectedRevision", "id", "kind", "memoryType", "text"], fields.EnumerateObject().Select(field => field.Name).OrderBy(name => name));
+        Assert.Equal(["add", "update", "remove", "list"], fields.GetProperty("action").GetProperty("enum").EnumerateArray().Select(value => value.GetString()));
         Assert.False(schema.RootElement.GetProperty("additionalProperties").GetBoolean());
         Assert.Contains("null", fields.GetProperty("id").GetProperty("type").EnumerateArray().Select(value => value.GetString()));
         Assert.Contains("null", fields.GetProperty("text").GetProperty("type").EnumerateArray().Select(value => value.GetString()));
@@ -238,29 +236,77 @@ public static class MemoriesToolTests
         Assert.Throws<ToolArgumentValidationException>(() => tool.DeserializeInput(json));
     }
 
-    /// <summary>Advertising collection actions does not grant an ordinary model collection authority.</summary>
+    /// <summary>Retired actions fail before they can reach the memory service.</summary>
     [Theory]
     [InlineData("changes")]
     [InlineData("coverChanges")]
     [InlineData("coverage")]
-    public static async Task PendingChangesRequireHostCollectionAuthority(string action)
+    [InlineData("updateCoverage")]
+    [InlineData("initializeCoverage")]
+    [InlineData("search")]
+    public static async Task Retired_actions_are_rejected(string action)
     {
-        var tool = new MemoriesTool(new MemoryService(), new Options(), TestPromptLoader.Instance);
+        // Arrange an ordinary invocation and the shared service boundary.
+        var memory = new MemoryService();
+        var tool = new MemoriesTool(memory, new Options(), TestPromptLoader.Instance);
         var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), Invocation(Path.GetTempPath()));
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => tool.ExecuteAsync(
+        // Act through both the serialized and direct host entry points.
+        Assert.Throws<ToolArgumentValidationException>(() => tool.DeserializeInput(JsonSerializer.Serialize(new { action })));
+        await Assert.ThrowsAsync<ToolArgumentValidationException>(() => tool.ExecuteAsync(
             new MemoriesInput(action), context, TestContext.Current.CancellationToken));
+
+        // Assert that rejection did not dispatch a memory operation.
+        Assert.Empty(memory.Actions);
     }
 
-    /// <summary>Source paths cannot change ordinary write ownership without a host collection.</summary>
+    /// <summary>Retired supporting paths cannot change ordinary write ownership.</summary>
     [Fact]
-    public static async Task SupportingPathsRequireHostCollectionAuthority()
+    public static void Supporting_paths_are_rejected()
     {
         var tool = new MemoriesTool(new MemoryService(), new Options(), TestPromptLoader.Instance);
-        var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), Invocation(Path.GetTempPath()));
 
-        await Assert.ThrowsAsync<ToolArgumentValidationException>(() => tool.ExecuteAsync(
-            new MemoriesInput("add", Text: "Assertion") { SupportingPaths = ["src/Service.cs"] }, context, TestContext.Current.CancellationToken));
+        Assert.Throws<ToolArgumentValidationException>(() => tool.DeserializeInput(
+            """{"action":"add","text":"Assertion","supportingPaths":["src/Service.cs"]}"""));
+    }
+
+    /// <summary>Ordinary actions retain their metadata through the shared service.</summary>
+    [Fact]
+    public static async Task Ordinary_actions_use_the_shared_service()
+    {
+        // Arrange ordinary metadata and the shared service.
+        var memory = new MemoryService();
+        var tool = new MemoriesTool(memory, new Options(), TestPromptLoader.Instance);
+        var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), Invocation(Path.GetTempPath()));
+        var ct = TestContext.Current.CancellationToken;
+        var id = memory.Entry.Id.Value.ToString("D");
+        var confirmation = new MemoryDistinctnessConfirmation(id, 1);
+        var input = new MemoriesInput("add", Text: "Keep release decisions", MemoryType: "standingPreference", Kind: "decision", Concepts: ["release"], ConfirmDistinctFrom: [confirmation]);
+
+        // Act on the ordinary write path and check its complete request.
+        await tool.ExecuteAsync(input, context, ct);
+        var added = Assert.IsType<RepositoryMemoryOperationRequest>(memory.LastOperation);
+        Assert.Equal(RepositoryMemoryOwnership.Ordinary, added.Ownership);
+        Assert.Equal(RepositoryMemoryType.StandingPreference, added.MemoryType);
+        Assert.Equal(ManagedRepositoryMemoryKind.Decision, added.Kind);
+        Assert.Equal(["release"], added.Concepts);
+        Assert.Equal(1, Assert.Single(added.ConfirmDistinctFrom).Revision);
+        await tool.ExecuteAsync(new MemoriesInput("update", Id: id, Text: "Updated decision", ExpectedRevision: 1), context, ct);
+        Assert.Equal(1, memory.LastOperation?.ExpectedRevision);
+
+        // Assert list and remove use the same ordinary operation path.
+        memory.OperationResult = new RepositoryMemoryOperationResult(
+            "listed",
+            null,
+            null,
+            [memory.Entry],
+            []);
+        var listed = await tool.ExecuteAsync(new MemoriesInput("list"), context, ct);
+        Assert.Equal(id, Assert.Single(listed.Value.Entries).Id);
+        memory.OperationResult = null;
+        var removed = await tool.ExecuteAsync(new MemoriesInput("remove", Id: id), context, ct);
+        Assert.True(removed.Value.Removed);
+        Assert.Equal(["add", "update", "list", "remove"], memory.Actions);
     }
 
     /// <summary>Collision previews bound escaped entry bytes while preserving a truthful non-write response.</summary>
@@ -329,17 +375,19 @@ public static class MemoriesToolTests
             events,
             new SecretOutputSanitizer(),
             NullLogger<ToolInvocationPipeline>.Instance,
-            timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
+            timeProvider: new FakeTimeProvider(DateTimeOffset.UnixEpoch));
         const string secret = "sk-abcdefghijklmnop";
 
-        var result = await pipeline.InvokeAsync(new ToolInvocationRequest
-        {
-            SessionId = SessionId.New(),
-            RunId = RunId.New(),
-            ToolId = "memories",
-            ArgumentsJson = JsonSerializer.Serialize(new { action = "add", text = "Remember " + secret }),
-            Context = Invocation(Path.GetTempPath()),
-        });
+        var result = await pipeline.InvokeAsync(
+            new ToolInvocationRequest
+            {
+                SessionId = SessionId.New(),
+                RunId = RunId.New(),
+                ToolId = "memories",
+                ArgumentsJson = JsonSerializer.Serialize(new { action = "add", text = "Remember " + secret }),
+                Context = Invocation(Path.GetTempPath()),
+            },
+            TestContext.Current.CancellationToken);
 
         var started = Assert.IsType<ToolInvocationStarted>(observed[0]);
         var completed = Assert.IsType<ToolInvocationCompleted>(observed[^1]);
@@ -429,9 +477,10 @@ public static class MemoriesToolTests
             var memory = new MemoryService { FailAccounting = accountingFails, SuppressRetrieval = explicitList };
             var options = new Options();
             var tool = new MemoriesTool(memory, options, TestPromptLoader.Instance);
-            var registry = new ToolRegistry([tool, new DateTimeTool(TestPromptLoader.Instance)]);
+            var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+            var registry = new ToolRegistry([tool, new DateTimeTool(TestPromptLoader.Instance, clock)]);
             var budget = new ExecutionBudget(new BudgetDimensions(100000, 30, TimeSpan.MaxValue));
-            var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new DenyApprovalPolicy(), events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, budget, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
+            var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new DenyApprovalPolicy(), events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, budget, timeProvider: clock);
             var evidence = new EvidenceStore(events, sanitizer);
             var assembler = new ContextAssembler(evidence, new TokenEstimator(), new ContextPolicy(), new PromptAppendLoader(sanitizer), sanitizer, events, TestPromptLoader.Instance, repositoryMemoryRetriever: new Retriever(memory));
             var model = new RecordingProvider(remove, memory.Entry.Id, explicitList, verifyRemoval);
@@ -449,7 +498,8 @@ public static class MemoriesToolTests
                 correctiveMessages: new CorrectiveMessageFactory(TestPromptLoader.Instance),
                 prompts: TestPromptLoader.Instance,
                 repositoryMemories: memory,
-                repositoryMemoryOptions: options);
+                repositoryMemoryOptions: options,
+                outputClock: clock);
 
             // Drive the composed conversation through session commands and wait for terminal completion.
             var dispatcher = new CommandDispatcher([application]);
@@ -517,7 +567,7 @@ public static class MemoriesToolTests
     [InlineData("Enforce", SituationalConceptFilterMode.Enforce, false)]
     [InlineData("invalid", SituationalConceptFilterMode.Off, true)]
     [InlineData("99", SituationalConceptFilterMode.Off, true)]
-    public static void Independent_settings_preserve_legacy_routes(string? value, SituationalConceptFilterMode expected, bool diagnostic)
+    public static void Independent_settings_preserve_ordinary_routes(string? value, SituationalConceptFilterMode expected, bool diagnostic)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -526,169 +576,7 @@ public static class MemoriesToolTests
         var options = new RepositoryMemoryConfiguration(configuration, new ConfigurationBuilder().Build(), Path.GetTempPath()).CaptureCurrent();
         Assert.Equal(expected, options.SituationalConceptFilterMode);
         Assert.Equal(diagnostic, options.ConfigurationDiagnostics.Count > 0);
-        Assert.True(options.Intelligence.AutomaticRecallEnabled);
-        Assert.False(options.Intelligence.Enabled);
         Assert.False(options.ConceptRecallEnabled);
-    }
-
-    /// <summary>Verifies independent memory routing and intent eligibility.</summary>
-    [Theory]
-    [InlineData(false, true, null, "disabled")]
-    [InlineData(true, false, null, "not_collected")]
-    [InlineData(true, true, "monitor failed", "error")]
-    [InlineData(true, true, null, "no_matches")]
-    public static async Task Search_uses_existing_availability_and_never_mutates(bool enabled, bool onboarded, string? fault, string outcome)
-    {
-        var path = Path.GetTempPath();
-        var memory = new MemoryService();
-        var search = new IntelligenceSearch();
-        var options = new Options { IntelligenceEnabled = enabled };
-        var tool = new RepositoryIntelligenceTool(new RepositoryIntelligenceQuery(search, options, new IntelligenceStatus(onboarded, fault)), options, TestPromptLoader.Instance);
-        var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), Invocation(path));
-        var result = await tool.ExecuteAsync(new RepositoryIntelligenceInput("architecture"), context, TestContext.Current.CancellationToken);
-        Assert.Equal(outcome, result.Value.Outcome);
-        Assert.Empty(memory.Actions);
-        Assert.Equal(outcome == "no_matches", search.Request is not null);
-        if (search.Request is { } request)
-        {
-            Assert.Equal(RepositoryIdentity.Create(path), request.RepositoryIdentity);
-            Assert.Equal(RepositoryMemoryOwnership.Intelligence, request.Ownership);
-            Assert.True(request.IncludeStandingPreferences);
-            Assert.False(request.AllowEmbeddingRebuild);
-            Assert.Equal(SituationalConceptFilterMode.Off, request.SituationalConceptFilterMode);
-        }
-    }
-
-    /// <summary>Verifies independent memory routing and intent eligibility.</summary>
-    [Theory]
-    [InlineData("ordinary", "architecture")]
-    [InlineData(null, "architecture")]
-    [InlineData("intelligence", " ")]
-    public static async Task Search_rejects_unbounded_or_wrong_ownership(string? ownership, string query)
-    {
-        var tool = new MemoriesTool(new MemoryService(), new Options(), TestPromptLoader.Instance);
-        var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), Invocation(Path.GetTempPath()));
-        var result = await tool.ExecuteAsync(new MemoriesInput("search", Query: query, Ownership: ownership), context, TestContext.Current.CancellationToken);
-        Assert.Equal("legacy_search_removed", result.Value.ReasonCode);
-        Assert.Contains("repository_intelligence", result.Value.Resolution, StringComparison.Ordinal);
-        using var schema = JsonDocument.Parse(tool.Definition.InputSchema.JsonSchema);
-        Assert.False(schema.RootElement.GetProperty("properties").TryGetProperty("query", out _));
-        Assert.False(schema.RootElement.GetProperty("properties").TryGetProperty("ownership", out _));
-    }
-
-    /// <summary>Search preserves incompleteness, ownership isolation, bounds and cancellation.</summary>
-    [Fact]
-    public static async Task Search_reports_incomplete_dirty_evidence_and_rejects_cross_repository_results()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var path = Path.GetTempPath();
-        var memory = new MemoryService();
-        var entry = memory.Entry with
-        {
-            RepositoryIdentity = RepositoryIdentity.Create(path),
-            Ownership = RepositoryMemoryOwnership.Intelligence,
-            Supports = [new RepositoryMemorySupport { Path = "source.cs", ContentHash = "observed", ObservedAt = DateTimeOffset.UnixEpoch, IsDirty = true }],
-        };
-        var search = new IntelligenceSearch { Result = new([new(entry, 1, 1, null, null)], []) { IsComplete = false } };
-        var tool = new RepositoryIntelligenceTool(new RepositoryIntelligenceQuery(search, new Options { IntelligenceEnabled = true }, new IntelligenceStatus(true, null)), new Options { IntelligenceEnabled = true }, TestPromptLoader.Instance);
-        var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), Invocation(path));
-        var input = new RepositoryIntelligenceInput("architecture");
-        var result = await tool.ExecuteAsync(input, context, ct);
-        Assert.Equal("incomplete", result.Value.Outcome);
-        Assert.False(result.Value.IsComplete);
-        var info = Assert.Single(result.Value.Entries);
-        Assert.Equal("dirty", info.Freshness);
-        Assert.Equal("untrusted", info.Trust);
-        Assert.DoesNotContain("Embedding\":", JsonSerializer.Serialize(info), StringComparison.Ordinal);
-
-        // Exercise output bounds, repository isolation, and cancellation after inspecting incomplete evidence.
-        search.Result = new([new(entry with { Text = new string('x', 50 * 1024) }, 1, 1, null, null)], []);
-        var bounded = await tool.ExecuteAsync(input, context, ct);
-        Assert.Empty(bounded.Value.Entries);
-        Assert.Equal(1, bounded.Value.OmittedEntries);
-        Assert.Equal("matches", bounded.Value.Outcome);
-        search.Result = new([new(entry with { RepositoryIdentity = "another repository" }, 1, 1, null, null)], []);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tool.ExecuteAsync(input, context, ct));
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tool.ExecuteAsync(input, context, cancellation.Token));
-    }
-
-    /// <summary>Explicit search honors operator limits above and below the former fixed caps.</summary>
-    [Theory]
-    [InlineData(60 * 1024, 20)]
-    [InlineData(3000, 1)]
-    public static async Task Search_honors_configured_result_and_byte_limits(int maximumBytes, int expectedEntries)
-    {
-        var memory = new MemoryService();
-        var path = Path.GetTempPath();
-        var entries = Enumerable.Range(0, 25).Select(_ => memory.Entry with
-        {
-            Id = RepositoryMemoryId.New(),
-            RepositoryIdentity = RepositoryIdentity.Create(path),
-            Ownership = RepositoryMemoryOwnership.Intelligence,
-            Text = new string('x', 1600),
-        }).Select(entry => new RepositoryMemoryRetrievalCandidate(entry, 1, 1, null, null)).ToArray();
-        var search = new IntelligenceSearch { Result = new(entries, []) };
-        var options = new Options { IntelligenceEnabled = true, SearchMaximumResults = 25, MaximumListBytes = maximumBytes };
-        var tool = new RepositoryIntelligenceTool(new RepositoryIntelligenceQuery(search, options, new IntelligenceStatus(true, null)), options, TestPromptLoader.Instance);
-        var context = new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), Invocation(path));
-        var result = await tool.ExecuteAsync(new RepositoryIntelligenceInput("architecture"), context, TestContext.Current.CancellationToken);
-        Assert.Equal(20, search.Request!.Options.MaximumResults);
-        Assert.Equal(expectedEntries, result.Value.Entries.Count);
-        Assert.Equal(25 - expectedEntries, result.Value.OmittedEntries);
-    }
-
-    /// <summary>Stale legacy payloads reach exactly one correlated rejection without querying.</summary>
-    [Fact]
-    public static async Task Legacy_search_payload_rejects_through_real_pipeline()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var memory = new MemoryService();
-        var tool = new MemoriesTool(memory, new Options { IntelligenceEnabled = true }, TestPromptLoader.Instance, new IntelligenceStatus(true, null));
-        var registry = new ToolRegistry([tool]);
-        await using var events = new DomainEventStream();
-        var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new DenyApprovalPolicy(), events, new SecretOutputSanitizer(), NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
-        const string persisted = "{\"action\":\"search\",\"query\":\"architecture\",\"ownership\":\"intelligence\"}";
-        var request = new ToolInvocationRequest
-        {
-            SessionId = SessionId.New(),
-            RunId = RunId.New(),
-            ToolId = "memories",
-            ArgumentsJson = persisted,
-            InvocationKey = "persisted-provider-call",
-            Context = Invocation(Path.GetTempPath()),
-        };
-        var result = Assert.Single(await pipeline.InvokeBatchAsync([new ToolBatchRequest(0, "persisted-provider-call", request)], ct));
-        Assert.Equal("persisted-provider-call", result.CorrelationId);
-        Assert.True(result.Result.Succeeded, result.Result.Error);
-        using var json = JsonDocument.Parse(result.Result.ResultJson!);
-        Assert.Equal("legacy_search_removed", json.RootElement.GetProperty("ReasonCode").GetString());
-        Assert.Empty(memory.Actions);
-    }
-
-    /// <summary>Readiness filters actual conversation snapshots independently of the memory tool.</summary>
-    [Theory]
-    [InlineData(false, false, "master_disabled")]
-    [InlineData(true, false, "onboarding_required")]
-    [InlineData(true, true, "ready")]
-    public static async Task Repository_query_advertisement_uses_feature_readiness(bool enabled, bool onboarded, string reason)
-    {
-        var options = new Options { IntelligenceEnabled = enabled };
-        var tool = new RepositoryIntelligenceTool(new RepositoryIntelligenceQuery(new IntelligenceSearch(), options, new IntelligenceStatus(onboarded, null)), options, TestPromptLoader.Instance);
-        var registry = new ToolRegistry([tool]);
-        await using var events = new DomainEventStream();
-        var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new DenyApprovalPolicy(), events, new SecretOutputSanitizer(), NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
-        var invocation = Invocation(Path.GetTempPath());
-        var snapshot = ConversationToolAvailability.CreateSnapshot(pipeline, registry, SessionId.New(), RunId.New(), invocation, false);
-        Assert.Equal(reason == "ready", snapshot.Definitions.Count == 1);
-        Assert.Equal(reason, tool.CaptureAvailability(invocation.RepositoryPath).ReasonCode);
-        Assert.Empty(ConversationToolAvailability.CreateSnapshot(pipeline, registry, SessionId.New(), RunId.New(), invocation with { DeniedToolIds = [tool.Definition.Id] }, false).Definitions);
-        Assert.Single(registry.AllDefinitions);
-        foreach (var invalid in new[] { "{}", "{\"query\":\" \"}", "{\"query\":\"x\",\"ownership\":\"intelligence\"}", "{", JsonSerializer.Serialize(new { query = new string('x', 8001) }) })
-        {
-            Assert.Throws<ToolArgumentValidationException>(() => tool.DeserializeInput(invalid));
-        }
     }
 
     private static ToolInvocationContext Invocation(string repository)
@@ -696,46 +584,8 @@ public static class MemoriesToolTests
         return new() { RepositoryPath = repository, TrustLevel = RepositoryTrustLevel.TrustedRead, RequestedBy = "model" };
     }
 
-    private sealed class IntelligenceStatus : IRepositoryIntelligenceStatusProvider
-    {
-        private readonly bool _onboarded;
-        private readonly string? _fault;
-
-        public IntelligenceStatus(bool onboarded, string? fault)
-        {
-            _onboarded = onboarded;
-            _fault = fault;
-        }
-
-        public RepositoryIntelligenceStatus Capture(string repositoryIdentity) => new()
-        {
-            RepositoryIdentity = repositoryIdentity,
-            Enabled = true,
-            Onboarded = _onboarded,
-            Fault = _fault,
-        };
-    }
-
-    private sealed class IntelligenceSearch : IRepositoryMemorySearch
-    {
-        public RepositoryMemoryRetrievalResult Result { get; set; } = new([], []);
-
-        public RepositoryMemorySearchRequest? Request { get; private set; }
-
-        public Task<RepositoryMemoryRetrievalResult> SearchAsync(RepositoryMemorySearchRequest request, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Request = request;
-            return Task.FromResult(Result);
-        }
-    }
-
     private sealed class Options : IRepositoryMemoryOptionsProvider
     {
-        public bool IntelligenceEnabled { get; init; }
-
-        public int SearchMaximumResults { get; init; } = 3;
-
         public int MaximumListBytes { get; init; } = 48 * 1024;
 
         public int StandingPreferenceWarningThreshold { get; init; } = 3;
@@ -751,7 +601,6 @@ public static class MemoriesToolTests
             {
                 StandingPreferenceWarningThreshold = StandingPreferenceWarningThreshold,
                 MaximumListBytes = MaximumListBytes,
-                Intelligence = new() { Enabled = IntelligenceEnabled, AutomaticRecallEnabled = false, Recall = new() { MaximumResults = SearchMaximumResults } },
             };
         }
     }
@@ -767,8 +616,8 @@ public static class MemoriesToolTests
             Text = "Use release branches for deployment",
             ContentHash = "test",
             Origin = RepositoryMemoryOrigin.Manual,
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow,
+            CreatedAt = DateTimeOffset.UnixEpoch,
+            UpdatedAt = DateTimeOffset.UnixEpoch,
             Sensitivity = ConversationSensitivity.Sensitive,
         };
 

@@ -9,7 +9,7 @@ using Threadsmith.Interaction.Sessions;
 using Xunit;
 
 /// <summary>Actual interactive memory parsing and advisory delivery over recording host boundaries.</summary>
-public static class MemoryTypeCommandTests
+public static partial class MemoryTypeCommandTests
 {
     /// <summary>Startup advice is delivered through the initialized surface before the first composer read.</summary>
     [Fact]
@@ -70,7 +70,6 @@ public static class MemoryTypeCommandTests
     [Theory]
     [InlineData(RepositoryMemoryType.StandingPreference, RepositoryMemoryOwnership.Ordinary)]
     [InlineData(RepositoryMemoryType.Situational, RepositoryMemoryOwnership.Ordinary)]
-    [InlineData(RepositoryMemoryType.Situational, RepositoryMemoryOwnership.Intelligence)]
     public static async Task Browser_mutations_use_host_commands_with_revision_and_refresh(RepositoryMemoryType type, RepositoryMemoryOwnership ownership)
     {
         var ct = TestContext.Current.CancellationToken;
@@ -110,14 +109,12 @@ public static class MemoryTypeCommandTests
             repositoryConfigurationDirectoryExistedAtStartup: true,
             cancellationToken: TestContext.Current.CancellationToken);
         var adds = dispatcher.Commands.OfType<RememberRepositoryMemoryCommand>().ToArray();
-        Assert.Equal(3, adds.Length);
+        Assert.Equal(2, adds.Length);
         Assert.Equal(RepositoryMemoryType.StandingPreference, adds[0].MemoryType);
         Assert.Equal(RepositoryMemoryOwnership.Ordinary, adds[0].Ownership);
         Assert.Equal(RepositoryMemoryType.Situational, adds[1].MemoryType);
         Assert.Equal(RepositoryMemoryOwnership.Ordinary, adds[1].Ownership);
-        Assert.Equal(RepositoryMemoryType.Situational, adds[2].MemoryType);
-        Assert.Equal(RepositoryMemoryOwnership.Intelligence, adds[2].Ownership);
-        Assert.Equal(3, surface.Snapshots[^1].Entries.Count);
+        Assert.Equal(2, surface.Snapshots[^1].Entries.Count);
     }
 
     private sealed class StatisticsBrowserSurface : RecordingSurface, IToolStatisticsSurface
@@ -198,7 +195,6 @@ public static class MemoryTypeCommandTests
             {
                 Snapshots.Add(await add(RepositoryMemoryType.StandingPreference, RepositoryMemoryOwnership.Ordinary, "New preference", cancellationToken));
                 Snapshots.Add(await add(RepositoryMemoryType.Situational, RepositoryMemoryOwnership.Ordinary, "New situation", cancellationToken));
-                Snapshots.Add(await add(RepositoryMemoryType.Situational, RepositoryMemoryOwnership.Intelligence, "New intelligence", cancellationToken));
             }
 
             if (Mutate)
@@ -342,6 +338,8 @@ public static class MemoryTypeCommandTests
 
         public List<ComposerRequest> ComposerRequests { get; } = [];
 
+        public Queue<int> Selections { get; } = new();
+
         public string? OutputAtFirstComposer { get; private set; }
 
         public string Output => string.Concat(Batches
@@ -367,7 +365,9 @@ public static class MemoryTypeCommandTests
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("The scripted interaction does not request a selection.");
+            var index = Selections.Dequeue();
+            Assert.Equal("No", request.Options[0].Label);
+            return Task.FromResult(new InteractionSelectionResult(request.Options[index].Id));
         }
 
         public Task PresentAsync(PresentationBatch batch, CancellationToken cancellationToken = default)

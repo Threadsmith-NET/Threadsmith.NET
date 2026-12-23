@@ -131,28 +131,6 @@ public sealed class DelegateAgentsPlanFactory
         }
 
         DelegateAgentsInputValidator.Validate(input, _options);
-        if (context.Invocation.IntelligenceRun is { } intelligence)
-        {
-            if (context.Invocation.IsChildAgent
-                || intelligence.Operation != RepositoryIntelligenceOperation.Onboard
-                || !intelligence.IsCoverageReviewActive
-                || intelligence.CancellationToken.IsCancellationRequested)
-            {
-                throw new UnauthorizedAccessException("Intelligence investigators are available only during final onboarding coverage.");
-            }
-
-            if (input.Agents.Count > 2 || input.Agents.Any(request =>
-                request.AgentId != "explorer" || request.ToolAccess != DelegateAgentToolAccess.ReadOnly))
-            {
-                throw new ArgumentException("Onboarding accepts at most two read-only Explorer investigators per call.", nameof(input));
-            }
-
-            if (input.Agents.Any(request => (long)request.Task.Length + CombineContext(input.SharedContext, request.Context).Length > 8_192))
-            {
-                throw new ArgumentException("Each onboarding investigator needs a task and brief totaling at most 8192 characters.", nameof(input));
-            }
-        }
-
         return context.Invocation.WorkspaceId
             ?? throw new InvalidOperationException("Agent delegation requires an opened workspace.");
     }
@@ -231,9 +209,7 @@ public sealed class DelegateAgentsPlanFactory
                     ? AgentRunMode.ReadOnlyBaseline
                     : AgentRunMode.ReadOnlyReview,
             Objective = request.Task.Trim(),
-            Tasks = [_prompts.Get(context.Invocation.IntelligenceRun is null
-                ? PromptFileNames.ContextChildAgentStructuredFindingsTask
-                : PromptFileNames.ContextChildAgentIntelligenceInvestigation)],
+            Tasks = [_prompts.Get(PromptFileNames.ContextChildAgentStructuredFindingsTask)],
             InitialContext = CombineContext(sharedContext, request.Context),
             OutputSchema = DelegateAgentsContract.ResponseSchema,
             StoppingCondition = "Stop after the assigned question is answered or the bounded evidence surface is exhausted.",
@@ -257,9 +233,8 @@ public sealed class DelegateAgentsPlanFactory
                 ModelSelectionRationale = context.Invocation.ModelProfileId is null && preference.ProfileId is null
                     ? "Select a compatible profile for the child role."
                     : "Prefer the frozen parent profile, subject to role configuration and request compatibility.",
-                IncludeParentEvidence = context.Invocation.IntelligenceRun is null,
-                ContextPolicyVersion = context.Invocation.IntelligenceRun is null
-                    ? ContextPolicyVersion : "agent-context/onboarding-brief/1",
+                IncludeParentEvidence = true,
+                ContextPolicyVersion = ContextPolicyVersion,
                 ToolPolicyVersion = request.ToolAccess == DelegateAgentToolAccess.ReadOnly
                     ? ReadOnlyToolPolicyVersion
                     : InheritToolPolicyVersion,
@@ -346,7 +321,6 @@ public sealed class DelegateAgentsPlanFactory
                 .Where(registration => registration.Implementation is not ChildAgentEvidenceTool)
                 .Where(registration => AgentToolPolicy.IsDeclared(registration.Tool.Definition.Id, package?.Requirements)
                     && ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, childContext)
-                    && (registration.Implementation is not IRepositoryFeatureTool feature || feature.CaptureAvailability(childContext.RepositoryPath).Ready)
                     && (package is null
                         || !package.Requirements.ToolContractVersions.TryGetValue(registration.Tool.Definition.Id, out var minimumVersion)
                         || SemanticVersionComparer.Instance.Compare(registration.Tool.Definition.Version, minimumVersion) >= 0))

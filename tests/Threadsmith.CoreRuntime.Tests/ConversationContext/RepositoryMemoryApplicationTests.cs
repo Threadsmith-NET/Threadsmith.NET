@@ -26,26 +26,24 @@ public static class RepositoryMemoryApplicationTests
         Assert.Equal("my replacement", memories.Request?.Text);
     }
 
-    /// <summary>Manual commands route to the stored partition without trusting a caller-supplied owner.</summary>
-    [Theory]
-    [InlineData(RepositoryMemoryOwnership.Ordinary)]
-    [InlineData(RepositoryMemoryOwnership.Intelligence)]
-    public static async Task Manual_mutations_resolve_stored_ownership(RepositoryMemoryOwnership ownership)
+    /// <summary>Manual commands preserve ordinary ownership and revision checks.</summary>
+    [Fact]
+    public static async Task Manual_mutations_preserve_ordinary_ownership()
     {
-        var entry = CreateEntry(RepositoryMemoryId.New(), "Original") with { Ownership = ownership };
+        var entry = CreateEntry(RepositoryMemoryId.New(), "Original");
         var service = new ConflictMemoryService(entry);
         var application = new RepositoryMemoryApplication(service, new TestOptionsProvider());
         var ct = TestContext.Current.CancellationToken;
         await Assert.ThrowsAsync<InvalidOperationException>(() => application.HandleAsync(
             new UpdateRepositoryMemoryCommand(SessionId.New(), entry.RepositoryIdentity, entry.Id, "Changed") { ExpectedRevision = 1 }, ct));
-        Assert.Equal(ownership, service.Request?.Ownership);
+        Assert.Equal(RepositoryMemoryOwnership.Ordinary, service.Request?.Ownership);
         Assert.Equal(1, service.Request?.ExpectedRevision);
         Assert.Equal(RepositoryMemoryOrigin.Manual, service.Request?.Origin);
 
-        // Resolve the stored partition independently for removal as well as update.
+        // Check ordinary ownership for removal as well as update.
         await application.HandleAsync(new ForgetRepositoryMemoryCommand(SessionId.New(), entry.RepositoryIdentity, entry.Id), ct);
         Assert.Equal("remove", service.Request?.Action);
-        Assert.Equal(ownership, service.Request?.Ownership);
+        Assert.Equal(RepositoryMemoryOwnership.Ordinary, service.Request?.Ownership);
     }
 
     private static RepositoryMemoryEntry CreateEntry(RepositoryMemoryId id, string text)
@@ -111,12 +109,12 @@ public static class RepositoryMemoryApplicationTests
     {
         public RepositoryMemoryOptions CaptureCurrent()
         {
-            return new() { Intelligence = new RepositoryIntelligenceOptions { ReconciliationEnabled = false } };
+            return new();
         }
 
         public RepositoryMemoryOptions Capture(string repositoryIdentity)
         {
-            return new() { Intelligence = new RepositoryIntelligenceOptions { ReconciliationEnabled = false } };
+            return new();
         }
     }
 }

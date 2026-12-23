@@ -10,33 +10,137 @@ using Xunit;
 /// <summary>Stored-memory tabs preserve ownership, full text, navigation and safe rendering.</summary>
 public static class RepositoryMemoryModalTests
 {
-    /// <summary>Native tabs partition intelligence by ownership even when its type is situational.</summary>
-    [Theory]
-    [InlineData(RepositoryMemoryType.Situational)]
-    [InlineData(RepositoryMemoryType.StandingPreference)]
-    public static void Tabs_show_separate_columnar_lists_and_full_ids(RepositoryMemoryType intelligenceType)
+    /// <summary>Automatic history replaces Intelligence, while ordinary partitions keep their controls.</summary>
+    [Fact]
+    public static void Tabs_show_ordinary_memories_and_newest_first_automatic_history()
     {
+        // Arrange disabled automatic memory with retained history and ordinary memories.
         var preference = Entry("Address the user directly.", RepositoryMemoryType.StandingPreference);
         var situational = Entry("Use the cancellation pipeline.");
-        var intelligence = Entry("Reuse the shared architecture.", intelligenceType) with { Ownership = RepositoryMemoryOwnership.Intelligence };
-        var modal = Create([preference, situational, intelligence]);
+        var older = Summary("Older conclusion", DateTimeOffset.UnixEpoch);
+        var newer = Summary("Newer conclusion", DateTimeOffset.UnixEpoch.AddDays(1));
+        var snapshot = new RepositoryMemoryListSnapshot([preference, situational], [])
+        {
+            AutomaticHistory = new(false, [older, newer]),
+        };
+        var modal = new RepositoryMemoryModal(snapshot, _ => CellStyle.Default, () => { }, () => { }, () => true) { CanManage = true };
+
+        // Act through each tab and attempt entry edits on automatic history.
         var initial = Render(modal);
-        Assert.Contains("Preferences", initial, StringComparison.Ordinal);
-        Assert.Contains("Situational", initial, StringComparison.Ordinal);
-        Assert.Contains("Intelligence", initial, StringComparison.Ordinal);
-        Assert.Contains("ID", initial, StringComparison.Ordinal);
-        Assert.Contains("Origin", initial, StringComparison.Ordinal);
         Assert.Contains(preference.Text, initial, StringComparison.Ordinal);
-        Assert.DoesNotContain(situational.Text, initial, StringComparison.Ordinal);
-        Assert.DoesNotContain(intelligence.Text, initial, StringComparison.Ordinal);
+        Assert.DoesNotContain("Intelligence", initial, StringComparison.Ordinal);
         modal.HandleKey(KeyEvent.Special(KeyCode.Tab));
         Assert.Contains(situational.Text, Render(modal), StringComparison.Ordinal);
         modal.HandleKey(KeyEvent.Special(KeyCode.Right));
-        Assert.Contains(intelligence.Text, Render(modal), StringComparison.Ordinal);
-        modal.HandleKey(KeyEvent.Special(KeyCode.F2));
-        Assert.Contains(intelligence.Id.Value.ToString("D"), Render(modal), StringComparison.Ordinal);
+        var history = Render(modal);
+        foreach (var key in new[] { KeyCode.Insert, KeyCode.Enter, KeyCode.F4, KeyCode.Delete })
+        {
+            modal.HandleKey(KeyEvent.Special(key));
+        }
+
+        // Assert read-only history, provenance, and retained disabled-state access.
+        Assert.Contains("Automatic memories", history, StringComparison.Ordinal);
+        Assert.Contains("Disabled", history, StringComparison.Ordinal);
+        Assert.Contains("Stored summaries: 2", history, StringComparison.Ordinal);
+        Assert.Contains("1970-01-02 00:00:00 UTC", history, StringComparison.Ordinal);
+        Assert.Contains("Decision", history, StringComparison.Ordinal);
+        Assert.Contains("automatic-memory", history, StringComparison.Ordinal);
+        Assert.True(history.IndexOf(newer.Summary, StringComparison.Ordinal) < history.IndexOf(older.Summary, StringComparison.Ordinal));
+        Assert.DoesNotContain(situational.Text, history, StringComparison.Ordinal);
+        Assert.False(modal.Changes.TryRead(out _));
+    }
+
+    [Fact]
+    public static void History_scroll_requests_one_page_at_a_time_and_replaces_visible_rows()
+    {
+        // Arrange a short page that fits entirely inside the viewport.
+        var older = new AutomaticHistoryCursor(false, DateTimeOffset.UnixEpoch, "a");
+        var newer = new AutomaticHistoryCursor(true, DateTimeOffset.UnixEpoch, "b");
+        var snapshot = new RepositoryMemoryListSnapshot([], [])
+        {
+            AutomaticHistory = new(true, [Summary("Recent conclusion", DateTimeOffset.UnixEpoch)]) { Older = older },
+        };
+        var modal = new RepositoryMemoryModal(snapshot, _ => CellStyle.Default, () => { }, () => { }, () => true) { CanClearAutomaticHistory = true };
+        Render(modal);
+        modal.HandleKey(KeyEvent.Special(KeyCode.Tab));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Tab));
+        Assert.Contains("Recent conclusion", Render(modal), StringComparison.Ordinal);
+
+        // A repeated key while waiting must not queue another read or clear.
+        modal.HandleKey(KeyEvent.Special(KeyCode.PageDown));
+        modal.HandleKey(KeyEvent.Special(KeyCode.PageDown));
+        Assert.True(modal.Changes.TryRead(out var next));
+        Assert.Equal(older, next.Cursor);
+        Assert.False(next.Delete);
+        Assert.False(modal.Changes.TryRead(out _));
+
+        // Replace rather than append wrapped history and navigate back.
+        modal.CompleteChange(null, page: new(true, [Summary("Past conclusion", DateTimeOffset.UnixEpoch)]) { Newer = newer });
+        var page = Render(modal);
+        Assert.Contains("Past conclusion", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Recent conclusion", page, StringComparison.Ordinal);
+        modal.HandleKey(KeyEvent.Special(KeyCode.PageUp));
+        Assert.True(modal.Changes.TryRead(out var previous));
+        Assert.Equal(newer, previous.Cursor);
+    }
+
+    [Fact]
+    public static void Automatic_history_clear_requires_explicit_yes_and_refresh_keeps_the_tab()
+    {
+        // Arrange a browser with clear permission, separate from ordinary edit permission.
+        var snapshot = new RepositoryMemoryListSnapshot([Entry("Ordinary memory")], [])
+        {
+            AutomaticHistory = new(true, [Summary("Stored conclusion", DateTimeOffset.UnixEpoch)]),
+        };
+        var modal = new RepositoryMemoryModal(snapshot, _ => CellStyle.Default, () => { }, () => { }, () => true) { CanClearAutomaticHistory = true };
+        Render(modal);
+        modal.HandleKey(KeyEvent.Special(KeyCode.Tab));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Tab));
+
+        // Enter accepts the default No choice; Escape also cancels the next request.
+        modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
+        Assert.Contains("[No]", Render(modal), StringComparison.Ordinal);
+        modal.HandleKey(KeyEvent.Special(KeyCode.Enter));
+        Assert.False(modal.Changes.TryRead(out _));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Right));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Escape));
+        Assert.False(modal.Changes.TryRead(out _));
+
+        // A hidden confirmation cannot authorize deletion after terminal resize.
+        modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Right));
+        Render(modal, 8, 4);
+        modal.HandleKey(KeyEvent.Special(KeyCode.Enter));
+        Assert.False(modal.Changes.TryRead(out _));
+        Render(modal);
+
+        // Restore the terminal without hidden input; the old Yes choice must not return.
+        modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Right));
+        Assert.Contains("[Yes, clear]", Render(modal), StringComparison.Ordinal);
+        Render(modal, 8, 4);
+        var restored = Render(modal);
+        Assert.DoesNotContain("Clear all automatic history?", restored, StringComparison.Ordinal);
+        modal.HandleKey(KeyEvent.Special(KeyCode.Enter));
+        Assert.False(modal.Changes.TryRead(out _));
+
+        // Only an explicit Yes produces one history-wide clear request.
+        modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Right));
+        modal.HandleKey(KeyEvent.Special(KeyCode.Enter));
+        Assert.True(modal.Changes.TryRead(out var clear));
+        Assert.Null(clear.Item);
+        Assert.True(clear.Delete);
+        Assert.Equal(2, clear.Tab);
+        modal.HandleKey(KeyEvent.Special(KeyCode.Delete));
+        Assert.False(modal.Changes.TryRead(out _));
+        modal.CompleteChange(snapshot with { AutomaticHistory = new(true, []) });
+        var refreshed = Render(modal);
+        Assert.Contains("Stored summaries: 0", refreshed, StringComparison.Ordinal);
+        Assert.DoesNotContain("Stored conclusion", refreshed, StringComparison.Ordinal);
         modal.HandleKey(KeyEvent.Special(KeyCode.Left));
-        Assert.Contains(situational.Text, Render(modal), StringComparison.Ordinal);
+        Assert.Contains("Ordinary memory", Render(modal), StringComparison.Ordinal);
     }
 
     /// <summary>Long memories remain readable, scroll independently and reflow on terminal resize.</summary>
@@ -84,7 +188,6 @@ public static class RepositoryMemoryModalTests
     [Theory]
     [InlineData(0, RepositoryMemoryType.StandingPreference, RepositoryMemoryOwnership.Ordinary)]
     [InlineData(1, RepositoryMemoryType.Situational, RepositoryMemoryOwnership.Ordinary)]
-    [InlineData(2, RepositoryMemoryType.Situational, RepositoryMemoryOwnership.Intelligence)]
     public static void Selection_edit_delete_and_refresh_preserve_the_tab(int tab, RepositoryMemoryType type, RepositoryMemoryOwnership ownership)
     {
         var first = Entry("First memory", type) with { Ownership = ownership };
@@ -144,6 +247,9 @@ public static class RepositoryMemoryModalTests
         modal.CompleteChange(new([second with { Text = "Revised second", Revision = 2 }, third], []));
         Assert.DoesNotContain("New warning", Render(modal), StringComparison.Ordinal);
     }
+
+    private static AutomaticTurnSummary Summary(string text, DateTimeOffset completed)
+        => new("repository", "session", Guid.NewGuid().ToString("D"), completed, "model", "v1", ManagedRepositoryMemoryKind.Decision, text, ["automatic-memory"]);
 
     private static RepositoryMemoryListItem Entry(string text, RepositoryMemoryType type = RepositoryMemoryType.Situational)
         => new(RepositoryMemoryId.New(), text, RepositoryMemoryOrigin.Model, type, RepositoryMemoryOwnership.Ordinary);

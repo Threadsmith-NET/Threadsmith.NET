@@ -1,9 +1,11 @@
 namespace Threadsmith.Architecture.Tests.Architecture;
 
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Threadsmith.App;
 using Threadsmith.Core;
+using Threadsmith.Tools;
 using Xunit;
 
 /// <summary>Ensures the published defaults bind without silently ignored or misstated fields.</summary>
@@ -44,6 +46,12 @@ public sealed class ResourceLimitSampleTests
             .AddJsonFile(Path.Combine(directory.FullName, ".threadsmith", "resource-limits.example"))
             .Build();
         var type = Assembly.Load(assemblyName).GetType(typeName, throwOnError: true)!;
+        if (type == typeof(RepositoryMemoryOptions))
+        {
+            AssertMemoryDefaults(configuration, directory.FullName);
+            return;
+        }
+
         var configured = configuration.GetSection(section).Get(type, options => options.ErrorOnUnknownConfiguration = true);
         if (type == typeof(EditAnalysisOptions))
         {
@@ -70,5 +78,25 @@ public sealed class ResourceLimitSampleTests
         }
 
         type.GetMethod("Validate", Type.EmptyTypes)?.Invoke(configured, null);
+    }
+
+    private static void AssertMemoryDefaults(IConfiguration configuration, string repositoryPath)
+    {
+        // Use the trusted parser: nested configuration keys do not mirror the runtime options.
+        var configured = new RepositoryMemoryConfiguration(configuration, configuration, repositoryPath).CaptureCurrent();
+        Assert.Equal(JsonSerializer.Serialize(new RepositoryMemoryOptions()), JsonSerializer.Serialize(configured));
+        configured.Validate();
+
+        // Each numeric or Boolean sample leaf must be consumed, not silently ignored.
+        var section = configuration.GetSection(RepositoryMemoryConfiguration.SectionName);
+        foreach (var setting in section.AsEnumerable().Where(setting => !configuration.GetSection(setting.Key).GetChildren().Any()))
+        {
+            var invalid = new ConfigurationBuilder()
+                .AddConfiguration(configuration)
+                .AddInMemoryCollection(new Dictionary<string, string?> { [setting.Key] = "invalid-resource-limit" })
+                .Build();
+            var exception = Record.Exception(() => new RepositoryMemoryConfiguration(invalid, invalid, repositoryPath));
+            Assert.True(exception is InvalidOperationException, $"Memory sample key '{setting.Key}' must reject an invalid scalar value.");
+        }
     }
 }

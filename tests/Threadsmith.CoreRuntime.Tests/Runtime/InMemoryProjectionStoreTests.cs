@@ -88,9 +88,9 @@ public static class InMemoryProjectionStoreTests
         var sessionId = SessionId.New();
         var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
         var input = TestContextInspection.Create();
-        var expectedSupport = input.RepositoryMemoryItems[0].Supports[0];
+        var expectedTerm = input.RepositoryMemorySearch!.Candidates[0].MatchedTerms[0];
         var expectedMessage = input.ConversationItems[0].SourceMessageIds[0];
-        await store.ApplyAsync(new SessionCreated(sessionId, DateTimeOffset.UtcNow, "inspection"), cancellationToken);
+        await store.ApplyAsync(new SessionCreated(sessionId, DateTimeOffset.UnixEpoch, "inspection"), cancellationToken);
         if (replace)
         {
             store.ReplaceSession(new SessionProjection
@@ -103,28 +103,28 @@ public static class InMemoryProjectionStoreTests
         }
         else
         {
-            await store.ApplyAsync(new ContextAssembled(sessionId, DateTimeOffset.UtcNow, input), cancellationToken);
+            await store.ApplyAsync(new ContextAssembled(sessionId, DateTimeOffset.UnixEpoch, input), cancellationToken);
         }
 
         // Act: change caller-owned input after ingestion.
-        Assert.IsType<IList<RepositoryMemorySupport>>(input.RepositoryMemoryItems[0].Supports, exactMatch: false)[0] =
-            expectedSupport with { Path = "changed-input" };
+        Assert.IsType<IList<string>>(input.RepositoryMemorySearch!.Candidates[0].MatchedTerms, exactMatch: false)[0] =
+            "changed-input";
         Assert.IsType<IList<ConversationMessageId>>(input.ConversationItems[0].SourceMessageIds, exactMatch: false)[0] =
             ConversationMessageId.New();
         var first = synchronous ? store.GetSession(sessionId) : await store.GetAsync<SessionProjection>(key, cancellationToken);
         var inspection = Assert.IsType<ContextInspectionProjection>(first?.ContextInspection);
 
         // Assert: input mutations and mutations of either read API cannot affect later results.
-        Assert.Equal(expectedSupport, inspection.RepositoryMemoryItems[0].Supports[0]);
+        Assert.Equal(expectedTerm, inspection.RepositoryMemorySearch!.Candidates[0].MatchedTerms[0]);
         Assert.Equal(expectedMessage, inspection.ConversationItems[0].SourceMessageIds[0]);
-        Assert.IsType<IList<RepositoryMemorySupport>>(inspection.RepositoryMemoryItems[0].Supports, exactMatch: false)[0] =
-            expectedSupport with { Path = "changed-output" };
+        Assert.IsType<IList<string>>(inspection.RepositoryMemorySearch!.Candidates[0].MatchedTerms, exactMatch: false)[0] =
+            "changed-output";
         Assert.IsType<IList<ConversationMessageId>>(inspection.ConversationItems[0].SourceMessageIds, exactMatch: false)[0] =
             ConversationMessageId.New();
         var next = await store.GetAsync<SessionProjection>(key, cancellationToken);
         var nextSynchronous = store.GetSession(sessionId);
-        Assert.Equal(expectedSupport, next!.ContextInspection!.RepositoryMemoryItems[0].Supports[0]);
-        Assert.Equal(expectedSupport, nextSynchronous!.ContextInspection!.RepositoryMemoryItems[0].Supports[0]);
+        Assert.Equal(expectedTerm, next!.ContextInspection!.RepositoryMemorySearch!.Candidates[0].MatchedTerms[0]);
+        Assert.Equal(expectedTerm, nextSynchronous!.ContextInspection!.RepositoryMemorySearch!.Candidates[0].MatchedTerms[0]);
         Assert.Equal(expectedMessage, next.ContextInspection.ConversationItems[0].SourceMessageIds[0]);
         Assert.Equal(expectedMessage, nextSynchronous.ContextInspection.ConversationItems[0].SourceMessageIds[0]);
     }

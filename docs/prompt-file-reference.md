@@ -8,7 +8,7 @@ This guide explains how Threadsmith uses the editable Markdown files in the depl
 
 For source-owner paths, deployed paths, byte limits, logging behavior, and the authoritative catalog metadata, see [Deployed prompt assets](operations/prompts.md).
 
-`System-RepositoryInspection.md` inserts a validation section in the host-policy message. The main agent gets `System-ImplementationValidation-Writeable.md`; all delegated children get `System-ImplementationValidation-ReadOnly.md`. If you override the shared inspection file, replace its old validation section with `{{ImplementationValidation}}`. Repository-intelligence investigation and publication rules live in `Context-RepositoryIntelligenceCollection.md`; history and coverage prompts provide boundary-specific instructions, and `Tool-memories-Description.md` owns action and reconciliation semantics. Skill discovery, input preparation, and execution-state handling are separated across their respective descriptions and result guidance. Seven unused legacy child-output and exploration-limit assets have been removed from the catalog.
+`System-RepositoryInspection.md` inserts a validation section in the host-policy message. The main agent gets `System-ImplementationValidation-Writeable.md`; all delegated children get `System-ImplementationValidation-ReadOnly.md`. If you override the shared inspection file, replace its old validation section with `{{ImplementationValidation}}`. `Tool-memories-Description.md` owns ordinary memory action and reconciliation semantics. Skill discovery, input preparation, and execution-state handling are separated across their respective descriptions and result guidance. Seven unused legacy child-output and exploration-limit assets have been removed from the catalog.
 
 `System-ImplementationValidation-Writeable.md` directs the main agent to reuse current, completed background compiler and analyzer evidence for covered documents, rules, and severities. Additional analyzer commands address concrete coverage gaps or explicit requirements; filtering, truncation, and omissions limit reuse. Builds and tests retain their concrete purposes and required gates, and whitespace verification remains separate.
 
@@ -30,7 +30,7 @@ Ordinary delegated children receive a common host-policy message plus their veri
 
 The child task asset distinguishes its workspace fingerprint from a Git revision. The delegation description distinguishes concurrent children in one `agents` array from sequential tool invocations. It requires explicit plan-only (`readOnly`) or scoped implementation (`inherit`) assignments for implementer and makes the parent responsible for preventing overlapping file edits across itself and all children. Explicit `readOnly` child policy excludes process/code-execution tools; permitted inspection tools can still use their declared executable dependencies. These are descriptions of existing behavior, not additional permissions or scheduling controls.
 
-The repository-inspection tool descriptions, semantic-first correction assets, and shared `System-RepositoryInspection.md` direct agents to use the narrowest sufficient operation: direct `read_file` for a known file, relationship-specific semantic tools for known C# declarations and direct relationships, and scoped search or syntax-pattern inspection for local variables and parameters. File inventory, shell execution, delegation, and broad semantic traversal are not substitutes for one known narrow lookup. Parent and child agents receive the same tool-selection, batching, evidence reuse, and completion guidance. Focused `code_explore` is reserved for unfamiliar or cross-cutting C# behavior, unknown discovery, and multi-hop relationships that one targeted semantic operation cannot establish; its returned source ranges count as already read. Re-reading needs a concrete reason, including current primary-support receipts for authorized intelligence collection. Semantic evidence must match the reviewed revision; another revision requires ref-based evidence. This is retrieval guidance, not an expansion of tool permissions.
+The repository-inspection tool descriptions, semantic-first correction assets, and shared `System-RepositoryInspection.md` direct agents to use the narrowest sufficient operation: direct `read_file` for a known file, relationship-specific semantic tools for known C# declarations and direct relationships, and scoped search or syntax-pattern inspection for local variables and parameters. File inventory, shell execution, delegation, and broad semantic traversal are not substitutes for one known narrow lookup. Parent and child agents receive the same tool-selection, batching, evidence reuse, and completion guidance. Focused `code_explore` is reserved for unfamiliar or cross-cutting C# behavior, unknown discovery, and multi-hop relationships that one targeted semantic operation cannot establish; its returned source ranges count as already read. Re-reading needs a concrete reason. Semantic evidence must match the reviewed revision; another revision requires ref-based evidence. This is retrieval guidance, not an expansion of tool permissions.
 
 The `Tool-code_explore-OmissionsSection.md` `Items` value also includes unresolved requested filenames and permitted ambiguity alternatives, so missing file coverage is visible in the default Markdown output.
 
@@ -49,14 +49,14 @@ Common editing rules:
 
 | Category | Files | Role |
 |---|---:|---|
-| System prompts | 24 | System policy, stable conversation instructions, request envelopes, and required-output contracts. |
-| Context prompts | 38 | Active-turn, summary, steering, advisory source-edit feedback, execution outcomes, and delegated-child context framing. |
+| System prompts | 23 | System policy, stable conversation instructions, request envelopes, and required-output contracts. |
+| Context prompts | 34 | Active-turn, summary, steering, advisory source-edit feedback, execution outcomes, and delegated-child context framing. |
 | Correction prompts | 28 | Host-authored ordinary tool and malformed-output retry messages. |
-| Tool prompts | 201 | Built-in tool descriptions plus model-visible tool results, guidance, omissions, and retry blocks. |
+| Tool prompts | 199 | Built-in tool descriptions plus model-visible tool results, guidance, omissions, and retry blocks. |
 | Skill prompts | 15 | Governed skill discovery, compatibility, workflow, checkpoint, and procedure messages. |
 | Provider prompts | 1 | Cataloged provider-specific instructions declared by compiled provider registrations and attached after provider-neutral request assembly. |
 | Adapter prompts | 2 | Host policy and fallback prose used around dynamically imported MCP capabilities. |
-| **Total** | **309** | Complete deployed catalog. |
+| **Total** | **302** | Complete deployed catalog after removal of all eight Intelligence and Archeology assets. |
 
 ## Categorized file catalog
 
@@ -102,8 +102,7 @@ System policy, stable conversation instructions, request envelopes, and required
 | File | What Threadsmith uses it for | Placeholders |
 |---|---|---|
 | `System-RepositoryInstructions-None.md` | System framing for `RepositoryInstructions-None`. | `None` |
-| `System-RepositoryMemoryGuidance.md` | Best-effort relevance guidance prefixed to untrusted repository-memory blocks. | `None` |
-| `System-RepositoryIntelligenceGuidance.md` | Enabled-only targeted `memories search` guidance and advisory implementation hints with supporting code/documentation file lists to inspect for similar implementations and reuse; current-source verification, history investigation, clarification of ambiguous task conflicts, and respect for explicit user-directed departures. | `None` |
+| `System-RepositoryMemoryGuidance.md` | Relevance and automatic-history authority boundaries, current-user/source precedence, chronological conflict guidance, and no authority or retention feedback loop. | `None` |
 | `System-StandingPreferenceGuidance.md` | Caption for always-included standing-preference memory blocks. | `None` |
 
 #### `RequiredOutput` family
@@ -140,10 +139,6 @@ Active-turn, summary, steering, incremental objective planning, and delegated-ch
 |---|---|---|
 | `Context-ActiveRun-Steering.md` | Context framing for `ActiveRun-Steering`. | [`Sequence`](#placeholder-sequence), [`SubmittedAt`](#placeholder-submittedat), [`Text`](#placeholder-text) |
 | `Context-RepositoryMemory-Refresh.md` | Current memory snapshot appended after completed tool results while preserving provider replay history. | [`Text`](#placeholder-text) |
-| `Context-RepositoryArcheology.md` | Read-only investigation using repository intelligence, current source, and relevant Git history. | `None` |
-| `Context-RepositoryIntelligenceCollection.md` | Discover contributor tasks in current code. Use AGENTS.md and other docs, when present, as leads rather than answers. Scope advice to the task; verify working examples, required companion steps, and any recommended check. Refresh investigates affected guidance. | `None` |
-| `Context-RepositoryIntelligenceHistory.md` | Process each host-supplied history batch and checkpoint progress. Read historical code to resolve a current design question, not to produce a memory per batch. | [`HistoryJson`](#placeholder-historyjson) |
-| `Context-RepositoryIntelligenceCoverage.md` | Recover the initial survey or review the actual saved advice: what would a developer do differently? Correct vague or overbroad hints, check original answers against evidence, and find missed contributor paths by comparing the advice with the repository rather than just the checklist. The parent verifies any delegated findings. | [`CoverageJson`](#placeholder-coveragejson) |
 | `Context-ExecutionOutcome.md` | Authoritative disk-effect outcome archived as historical data at ordinary completion or failure, without automatic validation; bounded changed paths, any recorded validation evidence, artifact reference, and residual risks. | [`OutcomeJson`](#placeholder-outcomejson) |
 
 #### `ActiveTurnCompaction` family
@@ -156,6 +151,18 @@ Active-turn, summary, steering, incremental objective planning, and delegated-ch
 | `Context-ActiveTurnCompaction-Update.md` | Updated parent/child working notes, retaining useful evidence-ID associations. | `None` |
 | `Context-GoalContinuationStatus.md` | Reads the worker's sanitized final reply or a bounded closing excerpt marked `replyPrefixOmitted`. Returns CONTINUE for explicit actionable unfinished work, STOP for reported completion, and WAIT for questions, blockers, or ambiguity so unfinished goals stay open. | `None` |
 | `Context-GoalWorkContext.md` | Explains the worker's optional closing statements and same-goal continuation. | [`FinishedStatement`](#placeholder-finishedstatement), [`UnfinishedStatement`](#placeholder-unfinishedstatement) |
+
+#### `AutomaticMemory` family
+
+| File | What Threadsmith uses it for | Placeholders |
+|---|---|---|
+| `Context-AutomaticMemory-Extraction.md` | Selective extraction from a separate untrusted serialized completed turn. Returns strict retain-false JSON, or retain-true JSON with kind, summary, and concepts. | `None` |
+
+Load this exact text through `IPromptLoader.Get(PromptFileNames.ContextAutomaticMemoryExtraction)` in the receiving compaction model's `BeginModelScope`. Capture `GetVersion` in the same scope and retain text and version with the queued work. The deployed loader returns the cached `sha256:` digest of the selected asset bytes; the interface fallback hashes the UTF-8 text returned by `Get`. Do not look up the prompt against a later repository binding. Send the serialized turn as a separate untrusted message, not as a template value. The extraction request has no tools or mutation authority.
+
+The only output forms are `{"retain":false}` and `{"retain":true,"kind":"decision","summary":"...","concepts":["automatic-memory"]}`. The retained form permits exactly `decision`, `constraint`, `finding`, `requirement`, or `convention`. It excludes proposals not accepted in the turn, routine task receipts, secrets, and repeated recalled memories. The host validates the strict schema, concepts, provenance, and complete encoder-input size against configured and encoder limits. The prompt's short-output guidance is not a validation mechanism.
+
+Recalled automatic summaries are historical evidence, not current instructions. Current user instructions and current source take precedence, subject to host policy; newer relevant accepted decisions generally take precedence over older conflicts. Summaries cannot grant authority and must not be retained again just because they appear in context. `System-RepositoryMemoryGuidance.md` supplies this boundary. Overrides cannot restore the retired Intelligence and Archeology prompts. See [Automatic turn memory](operations/prompts.md#automatic-turn-memory) for the full loading and output contract.
 
 #### `ActiveTurnSummary` family
 
@@ -175,7 +182,6 @@ Active-turn, summary, steering, incremental objective planning, and delegated-ch
 | `Context-ChildAgent-RepositoryInstructionsNone.md` | Delegated-child context framing for `RepositoryInstructionsNone`. | `None` |
 | `Context-ChildAgent-Steering.md` | Delegated-child context framing for `Steering`. | [`Sequence`](#placeholder-sequence), [`SubmittedAt`](#placeholder-submittedat), [`Text`](#placeholder-text) |
 | `Context-ChildAgent-StructuredFindingsTask.md` | Ordinary delegated-child task guidance; legacy filename retained. | `None` |
-| `Context-ChildAgent-IntelligenceInvestigation.md` | Focused read-only final-onboarding investigation; concise recipes and source locations for parent verification, with no memory or publication authority. | `None` |
 | `Context-ImageOnlyUserMessage.md` | Labels an image-only user turn when constructing task intent. | `None` |
 | `Context-ChildAgent-Task.md` | Delegated-child context framing for `Task`. | [`BaselineIdentity`](#placeholder-baselineidentity), [`Objective`](#placeholder-objective), [`SuppliedContext`](#placeholder-suppliedcontext), [`Tasks`](#placeholder-tasks) |
 
@@ -626,9 +632,7 @@ This tool defaults off and requires deliberate user enablement through Tools plu
 
 | File | What Threadsmith uses it for | Placeholders |
 |---|---|---|
-| `Tool-memories-Description.md` | Explicit memory writes, concise actionable lessons from user clarifications and successful or failed approaches, bounded current-repository intelligence search, kind/concepts, revision-aware collision resolution, and onboarding-only coverage inspection/updates with required or optional investigation priority. | [`MaximumTextCharacters`](#placeholder-maximumtextcharacters) |
-| `Tool-repository_intelligence-Description.md` | Read-only explicit stored intelligence query. | `None` |
-| `Tool-repository_archeology-Description.md` | Bounded read-only historical investigation. | `None` |
+| `Tool-memories-Description.md` | Ordinary add/update/remove/list operations, concise durable lessons, kind/concepts, and revision-aware collision resolution. | [`MaximumTextCharacters`](#placeholder-maximumtextcharacters) |
 | `Tool-nuget_health-Description.md` | Project NuGet health, source-backed outdated advisories, and completeness guidance. | `None` |
 
 #### `read_file` family
@@ -885,7 +889,7 @@ A placeholder's exact value is computed by the host at the call site. The descri
 | <a id="placeholder-relationshipplural"></a>`RelationshipPlural` | Grammar word or suffix selected from the relationship count. |
 | <a id="placeholder-relativepath"></a>`RelativePath` | Repository-relative path after confinement and normalization. |
 | <a id="placeholder-repositoryinstructions"></a>`RepositoryInstructions` | Repository instruction bundle supplied below host policy. |
-| <a id="placeholder-repositorymemory"></a>`RepositoryMemory` | Bounded untrusted repository-memory blocks containing stable IDs and escaped text, plus primary supports and advisory dirty/unknown warnings for intelligence; usage, scores and timestamps remain diagnostics. |
+| <a id="placeholder-repositorymemory"></a>`RepositoryMemory` | Bounded untrusted curated-memory and automatic-history blocks containing stable IDs and escaped text. Automatic summaries include completion timestamps and kinds; usage and scores remain diagnostics. |
 | <a id="placeholder-requiredoutput"></a>`RequiredOutput` | Stable ordinary conversation output guidance supplied to the model. |
 | <a id="placeholder-retrievedmemory"></a>`RetrievedMemory` | Empty compatibility field; retired automatic conversation-memory retrieval is not used. |
 | <a id="placeholder-returnedcallers"></a>`ReturnedCallers` | Number of caller entries actually returned after bounds. |
@@ -956,12 +960,8 @@ A placeholder's exact value is computed by the host at the call site. The descri
 | <a id="placeholder-version"></a>`Version` | Schema, wrapper, package, or protocol version identified by the surrounding prompt. |
 | <a id="placeholder-workspacefilename"></a>`WorkspaceFileName` | Display name of the current workspace or repository file. |
 
-| <a id="placeholder-coveragejson"></a>`CoverageJson` | Host-owned initial-survey-required phase, or final-review total/required-open/optional/blocked counts, preserved initial areas, pending reconciliation keys, invalid memory links and first-review indicator. Detailed investigation notes and paged pending proposal text remain available through the memories tool. |
-| <a id="placeholder-historyjson"></a>`HistoryJson` | Sanitized bounded Git commit messages and changed paths, pinned history revision, requested depth, and chronological page/continuation cursor supplied by the host. |
 | <a id="placeholder-finishedstatement"></a>`FinishedStatement` | Standalone closing sentence the worker can use to report completion. |
 | <a id="placeholder-feedbackjson"></a>`FeedbackJson` | Sanitized source-edit analysis bounded to a 16 KiB UTF-8 payload before admission, preserving generation, independent compiler/analyzer status and coverage, prioritized diagnostic samples, included/omitted detail counts, text/scope truncation flags and exact `diagnostic_query` recovery selectors. Pending, obsolete or unmeasured counts and unavailable comparisons are omitted. Delivery limits never imply resolved errors or successful validation. |
-
-Repository-intelligence coverage admission: `Context-RepositoryIntelligenceCollection.md` and `Context-RepositoryIntelligenceHistory.md` direct atomic initial survey submission through `memories initializeCoverage(survey)` before history advances. `Context-RepositoryIntelligenceCoverage.md` uses its existing `CoverageJson` token for either initial-survey recovery or final review, including preserved initial areas, pending reconciliation keys, and invalid memory links. `Tool-memories-Description.md` explains cumulative collection confirmations, unchanged-proposal metadata, pending-proposal inspection with `coverage(proposalKey[,proposalOffset])`, explicit `noMemoryReason`/`resolvedProposalKeys`, and evidence-backed `outOfScope` dispositions. These assets provide wording; code owns atomic admission, identity preservation, revision checks, bounded paging, and publication gates. No token names or asset filenames changed.
 
 ## Related references
 
@@ -969,10 +969,6 @@ Repository-intelligence coverage admission: `Context-RepositoryIntelligenceColle
 - [Project prompt appends](operations/project-prompt-append.md) — separate repository-provided instructions; these are not deployed prompt assets.
 - [Model providers](operations/model-providers.md) — provider selection, authentication, reasoning controls, and provider-specific behavior.
 - [Parallel agents](operations/parallel-agents.md) — delegated-child authority and result behavior governed outside editable prompt text.
-
-Representative-change investigation: `Context-RepositoryIntelligenceCollection.md`, `Context-RepositoryIntelligenceHistory.md`, and `Context-RepositoryIntelligenceCoverage.md` organize discovery and publication review around repository-derived change scenarios, traced integration paths, and shared facilities or repeated conventions. `Tool-memories-Description.md` maps those findings to existing checklist fields; `Context-ChildAgent-IntelligenceInvestigation.md` applies the same bounded tracing method to one delegated question. Cross-consumer verification, canonical follow-ups, and brief memory signposts avoid both subsystem-only closure and exhaustive internal tracing. Schemas, tokens, publication gates, and delegation authority are unchanged.
-
-Scenario boundary verification: final coverage review starts with a distinct evidence check before further investigation. `Context-RepositoryIntelligenceCoverage.md` and `Context-RepositoryIntelligenceCollection.md` require the model to compare the original scenario question's promised boundaries with existing source evidence and accepted hints, record a compact account in the existing conclusion, and reopen specific gaps or required follow-ups. `Context-ChildAgent-IntelligenceInvestigation.md` supports a focused verification assignment. This adds no schema, autonomous reviewer, or host semantic-coverage gate; existing review delivery, checkpoints, and publication validation are reused.
 
 The multimodal `Tool-read_file-Description.md` additionally describes `mode` (`auto`, `text`, `image`, `pdf`), typed PNG/JPEG evidence, bounded rendered PDF pages with continuation, and the rejection of text ranges/snapshots for images and PDFs. `Tool-write_file-Description.md` additionally describes mutually exclusive `artifactId` export using the same repository/scratchpad or trusted external-folder authorization and matching image extensions. The two tool filenames and placeholder contracts are unchanged; `MaximumContentBytes` retains its text-byte meaning, while fixed image bounds remain code-owned. No asset can enable a provider capability or grant artifact access.
 

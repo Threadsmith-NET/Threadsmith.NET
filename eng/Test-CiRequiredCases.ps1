@@ -11,7 +11,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $required = @{
-    'Threadsmith.CoreRuntime.Tests.ParallelAgents.Plan91DelegationToolTests.IntelligenceInvestigators_AreNarrowAndCannotSupplyParentReceipts' = 1
     'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.ApplicationCompositionContext_NoLongerExists' = 1
     'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.ApplicationCompositionInputs_HasFiveCohesiveSubRecords' = 1
     'Threadsmith.Architecture.Tests.Architecture.CompositionBoundariesTests.InputBundles_AreImmutableSealedRecordsWithInitOnlyProperties' = 1

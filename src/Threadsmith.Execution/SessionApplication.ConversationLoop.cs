@@ -23,21 +23,6 @@ public sealed partial class SessionApplication
         var maximumModelRounds = _limits.MaxModelRounds;
         var correctiveTurns = new CorrectiveTurnState(Math.Max(0, _limits.MaxCorrectiveTurns));
         var invocationContext = await CreateToolInvocationContextAsync(registration, cancellationToken);
-        if (registration.IntelligenceOperation != RepositoryIntelligenceOperation.None)
-        {
-            if (_intelligenceOperations is null || invocationContext is null)
-            {
-                throw new InvalidOperationException("Repository intelligence execution is unavailable.");
-            }
-
-            ValidateIntelligenceCollectionTools(registration.IntelligenceOperation, ConversationToolAvailability.CreateSnapshot(
-                _toolPipeline, _toolRegistry, registration.SessionId, runId, invocationContext, toolsWithheld: false));
-            registration.IntelligenceRun = await _intelligenceOperations.BeginAsync(
-                registration.SessionId, runId, invocationContext.RepositoryPath, registration.IntelligenceOperation, registration.IntelligenceHistoryDepth, cancellationToken);
-            invocationContext = invocationContext with { IntelligenceRun = registration.IntelligenceRun };
-            cancellationToken = registration.IntelligenceRun.CancellationToken;
-        }
-
         await using var operationScope = new ToolOperationScope(cancellationToken);
         invocationContext = invocationContext is null ? null : invocationContext with { OperationScope = operationScope };
         var workspaceAvailable = invocationContext?.WorkspaceId is not null;
@@ -46,16 +31,6 @@ public sealed partial class SessionApplication
             _activeTurnCompactionPolicy.MaximumSourcesPerGroup,
             RequirePrompts(),
             _limits.MaxRetainedToolCalls);
-
-        if (registration.IntelligenceRun?.PendingHistoryPage is not null && invocationContext is not null)
-        {
-            await SupplyIntelligenceHistoryAsync(runId, registration, phase, invocationContext, loopState, 0, cancellationToken);
-        }
-
-        if (registration.IntelligenceRun?.CanCompleteWithoutModel == true)
-        {
-            return;
-        }
 
         SourceEditFeedbackDelivery? deferredFeedback = null;
         SourceEditAnalysis? feedbackAwaitingReview = null;
@@ -144,19 +119,6 @@ public sealed partial class SessionApplication
             ConversationRoundOutcome outcome;
             try
             {
-                if (registration.IntelligenceRun is { IsCoverageReviewActive: true } && invocationContext is not null)
-                {
-                    var currentContext = await CreateToolInvocationContextAsync(registration, cancellationToken)
-                        ?? throw new InvalidOperationException("Repository intelligence execution is unavailable.");
-                    if (RepositoryIdentity.Create(currentContext.RepositoryPath) != RepositoryIdentity.Create(invocationContext.RepositoryPath))
-                    {
-                        throw new InvalidOperationException("The repository changed during coverage collection.");
-                    }
-
-                    ValidateIntelligenceCollectionTools(registration.IntelligenceOperation, ConversationToolAvailability.CreateSnapshot(
-                        _toolPipeline, _toolRegistry, registration.SessionId, runId, currentContext with { IntelligenceRun = registration.IntelligenceRun }, toolsWithheld: false));
-                }
-
                 outcome = await ExecuteConversationRoundAsync(
                     round,
                     loopState,
@@ -180,11 +142,6 @@ public sealed partial class SessionApplication
             }
 
             registration.ContinueUnfinishedGoal = false;
-            if (registration.IntelligenceRun is { IsCoverageReviewActive: true } coverageRun)
-            {
-                await coverageRun.SaveCheckpointAsync(_sanitizer.Sanitize(string.Join("\n", outcome.TextOutput, loopState.CompactionSummary?.Content)), cancellationToken);
-            }
-
             var submittedSteering = outcome.PreToolSteering.Count > 0
                 ? outcome.PreToolSteering
                 : await _steering.PauseParentAtBoundaryAsync(
@@ -245,51 +202,6 @@ public sealed partial class SessionApplication
             var activeGoal = registration.RoundGoal;
             if (!outcome.ToolInvoked || outcome.PolicyBlocked)
             {
-                if (registration.IntelligenceRun is { } coverage
-                    && await coverage.ContinueCoverageAsync(_sanitizer.Sanitize(string.Join("\n", outcome.TextOutput, loopState.CompactionSummary?.Content)), cancellationToken) is { } coverageInstructions)
-                {
-                    if (!string.IsNullOrWhiteSpace(outcome.TextOutput))
-                    {
-                        loopState.CommitStandaloneMessage(modelRound, CreateVisibleAssistantMessage(outcome.TextOutput), purgeAfterCorrection: false);
-                    }
-
-                    loopState.CommitStandaloneMessage(
-                        modelRound,
-                        new ModelMessage
-                        {
-                            Role = ModelMessageRole.HostContext,
-                            SectionId = "repository-intelligence-coverage",
-                            Content = [new ModelContentPart { Content = coverageInstructions }],
-                        },
-                        purgeAfterCorrection: false);
-                    if (maximumModelRounds > 0 && modelRound == maximumModelRounds)
-                    {
-                        throw new InvalidOperationException("The model round limit was reached before onboarding coverage completed. Preparation was checkpointed; the prior collection was preserved.");
-                    }
-
-                    loopState.ReleaseCompletedReplay();
-                    continue;
-                }
-
-                if (registration.IntelligenceRun?.PendingHistoryPage is not null && invocationContext is not null)
-                {
-                    if (!string.IsNullOrWhiteSpace(outcome.TextOutput))
-                    {
-                        loopState.CommitStandaloneMessage(modelRound, CreateVisibleAssistantMessage(outcome.TextOutput), purgeAfterCorrection: false);
-                    }
-
-                    var checkpointContext = string.Join("\n", outcome.TextOutput, loopState.CompactionSummary?.Content);
-                    await registration.IntelligenceRun.SaveCheckpointAsync(_sanitizer.Sanitize(checkpointContext), cancellationToken);
-                    if (maximumModelRounds > 0 && modelRound == maximumModelRounds)
-                    {
-                        throw new InvalidOperationException("The model round limit was reached before onboarding history completed. The prior collection was preserved.");
-                    }
-
-                    await SupplyIntelligenceHistoryAsync(runId, registration, phase, invocationContext, loopState, modelRound, cancellationToken);
-                    loopState.ReleaseCompletedReplay();
-                    continue;
-                }
-
                 // Reconcile edit feedback completed during this response before allowing a final exit.
                 var finalFeedbackDelivery = _sourceEdits is null ? null
                     : await _sourceEdits.WaitForFinalFeedbackDeliveryAsync(registration.SessionId, runId, activeGoal is not null, cancellationToken);
@@ -350,7 +262,7 @@ public sealed partial class SessionApplication
                 }
 
                 // A goal can be set while this round is paused even when no steering text is submitted.
-                if (activeGoal is null && registration.IntelligenceOperation == RepositoryIntelligenceOperation.None
+                if (activeGoal is null
                     && _sessions.TryGetValue(registration.SessionId, out var updated) && updated.Goal is not null)
                 {
                     if (maximumModelRounds > 0 && modelRound == maximumModelRounds)
@@ -384,6 +296,7 @@ public sealed partial class SessionApplication
                     await PublishDeferredAnswerAsync(outcome, cancellationToken);
                 }
 
+                registration.AutomaticMemory.FinalResponse = outcome.TextOutput;
                 return;
             }
 
@@ -456,6 +369,15 @@ public sealed partial class SessionApplication
     {
         foreach (var message in messages)
         {
+            if (registration.AutomaticMemory.Clarifications.Count < 16 && message.Text.Length <= 2048)
+            {
+                registration.AutomaticMemory.Clarifications.Add(message.Text);
+            }
+            else
+            {
+                registration.AutomaticMemory.Rejected = true;
+            }
+
             registration.MemoryCurrentInstruction = message.Text;
             registration.MemoryIntent.Advance();
             if (!loopState.TransientState.HasResponses || registration.UsesConceptDiscovery
@@ -523,6 +445,7 @@ public sealed partial class SessionApplication
         registration.ReceiptWorkspaceId = invocationContext?.WorkspaceId;
         registration.ReceiptRepositoryIdentity = invocationContext is null ? null : RepositoryIdentity.Create(invocationContext.RepositoryPath);
         registration.RepositoryIdentity = invocationContext?.RepositoryPath;
+        CaptureAutomaticMemoryRepository(registration, invocationContext);
         return invocationContext is null ? null : invocationContext with { UserQuestions = _userQuestions, ReceiptChecks = registration.ReceiptChecks, ReceiptBaseline = () => _sourceEdits?.GetReceiptBaseline(invocationContext.WorkspaceId) };
     }
 
@@ -555,12 +478,9 @@ public sealed partial class SessionApplication
             }
 
             var options = _repositoryMemoryOptions?.Capture(identity) ?? new RepositoryMemoryOptions();
-            var intelligenceEnabled = options.Intelligence.Enabled
-                && _repositoryIntelligence?.Capture(identity).IsEffective == true;
-            if (registration.MemoryOptions != options || registration.IntelligenceEnabled != intelligenceEnabled)
+            if (registration.MemoryOptions != options)
             {
                 registration.MemoryOptions = options;
-                registration.IntelligenceEnabled = intelligenceEnabled;
                 loopState.InvalidateFrozenContext();
             }
 
@@ -591,16 +511,6 @@ public sealed partial class SessionApplication
         }
     }
 
-    private static void ValidateIntelligenceCollectionTools(RepositoryIntelligenceOperation operation, ConversationToolSnapshot tools)
-    {
-        if (operation is RepositoryIntelligenceOperation.Onboard or RepositoryIntelligenceOperation.Refresh
-            && (!tools.Registrations.Any(item => item.Implementation is MemoriesTool)
-                || !tools.Registrations.Any(item => item.Implementation is ReadFileTool)))
-        {
-            throw new InvalidOperationException("Repository intelligence collection requires the enabled built-in memories and read_file tools under the current trust and tool policy. The prior collection was preserved.");
-        }
-    }
-
     private async Task<ConversationRound> PrepareConversationRoundAsync(
         RunId runId,
         RunRegistration registration,
@@ -622,7 +532,6 @@ public sealed partial class SessionApplication
             toolsWithheld: false,
             prompts: _conversationToolSnapshots is null ? null : _prompts);
         var conversationDefinitions = conversationTools.Definitions;
-        ValidateIntelligenceCollectionTools(registration.IntelligenceOperation, conversationTools);
         var memoriesEnabled = conversationDefinitions.Any(definition => definition.Id == "memories");
         await RefreshMemoryContextAsync(registration, invocationContext, memoriesEnabled, loopState, cancellationToken);
 
@@ -667,7 +576,6 @@ public sealed partial class SessionApplication
                 _defaultModelProfileId) with
             {
                 RepositoryMemoriesEnabled = memoriesEnabled,
-                IntelligenceEnabled = registration.IntelligenceEnabled,
                 RepositoryMemoryOptions = registration.MemoryOptions,
                 RepositoryMemoryCurrentInstruction = registration.MemoryCurrentInstruction,
                 RepositoryMemoryConcepts = registration.MemoryConcepts.ToArray(),
@@ -695,9 +603,7 @@ public sealed partial class SessionApplication
 
         var resolvedProfileId = context?.ModelResolution?.ProfileId ?? modelPreference?.ProfileId ?? _defaultModelProfileId;
         using var resolvedPromptScope = _prompts.BeginModelScope(resolvedProfileId);
-        var live = registration.IntelligenceOperation == RepositoryIntelligenceOperation.None
-            ? _sessions.GetValueOrDefault(registration.SessionId)
-            : null;
+        var live = _sessions.GetValueOrDefault(registration.SessionId);
         var activeGoal = live?.Goal is not null ? live : null;
 
         var goalChanged = activeGoal?.GoalRevision != registration.RoundGoal?.GoalRevision;
@@ -848,6 +754,7 @@ public sealed partial class SessionApplication
             _sessionPreferences?.IncludeReasoningText ?? false);
         modelRequest = modelRequest with { TransientState = loopState.TransientState };
         modelRequest = ModelRequestPreparation.Prepare(_model, modelRequest);
+        CaptureAutomaticMemoryModel(registration, modelRequest, context?.ModelResolution);
         if (loopState.TransientState.HasResponses && context is not null
             && modelRequest.WireEstimate?.WireInputTokens > context.Inspection.TokenBudget)
         {
@@ -1339,8 +1246,7 @@ public sealed partial class SessionApplication
     }
 
     private bool IsPreparedGoalCurrent(ConversationRound round) =>
-        round.Registration.IntelligenceOperation != RepositoryIntelligenceOperation.None
-        || _sessions.GetValueOrDefault(round.Registration.SessionId)?.GoalRevision == round.GoalRevision;
+        _sessions.GetValueOrDefault(round.Registration.SessionId)?.GoalRevision == round.GoalRevision;
 
     private async Task ProcessModelChunkAsync(
         ModelChunk chunk,
@@ -2086,61 +1992,16 @@ public sealed partial class SessionApplication
         return correctiveTurns.TryBeginAttempt(out attemptNumber);
     }
 
-    private async Task InvokeBeforeModelRequestHookAsync(
+    private Task InvokeBeforeModelRequestHookAsync(
         ModelRequestHookBoundary boundary,
         CancellationToken cancellationToken)
-    {
-        if (_hooks is null)
-        {
-            return;
-        }
+        => boundary.BeforeAsync(_hooks, cancellationToken);
 
-        var hookDecision = await _hooks.InvokeAsync(
-            HookPoint.BeforeModelRequest,
-            boundary.SessionId,
-            boundary.RunId,
-            boundary.RepositoryIdentity,
-            boundary.OperationId,
-            boundary.Generation,
-            new Dictionary<string, string>
-            {
-                ["stage"] = boundary.Stage,
-                ["workload"] = boundary.WorkloadClass.ToString(),
-                ["containsSensitiveData"] = boundary.ContainsSensitiveData.ToString(),
-                ["toolCount"] = boundary.ToolCount.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            },
-            cancellationToken: cancellationToken);
-        if (hookDecision.Decision == HookDecisionKind.Block)
-        {
-            throw new UnauthorizedAccessException("A trusted managed lifecycle policy blocked the model request.");
-        }
-    }
-
-    private async Task InvokeAfterModelRequestHookAsync(
+    private Task InvokeAfterModelRequestHookAsync(
         ModelRequestHookBoundary boundary,
         bool modelSucceeded,
         bool usageReported)
-    {
-        if (_hooks is null)
-        {
-            return;
-        }
-
-        _ = await _hooks.InvokeAsync(
-            HookPoint.AfterModelRequest,
-            boundary.SessionId,
-            boundary.RunId,
-            boundary.RepositoryIdentity,
-            boundary.OperationId,
-            boundary.Generation,
-            new Dictionary<string, string>
-            {
-                ["stage"] = boundary.Stage,
-                ["succeeded"] = modelSucceeded.ToString(),
-                ["usageReported"] = usageReported.ToString(),
-            },
-            cancellationToken: CancellationToken.None);
-    }
+        => boundary.AfterAsync(_hooks, modelSucceeded, usageReported);
 
     private static ContextAssemblyRequest CreateContextAssemblyRequest(
         RunRegistration registration,
@@ -2176,8 +2037,6 @@ public sealed partial class SessionApplication
             DefaultModelProfileId = modelPreference?.ProfileId
                 ?? defaultModelProfileId,
             CurrentTurnHostContext = registration.CurrentTurnHostContext,
-            IntelligenceInstructionResolver = registration.IntelligenceRun is { } intelligence
-                ? () => intelligence.Instructions : null,
             CurrentMessageId = registration.CurrentMessageId,
             ConversationModeOverride = registration.ConversationMode,
             ConversationModeSource = "session-state",
@@ -3237,17 +3096,6 @@ public sealed partial class SessionApplication
         int? FirstNeverDeliveredMessageIndex,
         IReadOnlyList<ActiveTurnEvidenceReference> EvidenceReferences);
 
-    private sealed record ModelRequestHookBoundary(
-        SessionId SessionId,
-        RunId RunId,
-        string? RepositoryIdentity,
-        Guid OperationId,
-        int Generation,
-        string Stage,
-        WorkloadClass WorkloadClass,
-        bool ContainsSensitiveData,
-        int ToolCount);
-
     private sealed record PendingActiveTurnSource(
         string ToolCallId,
         ActiveTurnSourceKind Kind,
@@ -3544,9 +3392,7 @@ public sealed partial class SessionApplication
                 return refreshed;
             }
 
-            // Only the host-owned intelligence suffix can change instruction eligibility mid-turn.
-            // Repository/provider authority changes still require a new turn.
-            var intelligenceSuffix = Environment.NewLine + _prompts.Get(PromptFileNames.SystemRepositoryIntelligenceGuidance);
+            // Repository/provider authority changes require a new turn.
             var oldInstructions = Instructions(previous);
             var newInstructions = Instructions(refreshed);
             if (!oldInstructions.SequenceEqual(newInstructions)
@@ -3557,75 +3403,43 @@ public sealed partial class SessionApplication
                 throw new ModelProviderException("Context refresh changed active continuation authority; start a fresh turn.");
             }
 
-            var previousIntelligence = HasIntelligenceGuidance(previous);
-            var refreshedIntelligence = HasIntelligenceGuidance(refreshed);
-
-            // A recall lookup is not itself a history rewrite. Preserve the delivered prefix and
-            // private responses when guidance and the selected memory snapshot are unchanged.
-            var intelligenceAffected = previousIntelligence != refreshedIntelligence
-                || ((previousIntelligence || refreshedIntelligence)
-                    && (!string.Equals(_memoryContextText, memoryText, StringComparison.Ordinal)
-                        || !(previous.RepositoryMemoryInclusions ?? []).SequenceEqual(refreshed.RepositoryMemoryInclusions ?? [])));
-            if (!intelligenceAffected)
+            // A recall lookup does not rewrite history. Keep the delivered prefix and private responses.
+            if (!string.Equals(_memoryContextText, memoryText, StringComparison.Ordinal))
             {
-                if (!string.Equals(_memoryContextText, memoryText, StringComparison.Ordinal))
+                var message = new ModelMessage
                 {
-                    var message = new ModelMessage
-                    {
-                        Role = ModelMessageRole.HostContext,
-                        SectionId = "repository-memory",
-                        Content =
-                        [
-                            new ModelContentPart
-                            {
-                                Content = _prompts.Render(
-                                    PromptFileNames.ContextRepositoryMemoryRefresh,
-                                    new Dictionary<string, string>(StringComparer.Ordinal) { ["Text"] = memoryText }),
-                            },
-                        ],
-                        Sources = [.. memoryMessages.SelectMany(item => item.Sources)],
-                    };
-                    CommitStandaloneMessage(modelRound, message, purgeAfterCorrection: false);
-                    _memoryContextText = memoryText;
-                }
-
-                return previous with
-                {
-                    RepositoryMemoryInclusions = refreshed.RepositoryMemoryInclusions,
-                    MemoryConceptResolutionPending = refreshed.MemoryConceptResolutionPending,
-                    Inspection = refreshed.Inspection,
-                    ModelConstraints = previous.ModelConstraints with
-                    {
-                        ContainsSensitiveData = previous.ModelConstraints.ContainsSensitiveData || refreshed.ModelConstraints.ContainsSensitiveData,
-                    },
+                    Role = ModelMessageRole.HostContext,
+                    SectionId = "repository-memory",
+                    Content =
+                    [
+                        new ModelContentPart
+                        {
+                            Content = _prompts.Render(
+                                PromptFileNames.ContextRepositoryMemoryRefresh,
+                                new Dictionary<string, string>(StringComparer.Ordinal) { ["Text"] = memoryText }),
+                        },
+                    ],
+                    Sources = [.. memoryMessages.SelectMany(item => item.Sources)],
                 };
+                CommitStandaloneMessage(modelRound, message, purgeAfterCorrection: false);
+                _memoryContextText = memoryText;
             }
 
-            _memoryContextText = memoryText;
+            // Publish refreshed recall metadata without replacing the active continuation authority.
+            return previous with
+            {
+                RepositoryMemoryInclusions = refreshed.RepositoryMemoryInclusions,
+                MemoryConceptResolutionPending = refreshed.MemoryConceptResolutionPending,
+                Inspection = refreshed.Inspection,
+                ModelConstraints = previous.ModelConstraints with
+                {
+                    ContainsSensitiveData = previous.ModelConstraints.ContainsSensitiveData || refreshed.ModelConstraints.ContainsSensitiveData,
+                },
+            };
 
-            // Completed exchanges become ordinary historical messages for every provider mapper.
-            // Replay-only round markers must not survive revocation of private provider responses.
-            // Reuse the history-rewrite fence so provider continuation cannot retain revoked memories
-            // or enabled-only guidance in an earlier delivered prefix. Completed tool groups survive.
-            ReleaseCompletedReplay();
-            return refreshed;
-
-            bool HasIntelligenceGuidance(ContextAssemblyResult context) =>
-                (context.Messages ?? []).Any(message => message.SectionId == "host-policy"
-                    && message.GetModelVisibleContent().EndsWith(intelligenceSuffix, StringComparison.Ordinal));
-
-            IEnumerable<(ModelMessageRole Role, string SectionId, string Content)> Instructions(ContextAssemblyResult context) =>
+            static IEnumerable<(ModelMessageRole Role, string SectionId, string Content)> Instructions(ContextAssemblyResult context) =>
                 (context.Messages ?? []).Where(message => message.Role is ModelMessageRole.System or ModelMessageRole.Developer)
-                    .Select(message =>
-                    {
-                        var content = message.GetModelVisibleContent();
-                        if (message.SectionId == "host-policy" && content.EndsWith(intelligenceSuffix, StringComparison.Ordinal))
-                        {
-                            content = content[..^intelligenceSuffix.Length];
-                        }
-
-                        return (message.Role, message.SectionId, content);
-                    });
+                    .Select(message => (message.Role, message.SectionId, message.GetModelVisibleContent()));
         }
 
         public IReadOnlyList<ActiveTurnContinuationGroup> Groups => _groups;

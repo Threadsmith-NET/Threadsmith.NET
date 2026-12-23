@@ -24,25 +24,19 @@ public static class ContextInspectionSnapshots
                 SourceRunIds = item.SourceRunIds.ToArray(),
                 SourceEvidenceIds = item.SourceEvidenceIds.ToArray(),
             }).ToArray(),
-            RepositoryMemoryItems = inspection.RepositoryMemoryItems.Select(CopyMemory).ToArray(),
+            RepositoryMemoryItems = inspection.RepositoryMemoryItems.ToArray(),
             RepositoryMemorySearch = CopySearch(inspection.RepositoryMemorySearch),
-            RepositoryIntelligenceSearch = CopySearch(inspection.RepositoryIntelligenceSearch),
             RepositoryMemoryDispatch = inspection.RepositoryMemoryDispatch is { } dispatch
                 ? dispatch with { Inclusions = dispatch.Inclusions.ToArray() }
                 : null,
             RequestUsage = inspection.RequestUsage is { } usage
                 ? usage with
                 {
-                    Memories = usage.Memories.Select(CopyMemory).ToArray(),
+                    Memories = usage.Memories.ToArray(),
                     Components = usage.Components.Select(CopyComponent).ToArray(),
                 }
                 : null,
         };
-    }
-
-    private static RepositoryMemoryContextItemProjection CopyMemory(RepositoryMemoryContextItemProjection memory)
-    {
-        return memory with { Supports = memory.Supports.ToArray() };
     }
 
     private static RepositoryMemorySearchDetails? CopySearch(RepositoryMemorySearchDetails? search)

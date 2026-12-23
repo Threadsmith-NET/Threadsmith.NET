@@ -109,7 +109,6 @@ Test-Contract 'prompt payload is complete, collision-free, byte-exact, and valid
     $promptDirectory = Join-Path $payload 'prompts'
     $ownerDirectories = @(
         'src/Threadsmith.Context/Prompts',
-        'src/Threadsmith.RepositoryIntelligence/Prompts',
         'src/Threadsmith.Execution/Prompts',
         'src/Threadsmith.Tools/Prompts',
         'src/Threadsmith.DotNet/Prompts',

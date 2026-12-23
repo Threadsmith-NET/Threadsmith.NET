@@ -312,12 +312,31 @@
     "config": {
       "memories": {
         "maxNumberOfRepoMemories": 20,
-        "maxRepoMemoriesInContext": 3,
         "standingPreferenceWarningThreshold": 3,
-        "semanticMinimum": 0.47,
-        "rerankerCandidateLimit": 8,
+        // Use nested parser keys, not the flat RepositoryMemoryOptions property names.
+        "Recall": {
+          "MaximumResults": 3,
+          "MaximumQueryCharacters": 8000,
+          "SemanticMinimum": 0.47,
+          "RerankerEnabled": false,
+          "RerankerCandidateLimit": 8
+        },
+        // Trusted machine/user/environment only; independent of ordinary note capacity.
+        "AutomaticMemory": {
+          "Enabled": false,
+          "RetentionDays": 14,
+          "MaximumSummaryTokens": 192,
+          "TimeoutSeconds": 60,
+          "DisplayWhenIdle": true,
+          "Recall": {
+            "MaximumResults": 5,
+            "SemanticMinimum": 0.47,
+            "RerankerEnabled": false,
+            "RerankerCandidateLimit": 32,
+            "Concepts": { "Enabled": true, "CandidateLimit": 16 }
+          }
+        },
         "maximumTextCharacters": 2000,
-        "maximumQueryCharacters": 8000,
         "maximumQueryTerms": 32,
         "maximumCacheEntries": 64,
         "maximumDiagnostics": 64,

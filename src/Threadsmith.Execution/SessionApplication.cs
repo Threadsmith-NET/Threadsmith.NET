@@ -26,7 +26,8 @@ public sealed partial class SessionApplication :
     ICommandHandler<SetConversationContextModeCommand, bool>,
     ICommandHandler<GetConversationStateCommand, ConversationStateSnapshot>,
     ICommandHandler<SessionGoalCommand, SessionGoalResult>,
-    ISemanticRefreshPublicationGate
+    ISemanticRefreshPublicationGate,
+    IAsyncDisposable
 {
     private static readonly Meter _meter = new("Threadsmith.Execution");
     private static readonly Histogram<double> _semanticAdmissionWait = _meter.CreateHistogram<double>(
@@ -38,8 +39,6 @@ public sealed partial class SessionApplication :
     private readonly IConversationStore? _conversationStore;
     private readonly IManagedRepositoryMemoryService? _repositoryMemories;
     private readonly IRepositoryMemoryOptionsProvider? _repositoryMemoryOptions;
-    private readonly IRepositoryIntelligenceStatusProvider? _repositoryIntelligence;
-    private readonly IRepositoryIntelligenceOperations? _intelligenceOperations;
     private readonly IConversationToolSnapshotStore? _conversationToolSnapshots;
     private readonly CorrectiveMessageFactory _correctiveMessages;
     private readonly IPromptLoader _prompts;
@@ -115,6 +114,10 @@ public sealed partial class SessionApplication :
         }
 
         await JoinGoalAssessmentsAsync(cancellationToken);
+        if (_automaticMemoryWorker is not null)
+        {
+            await _automaticMemoryWorker.DisposeAsync();
+        }
     }
 
     /// <summary>Creates and registers one session using the ordinary durable event boundary.</summary>
@@ -215,15 +218,14 @@ public sealed partial class SessionApplication :
         IManagedRepositoryMemoryService? repositoryMemories = null,
         IRepositoryMemoryOptionsProvider? repositoryMemoryOptions = null,
         SourceEditApplication? sourceEdits = null,
-        IRepositoryIntelligenceStatusProvider? repositoryIntelligence = null,
-        IRepositoryIntelligenceOperations? intelligenceOperations = null,
         IImageArtifactStore? imageArtifacts = null,
         UserQuestionCoordinator? userQuestions = null,
         IReceiptEvidenceStore? receiptEvidenceStore = null,
         IModelProvider? goalAssessmentProvider = null,
         TimeProvider? outputClock = null,
         ISessionLifecycleStore? sessionLifecycleStore = null,
-        SessionYoloMode? yoloMode = null)
+        SessionYoloMode? yoloMode = null,
+        AutomaticMemoryWorker? automaticMemoryWorker = null)
     {
         ArgumentNullException.ThrowIfNull(events);
         _receiptEvidenceStore = receiptEvidenceStore;
@@ -243,6 +245,7 @@ public sealed partial class SessionApplication :
         _events = events;
         _sessionLifecycleStore = sessionLifecycleStore;
         _yoloMode = yoloMode;
+        _automaticMemoryWorker = automaticMemoryWorker;
         _outputClock = outputClock ?? TimeProvider.System;
         _userQuestions = userQuestions;
         _model = model;
@@ -275,8 +278,6 @@ public sealed partial class SessionApplication :
         _conversationStore = conversationStore;
         _repositoryMemories = repositoryMemories;
         _repositoryMemoryOptions = repositoryMemoryOptions;
-        _repositoryIntelligence = repositoryIntelligence;
-        _intelligenceOperations = intelligenceOperations;
         _conversationToolSnapshots = conversationToolSnapshots;
         _steering = steering ?? new RunSteeringCoordinator(_limits);
         _correctiveMessages = correctiveMessages;
@@ -679,8 +680,6 @@ public sealed partial class SessionApplication :
                 : _sanitizer.Sanitize(command.Request),
             criteria);
         registration = CreateRunRegistration(command.SessionId, runId, workspaceId, task, RunPhase.Intake, cancellationToken);
-        registration.IntelligenceOperation = command.IntelligenceOperation;
-        registration.IntelligenceHistoryDepth = command.IntelligenceHistoryDepth;
         if (!_runs.TryAdd(runId, registration))
         {
             registration.TurnLease?.Dispose();
@@ -690,6 +689,9 @@ public sealed partial class SessionApplication :
         }
 
         _steering.RegisterRun(command.SessionId, runId);
+        _automaticMemoryTurns.Begin(command.SessionId, runId);
+
+        registration.AutomaticMemory.OriginalRequest = task.Intent;
         return true;
     }
 
@@ -797,19 +799,6 @@ public sealed partial class SessionApplication :
             var completionToken = registration.GoalResultCommitted ? CancellationToken.None : registration.Cancellation.Token;
             completionToken.ThrowIfCancellationRequested();
 
-            if (registration.IntelligenceRun is { } intelligenceRun)
-            {
-                if (registration.IntelligenceOperation is RepositoryIntelligenceOperation.Onboard or RepositoryIntelligenceOperation.Refresh)
-                {
-                    var completionContext = await CreateToolInvocationContextAsync(registration, registration.Cancellation.Token)
-                        ?? throw new InvalidOperationException("Repository intelligence execution is unavailable.");
-                    ValidateIntelligenceCollectionTools(registration.IntelligenceOperation, ConversationToolAvailability.CreateSnapshot(
-                        _toolPipeline, _toolRegistry, registration.SessionId, runId, completionContext, toolsWithheld: false));
-                }
-
-                await intelligenceRun.CompleteAsync(registration.Cancellation.Token);
-            }
-
             // Once the terminal state commits, publish its outcome and release waiters even
             // if cancellation arrives while subscribers are processing that final publication.
             var editSucceeded = await RecordConversationOutcomeAsync(command.SessionId, runId, ExecutionCheckpointPhase.Completed, completionToken);
@@ -817,8 +806,10 @@ public sealed partial class SessionApplication :
                 editSucceeded ? RunPhase.Completion : RunPhase.Failed,
                 "scripted activity completed",
                 CancellationToken.None);
+            var completedUtc = DateTimeOffset.UtcNow;
+            registration.AutomaticMemory.CompletedUtc = completedUtc;
             await _events.PublishAsync(
-                new RunCompleted(command.SessionId, DateTimeOffset.UtcNow, runId, editSucceeded),
+                new RunCompleted(command.SessionId, completedUtc, runId, editSucceeded),
                 CancellationToken.None);
             succeeded = editSucceeded;
         }
@@ -889,20 +880,6 @@ public sealed partial class SessionApplication :
                         _logger.LogError(exception, "Question cleanup failed for {RunId}", runId.Value);
                     }
                 }
-
-                try
-                {
-                    if (registration.IntelligenceRun is { } intelligenceRun)
-                    {
-                        await intelligenceRun.DisposeAsync();
-                    }
-                }
-                catch (Exception exception)
-                {
-                    failure ??= exception;
-                    _logger.LogError(exception, "Intelligence run cleanup failed for {RunId}", runId.Value);
-                    await _events.PublishAsync(new DiagnosticObserved(command.SessionId, DateTimeOffset.UtcNow, "intelligence.cleanup.failed", "Repository intelligence cleanup failed; the run did not complete cleanly."), CancellationToken.None);
-                }
             }
             catch (Exception exception)
             {
@@ -939,6 +916,12 @@ public sealed partial class SessionApplication :
                 }
                 else
                 {
+                    // Capture prompts and physical storage before shutdown or rebinding can join this run.
+                    if (succeeded)
+                    {
+                        CompleteAutomaticMemoryTurn(runId, registration);
+                    }
+
                     registration.Completion.TrySetResult(succeeded);
                 }
             }
@@ -1310,6 +1293,8 @@ public sealed partial class SessionApplication :
             Budget = new RunRequestBudget(budget);
         }
 
+        public AutomaticMemoryInputState AutomaticMemory { get; } = new();
+
         public IDisposable? TurnLease { get; init; }
 
         public LiveSession? RoundGoal { get; set; }
@@ -1357,14 +1342,6 @@ public sealed partial class SessionApplication :
 
         public RepositoryMemoryOptions? MemoryOptions { get; set; }
 
-        public bool IntelligenceEnabled { get; set; }
-
-        public RepositoryIntelligenceOperation IntelligenceOperation { get; set; }
-
-        public int? IntelligenceHistoryDepth { get; set; }
-
-        public IRepositoryIntelligenceRun? IntelligenceRun { get; set; }
-
         public string? MemoryCurrentInstruction { get; set; }
 
         public long? MemorySetRevision { get; set; }
@@ -1383,7 +1360,7 @@ public sealed partial class SessionApplication :
 
         public bool UsesConceptDiscovery => MemoriesEnabled
             && (MemoryOptions?.ConceptRecallEnabled == true
-                || (IntelligenceEnabled && MemoryOptions?.Intelligence.AutomaticRecallEnabled == true && MemoryOptions.Intelligence.Recall.ConceptRecallEnabled));
+                || MemoryOptions?.AutomaticMemory is { Enabled: true, Recall.ConceptRecallEnabled: true });
 
         public bool UsesMemoryConcepts => UsesConceptDiscovery
             || (MemoriesEnabled && MemoryOptions?.SituationalConceptFilterMode is SituationalConceptFilterMode.Shadow or SituationalConceptFilterMode.Enforce);

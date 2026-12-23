@@ -3614,7 +3614,7 @@ public static partial class Milestone1Tests
     private static IReadOnlyList<IDomainEvent> TestEvents()
     {
         var sessionId = SessionId.New();
-        var occurredAt = DateTimeOffset.UtcNow;
+        var occurredAt = DateTimeOffset.UnixEpoch;
         var question = new UserQuestionRequest(Guid.NewGuid(), sessionId, RunId.New(), ToolInvocationId.New(), "question-call", "repository", 0, [new("q", "Which output?", [])], occurredAt);
         return
         [
@@ -3630,11 +3630,9 @@ public static partial class Milestone1Tests
                     {
                         Id = RepositoryMemoryId.New(),
                         Text = "Architectural assertion",
-                        Ownership = RepositoryMemoryOwnership.Intelligence,
                         Included = true,
                         Rationale = "Selected for this request",
                         EstimatedTokens = 8,
-                        Supports = [new RepositoryMemorySupport { Path = "src/Service.cs", ContentHash = "hash", ObservedAt = occurredAt, IsDirty = true }],
                     },
                 ]),
             new RepositoryOpened(sessionId, occurredAt, "repo"),
@@ -4189,7 +4187,7 @@ public static partial class Milestone1Tests
                 OpenRepositoryCommand open => new RepositoryOpenResult(
                     _workspaceId,
                     open.RepositoryPath,
-                    new RepositoryTrustState(open.RepositoryPath, open.RequestedTrust, DateTimeOffset.UtcNow),
+                    new RepositoryTrustState(open.RepositoryPath, open.RequestedTrust, DateTimeOffset.UnixEpoch),
                     new RepositoryConfigurationSnapshot(null, ["."], []),
                     new MsBuildEnvironmentSnapshot(
                         "dotnet",
@@ -4209,9 +4207,8 @@ public static partial class Milestone1Tests
                 RecordBaselineCommand baseline => new WorkspaceBaseline(
                     baseline.WorkspaceId,
                     "C:\\repo",
-                    DateTimeOffset.UtcNow,
+                    DateTimeOffset.UnixEpoch,
                     []),
-                TakeRepositoryIntelligenceRefreshCommand => (object)false,
                 SubmitRequestCommand => ObserveUnexpectedSubmitRequest(),
                 WaitForRunCommand => (object)true,
                 _ => throw new InvalidOperationException($"Unexpected command {command.GetType().Name}."),

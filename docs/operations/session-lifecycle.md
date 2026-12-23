@@ -53,4 +53,4 @@ A clone receives new message, run, and session identities. It does not duplicate
 
 Migration 8 is additive and transactional. A migration failure leaves the prior schema version readable.
 
-Explicit repository memories are shared by sessions in the same canonical repository and survive `/new`, resume, clone, and restart. They do not copy as session-owned facts or cross repository boundaries. Retired automatic memory snapshots never reenter model context through restoration; Stateless still omits all prior memory.
+Explicit repository memories are shared by sessions in the same canonical repository and survive `/new`, resume, clone, and restart. They do not copy as session-owned facts or cross repository boundaries. [Automatic turn summaries](conversation-context.md#automatic-memory) also belong to the repository, not the session. Starting a new session does not clear them or restart their retention window. Recall uses the original completion time, not the resume or clone date. Restoring a session does not revive legacy conversation snapshots. Stateless omits prior memory.

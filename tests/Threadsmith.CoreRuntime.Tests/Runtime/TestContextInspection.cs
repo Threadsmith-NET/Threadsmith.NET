@@ -14,10 +14,6 @@ internal static class TestContextInspection
             EstimatedTokens = 7,
             Text = "guidance",
             Revision = 3,
-            Supports = new List<RepositoryMemorySupport>
-            {
-                new() { Path = "src/sample.cs", ContentHash = "hash", ObservedAt = DateTimeOffset.UtcNow },
-            },
         };
         var search = new RepositoryMemorySearchDetails
         {
@@ -59,7 +55,6 @@ internal static class TestContextInspection
             },
             RepositoryMemoryItems = new[] { memory },
             RepositoryMemorySearch = search,
-            RepositoryIntelligenceSearch = search with { },
             RepositoryMemoryDispatch = new(new List<RepositoryMemoryInclusion> { new(memory.Id, memory.Revision) }, "recorded", 2.5),
             VisibleSourceFrontier = new(1, 2, 3, 4, "frontier"),
             RequestUsage = new()

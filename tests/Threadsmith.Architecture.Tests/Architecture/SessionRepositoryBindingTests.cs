@@ -203,6 +203,107 @@ public static class SessionRepositoryBindingTests
         Assert.False(fixture.Lifecycle.ActiveSession!.IsWritable);
     }
 
+    /// <summary>Background accounting preserves source ownership and never activates or reselects a session.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public static async Task Background_usage_checkpoint_preserves_source_metadata_across_repository_switch(bool switchRepository)
+    {
+        // Arrange: capture the source identity before optionally activating another repository.
+        await using var fixture = new BindingFixture();
+        var ct = TestContext.Current.CancellationToken;
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        var source = Assert.IsType<SessionCatalogEntry>(fixture.Lifecycle.ActiveSession);
+        if (switchRepository)
+        {
+            await fixture.Controller.OpenRepositoryAsync(fixture.TargetRoot, RepositoryTrustLevel.UntrustedInspection, ct);
+        }
+
+        var active = fixture.Lifecycle.ActiveSession;
+        var selection = fixture.Models.Current;
+        var durableSource = (await fixture.Store.GetAsync(source.SessionId, ct))!;
+        var requestId = new ModelRequestUsageId(RunId.New(), "automatic-memory", 0, Guid.NewGuid());
+
+        // Act: use the original repository and session, not the active destination.
+        await fixture.Lifecycle.CheckpointBackgroundUsageAsync(source.RepositoryIdentity, source.SessionId, requestId, new ModelUsage(13, 7), ct);
+
+        // Assert: resumption can recover the usage, while source state and selectors remain unchanged.
+        var saved = await fixture.Store.GetUsageAsync(source.SessionId, ct);
+        Assert.Equal(13, saved.InputTokens);
+        Assert.Equal(7, saved.OutputTokens);
+        var restoredUsage = new SessionUsageProjection();
+        restoredUsage.Restore(source.SessionId, saved);
+        Assert.Equal(13, restoredUsage.GetSnapshot(source.SessionId).InputTokens);
+        var savedSource = (await fixture.Store.GetAsync(source.SessionId, ct))!;
+        Assert.Equal(durableSource.RepositoryIdentity, savedSource.RepositoryIdentity);
+        Assert.Equal(durableSource.State, savedSource.State);
+        Assert.Equal(durableSource.ModelSelection, savedSource.ModelSelection);
+        Assert.Equal(active?.SessionId, fixture.Lifecycle.ActiveSession?.SessionId);
+        Assert.Equal(selection, fixture.Models.Current);
+        if (switchRepository)
+        {
+            Assert.Equal(0, (await fixture.Store.GetUsageAsync(active!.SessionId, ct)).InputTokens);
+        }
+    }
+
+    /// <summary>Background completion cannot lose or duplicate usage when resume has read an old subtotal.</summary>
+    [Fact]
+    public static async Task Background_usage_waits_for_source_resume_and_is_restored_exactly_once()
+    {
+        // Arrange: persist a source subtotal, then activate a different session in the same repository.
+        await using var fixture = new BindingFixture();
+        var ct = TestContext.Current.CancellationToken;
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        var source = Assert.IsType<SessionCatalogEntry>(fixture.Lifecycle.ActiveSession);
+        fixture.Usage.Observe(source.SessionId, new ModelRequestUsageId(RunId.New(), "foreground", 0, Guid.NewGuid()), new ModelUsage(3, 2));
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        var destination = Assert.IsType<SessionCatalogEntry>(fixture.Lifecycle.ActiveSession).SessionId;
+        var usageRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseResume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Store.UsageRead = async (sessionId, token) =>
+        {
+            Assert.Equal(source.SessionId, sessionId);
+            usageRead.TrySetResult();
+            await releaseResume.Task.WaitAsync(token);
+        };
+
+        // Act: stop resume after its durable read, then finish background accounting against that session.
+        var resume = fixture.Controller.ResumeSessionAsync(source.SessionId, ct);
+        var completion = Task.CompletedTask;
+        try
+        {
+            // A failed resume must end this wait even if it never reaches the store barrier.
+            await Task.WhenAny(usageRead.Task, resume).WaitAsync(ct);
+            Assert.True(usageRead.Task.IsCompletedSuccessfully, "Resume did not reach the usage-read barrier.");
+            completion = fixture.Lifecycle.CheckpointBackgroundUsageAsync(
+                source.RepositoryIdentity,
+                source.SessionId,
+                new ModelRequestUsageId(RunId.New(), "automatic-memory", 0, Guid.NewGuid()),
+                new ModelUsage(13, 7),
+                ct);
+            Assert.False(completion.IsCompleted);
+            Assert.Equal(3, fixture.Usage.GetDurableSnapshot(source.SessionId).InputTokens);
+        }
+        finally
+        {
+            fixture.Store.UsageRead = null;
+            releaseResume.TrySetResult();
+            await Task.WhenAll(resume, completion);
+        }
+
+        // Assert: both usage sources survive the old-subtotal restore and later checkpoints and resumes.
+        var saved = await fixture.Store.GetUsageAsync(source.SessionId, ct);
+        Assert.Equal(16, saved.InputTokens);
+        Assert.Equal(9, saved.OutputTokens);
+        Assert.Equal(saved, fixture.Usage.GetDurableSnapshot(source.SessionId));
+        Assert.Equal(0, (await fixture.Store.GetUsageAsync(destination, ct)).InputTokens);
+        await fixture.Lifecycle.CheckpointCompletedTurnAsync(source.SessionId, ct);
+        await fixture.Controller.CreateNewSessionAsync(ct);
+        await fixture.Controller.ResumeSessionAsync(source.SessionId, ct);
+        Assert.Equal(saved, await fixture.Store.GetUsageAsync(source.SessionId, ct));
+        Assert.Equal(saved, fixture.Usage.GetDurableSnapshot(source.SessionId));
+    }
+
     private sealed class BindingFixture : IAsyncDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "threadsmith-session-binding-" + Guid.NewGuid().ToString("N"));
@@ -241,8 +342,9 @@ public static class SessionRepositoryBindingTests
                 Events,
                 new EvidenceStore(Events, sanitizer),
                 new UnusedContextAssembler(),
-                new SessionUsageProjection(),
+                Usage,
                 Models,
+                timeProvider: new FakeTimeProvider(DateTimeOffset.UnixEpoch),
                 sessionActivated: entry =>
                 {
                     LastActivated = entry.SessionId;
@@ -312,6 +414,8 @@ public static class SessionRepositoryBindingTests
 
         internal MemoryLifecycleStore Store { get; } = new();
 
+        internal SessionUsageProjection Usage { get; } = new();
+
         internal ActiveModelSelectionService Models { get; }
 
         internal SessionLifecycleApplication Lifecycle { get; }
@@ -373,11 +477,15 @@ public static class SessionRepositoryBindingTests
     private sealed class MemoryLifecycleStore : ISessionLifecycleStore
     {
         private readonly Dictionary<SessionId, SessionCatalogEntry> _entries = [];
+        private readonly Dictionary<SessionId, SessionDurableUsage> _usage = [];
+
+        internal Func<SessionId, CancellationToken, Task>? UsageRead { get; set; }
 
         public Task<SessionCatalogEntry> CreateAsync(SessionCatalogEntry entry, SessionDurableUsage usage, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             _entries[entry.SessionId] = entry;
+            _usage[entry.SessionId] = usage;
             return Task.FromResult(entry);
         }
 
@@ -389,7 +497,16 @@ public static class SessionRepositoryBindingTests
 
         public Task<bool> TryUpdateGoalAsync(SessionId sessionId, long expectedRevision, string? goal, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-        public Task<SessionDurableUsage> GetUsageAsync(SessionId sessionId, CancellationToken cancellationToken = default) => Task.FromResult(new SessionDurableUsage(0, 0, false, false, false));
+        public async Task<SessionDurableUsage> GetUsageAsync(SessionId sessionId, CancellationToken cancellationToken = default)
+        {
+            var usage = _usage.GetValueOrDefault(sessionId) ?? new SessionDurableUsage(0, 0, false, false, false);
+            if (UsageRead is { } read)
+            {
+                await read(sessionId, cancellationToken);
+            }
+
+            return usage;
+        }
 
         public Task<SessionCatalogEntry> CloneAsync(SessionId sourceSessionId, SessionCatalogEntry destination, SessionDurableUsage usage, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }

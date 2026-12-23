@@ -57,8 +57,7 @@ internal sealed record CapturedAgentTools(
         {
             var registration = Registrations.FirstOrDefault(item => item.Tool.Definition.Id.Equals(toolId, StringComparison.OrdinalIgnoreCase));
             if (registration is null
-                || !ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, context)
-                || (registration.Implementation is IRepositoryFeatureTool feature && !feature.CaptureAvailability(context.RepositoryPath).Ready))
+                || !ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, context))
             {
                 throw new UnauthorizedAccessException($"Required agent tool '{toolId}' is no longer available.");
             }

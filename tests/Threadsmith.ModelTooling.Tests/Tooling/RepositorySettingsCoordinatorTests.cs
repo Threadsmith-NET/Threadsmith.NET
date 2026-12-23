@@ -1,7 +1,6 @@
 namespace Threadsmith.ModelTooling.Tests.Tooling;
 
 using System.Text.Json.Nodes;
-using Microsoft.Extensions.Configuration;
 using Threadsmith.Core;
 using Threadsmith.Tools;
 using Xunit;
@@ -29,18 +28,16 @@ public static class RepositorySettingsCoordinatorTests
 
     /// <summary>A linked configuration destination is rejected before settings or memory state changes.</summary>
     [Fact]
-    public static async Task Intelligence_write_rejects_linked_destination()
+    public static async Task Settings_write_rejects_linked_destination()
     {
         var ct = TestContext.Current.CancellationToken;
         using var fixture = new Fixture();
         await File.WriteAllTextAsync(fixture.ExternalPath, "{}", ct);
         CreateSymbolicLinkOrSkip(fixture.ConfigurationPath, fixture.ExternalPath);
-        var configuration = new ConfigurationBuilder().Build();
-        var options = new RepositoryMemoryConfiguration(configuration, configuration, fixture.Repository);
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => options.SetIntelligenceEnabledAsync(fixture.Repository, true, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => PublishAsync(
+            fixture.ConfigurationPath, "{}"u8.ToArray(), true, ct));
 
-        Assert.False(options.CaptureCurrent().Intelligence.Enabled);
         Assert.Equal("{}", await File.ReadAllTextAsync(fixture.ExternalPath, ct));
         Assert.Empty(Directory.GetFiles(fixture.SettingsDirectory, "*.tmp"));
     }
@@ -53,12 +50,10 @@ public static class RepositorySettingsCoordinatorTests
         using var fixture = new Fixture();
         Directory.CreateDirectory(fixture.ConfigurationPath);
 
-        var configuration = new ConfigurationBuilder().Build();
-        var options = new RepositoryMemoryConfiguration(configuration, configuration, fixture.Repository);
-        var exception = await Record.ExceptionAsync(() => options.SetIntelligenceEnabledAsync(fixture.Repository, true, ct));
+        var exception = await Record.ExceptionAsync(() => PublishAsync(
+            fixture.ConfigurationPath, "{}"u8.ToArray(), true, ct));
         Assert.True(exception is IOException or UnauthorizedAccessException);
 
-        Assert.False(options.CaptureCurrent().Intelligence.Enabled);
         Assert.True(Directory.Exists(fixture.ConfigurationPath));
         Assert.Empty(Directory.GetFiles(fixture.SettingsDirectory));
     }
@@ -168,30 +163,6 @@ public static class RepositorySettingsCoordinatorTests
         Assert.Equal(!externalChange, published);
         Assert.Equal(externalChange ? "external" : "{\"value\":\"updated\"}", await File.ReadAllTextAsync(fixture.ConfigurationPath, ct));
         Assert.Empty(Directory.GetFiles(fixture.SettingsDirectory, "*.tmp"));
-    }
-
-    /// <summary>Onboarding activation and rollback preserve explicit on-demand routing on disk and in memory.</summary>
-    [Fact]
-    public static async Task Intelligence_activation_preserves_automatic_recall_false()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        using var fixture = new Fixture();
-        const string json = """
-            {"tools":{"config":{"memories":{"Recall":{"SituationalConceptFilterMode":"Enforce"},"Intelligence":{"Enabled":false,"AutomaticRecallEnabled":false}}}}}
-            """;
-        await File.WriteAllTextAsync(fixture.ConfigurationPath, json, ct);
-        var configuration = new ConfigurationBuilder().AddJsonFile(fixture.ConfigurationPath).Build();
-        var options = new RepositoryMemoryConfiguration(configuration, new ConfigurationBuilder().Build(), fixture.Repository);
-        foreach (var enabled in (bool[])[true, false, true])
-        {
-            await options.SetIntelligenceEnabledAsync(fixture.Repository, enabled, ct);
-            Assert.False(options.CaptureCurrent().Intelligence.AutomaticRecallEnabled);
-            var reloaded = new ConfigurationBuilder().AddJsonFile(fixture.ConfigurationPath).Build();
-            var captured = options.ReadRepositoryOptions(reloaded);
-            Assert.Equal(enabled, captured.Intelligence.Enabled);
-            Assert.False(captured.Intelligence.AutomaticRecallEnabled);
-            Assert.Equal(SituationalConceptFilterMode.Enforce, captured.SituationalConceptFilterMode);
-        }
     }
 
     private static Task<bool> PublishAsync(string path, ReadOnlyMemory<byte> content, bool overwrite, CancellationToken cancellationToken)

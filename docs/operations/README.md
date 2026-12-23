@@ -10,6 +10,7 @@ Use the [user guide](../user-guide.md) for the complete product walkthrough. The
 - [Semantic refresh](semantic-refresh.md)
 
 - [Conversation context, exact-source projection, and active-turn compaction](conversation-context.md)
+- [Automatic memory](conversation-context.md#automatic-memory) and [memory routing](memory-routing.md)
 - [Conversation and execution loop](conversation-loop.md)
 - [Session lifecycle](session-lifecycle.md)
 - [Model providers](model-providers.md)

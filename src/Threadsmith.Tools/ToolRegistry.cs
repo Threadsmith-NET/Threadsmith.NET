@@ -21,7 +21,7 @@ public interface IToolRegistry
     /// <summary>Returns one atomic enabled registration snapshot eligible for a session and run.</summary>
     IReadOnlyList<ToolRegistration> GetRegistrations(SessionId sessionId, RunId runId);
 
-    /// <summary>Returns registrations including built-in readers temporarily available to onboarding and archeology runs.</summary>
+    /// <summary>Returns registrations eligible for the current invocation context.</summary>
     IReadOnlyList<ToolRegistration> GetRegistrations(SessionId sessionId, RunId runId, ToolInvocationContext? context)
         => GetRegistrations(sessionId, runId);
 

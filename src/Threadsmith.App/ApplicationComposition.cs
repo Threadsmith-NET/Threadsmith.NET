@@ -8,10 +8,10 @@ using Threadsmith.DotNet;
 using Threadsmith.Embeddings.Local;
 using Threadsmith.Execution;
 using Threadsmith.Hooks;
+using Threadsmith.Interaction.Contracts;
 using Threadsmith.Mcp;
 using Threadsmith.Models;
 using Threadsmith.Persistence;
-using Threadsmith.RepositoryIntelligence;
 using Threadsmith.Reranking.Local;
 using Threadsmith.Skills;
 using Threadsmith.Telemetry;
@@ -22,6 +22,35 @@ using Threadsmith.Workspaces;
 /// <summary>Composes session, mutation, repository, and validation command applications.</summary>
 internal static class ApplicationComposition
 {
+    /// <summary>Composes background extraction with the same policy authority as foreground model calls.</summary>
+    internal static AutomaticMemoryWorker CreateAutomaticMemoryWorker(
+        IModelProvider model,
+        ITextEmbeddingGenerator embeddings,
+        Func<string, IAutomaticMemoryStore> captureStore,
+        IOutputSanitizer sanitizer,
+        ILogger<AutomaticMemoryWorker> logger,
+        IPromptLoader prompts,
+        IHookCoordinator hooks,
+        SessionUsageProjection usage,
+        Func<AutomaticTurnSummary, CancellationToken, Task> persisted,
+        Func<AutomaticMemoryTurnSnapshot, ModelRequestUsageId, ModelUsage?, CancellationToken, Task> requestCompleted,
+        TimeProvider? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(hooks);
+        return new AutomaticMemoryWorker(
+            model,
+            embeddings,
+            captureStore,
+            sanitizer,
+            logger,
+            prompts,
+            usage,
+            persisted,
+            clock,
+            requestCompleted: requestCompleted,
+            hooks: hooks);
+    }
+
     /// <summary>Composes agent discovery and policy without starting model or inference services.</summary>
     internal static AgentCatalog CreateAgentCatalog(
         IConfiguration trustedConfiguration,
@@ -315,18 +344,8 @@ internal static class ApplicationComposition
             Conversation = conversationPolicy,
         };
 
-        // Initialize repository memory and intelligence against the current repository binding.
+        // Initialize repository memory against the current repository binding.
         var memoryOptions = new RepositoryMemoryConfiguration(host.Configuration, host.TrustedConfiguration, host.Paths.RepositoryRoot);
-        var intelligence = new RepositoryIntelligenceMonitor(
-            persistence.RepositoryMemoryStore,
-            semantic.RepositoryFileObserver,
-            host.Events,
-            host.LoggerFactory.CreateLogger<RepositoryIntelligenceMonitor>(),
-            host.Sanitizer);
-        var intelligenceAutomation = new RepositoryIntelligenceAutomation(
-            new RepositoryCommitObserver(semantic.RepositoryFileObserver), intelligence, memoryOptions, host.Events, host.LoggerFactory.CreateLogger<RepositoryIntelligenceAutomation>());
-        var intelligenceOperations = new RepositoryIntelligenceOperations(
-            persistence.RepositoryMemoryStore, memoryOptions, intelligence, host.PromptLoader, host.Events, memoryOptions.SetIntelligenceEnabledAsync, intelligenceAutomation);
         var memoryService = new RepositoryMemoryService(persistence.RepositoryMemoryStore, embeddings, host.Sanitizer, host.LoggerFactory.CreateLogger<RepositoryMemoryService>(), memoryRetriever);
         var initialRepositoryIdentity = RepositoryIdentity.Create(host.Paths.RepositoryRoot);
         var initialMemoryOptions = memoryOptions.Capture(initialRepositoryIdentity);
@@ -396,6 +415,7 @@ internal static class ApplicationComposition
         var usage = new SessionUsageProjection();
         var agentDisplay = new AgentDisplayStream(host.ExecutionLimits);
         var repositoryMemoryApplication = new RepositoryMemoryApplication(memoryService, memoryOptions);
+        var automaticMemoryHistory = new AutomaticMemoryHistory(persistence.RepositoryMemoryStore, memoryOptions);
 
         // Resolve trusted compaction policy and any dedicated auxiliary model before building the compactor.
         var activeTurnCompactionPolicy = CreateActiveTurnCompactionPolicy(
@@ -510,113 +530,156 @@ internal static class ApplicationComposition
             policyBinding: host.PolicyBinding);
         var sourceEditTool = new SourceEditTool(sourceEdits, host.PromptLoader, host.OperationalLimits.Workspace);
 
-        // Compose the main session loop over shared context, tools, models, and mutation authority.
-        var sessionApplication = new SessionApplication(
-            host.Events,
-            integration.Models.Provider,
-            host.Budget,
-            host.Sanitizer,
-            host.LoggerFactory.CreateLogger<SessionApplication>(),
-            tools.ToolPipeline,
-            async (sessionId, cancellationToken) =>
-            {
-                var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
-                var state = await host.Projections.GetAsync<SessionProjection>(
-                    key,
-                    cancellationToken);
-                return CreateToolInvocationContext(host, state, scratchpad);
-            },
-            contextAssembler,
-            persistence.EvidenceStore,
-            tools.ToolRegistry,
-            integration.Models.PreferredProfileId,
-            host.ExecutionLimits,
-            preferences,
-            usage,
-            persistence.ConversationStore,
-            conversationPolicy.Mode,
-            hooks: tools.HookCoordinator,
-            budgetFactory: host.Budget.CreateScope,
-            userUrlIntake: async (sessionId, runId, messageId, rawMessage, cancellationToken) =>
-            {
-                // Respect current tool availability and any fresh-message consent requirement.
-                if (!tools.ToolStateManager.IsEnabled("web_request")
-                    || tools.ToolStateManager.RequiresCurrentMessageUrlConsent())
-                {
-                    return [];
-                }
-
-                var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
-                var state = await host.Projections.GetAsync<SessionProjection>(
-                    key,
-                    cancellationToken);
-
-                // Issue URL grants against the current session's captured repository authority.
-                var invocationContext = CreateToolInvocationContext(host, state, scratchpad);
-                return tools.WebFetchAuthorization.IssueCurrentUserMessageUrls(
-                    invocationContext.RepositoryPath,
-                    sessionId,
-                    runId,
-                    messageId,
-                    rawMessage,
-                    invocationContext);
-            },
-            activeTurnCompactor: activeTurnCompactor,
-            activeTurnCompactionPolicy: activeTurnCompactionPolicy,
-            activeTurnCompactionProfile: activeTurnCompactionProfile,
-            goalAssessmentProvider: activeTurnCandidateProvider,
-            selectActiveModel: selectResolvedFallback,
-            conversationToolSnapshots: conversationToolSnapshots,
-            steering: runSteering,
-            correctiveMessages: correctiveMessages,
-            prompts: host.PromptLoader,
-            semanticRefreshCoordinator: semantic.SemanticRefreshCoordinator,
-            repositoryMemories: memoryService,
-            repositoryMemoryOptions: memoryOptions,
-            sourceEdits: sourceEdits,
-            repositoryIntelligence: intelligence,
-            intelligenceOperations: intelligenceOperations,
-            imageArtifacts: persistence.ArtifactStore,
-            userQuestions: userQuestions,
-            receiptEvidenceStore: persistence.ArtifactStore,
-            sessionLifecycleStore: persistence.SessionLifecycleStore,
-            yoloMode: host.PolicyBinding.YoloMode);
-
-        // The foundation-owned coordinator may prepare work before session composition, but publication
-        // delegates to this sole run-lifetime authority once it exists.
-        semantic.SemanticRefreshPublicationGate.Attach(sessionApplication);
-        semantic.SemanticRefreshCoordinator.SetActiveWorkInspector(() => sessionApplication.HasActiveWork);
-
-        // Mutation coordination is shared across repository lifecycle, proposal application, and dispatch.
-        var repositoryBindings = new RepositoryScopedBindingCoordinator(
-            host.Paths.RepositoryRoot,
-            tools.ToolStateManager,
-            integration.Models.ActiveModels,
-            approvalPolicy,
-            tools.RepositorySecretProvider,
-            integration.McpManager,
-            persistence.RepositoryMemoryStore,
-            memoryOptions,
-            repositoryRoot => ConfigurationBootstrap.Build(host.ConfigurationArguments, ConfigurationBootstrap.ResolvePaths(repositoryRoot)),
-            intelligence,
-            intelligenceOperations,
-            host.PolicyBinding,
-            promptLoader: host.PromptLoader as DeployedPromptLoader);
-        tools.ToolPipeline.CommandPolicies.AttachConfiguration(new Threadsmith.Policies.Configuration.PolicyConfigurationService(repositoryBindings), () => host.PolicyBinding.Current);
-
-        // Track registrations and subscriptions that must be unwound if application startup fails.
+        // Track registrations and background ownership before any extraction work can start.
         IDomainEventSubscription? sessionCheckpointSubscription = null;
         AgentCatalog? agentCatalog = null;
         DelegateAgentsTool? delegateAgentsTool = null;
-        var intelligenceQuery = new RepositoryIntelligenceQuery(memoryRetriever, memoryOptions, intelligence);
-        var intelligenceTool = new RepositoryIntelligenceTool(intelligenceQuery, memoryOptions, host.PromptLoader);
-        RepositoryArcheologyTool? archeologyTool = null;
-        var memoriesTool = new MemoriesTool(memoryService, memoryOptions, host.PromptLoader, intelligence);
+        var memoriesTool = new MemoriesTool(memoryService, memoryOptions, host.PromptLoader);
+        AutomaticMemoryWorker? automaticMemoryWorker = null;
+        SessionApplication? notificationApplication = null;
+        SessionLifecycleApplication? notificationLifecycle = null;
         try
         {
-            // Add repository intelligence, memory, and source editing to the ordinary shared registry.
-            tools.ToolRegistry.RegisterOrReplace(intelligenceTool, new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "repository-intelligence"));
-            tools.ToolStateManager.RegisterFeature(intelligenceTool.Definition.Id, intelligenceTool);
+            // Capture physical storage before admission; headless uses the same worker without presentation.
+            automaticMemoryWorker = CreateAutomaticMemoryWorker(
+                activeTurnCandidateProvider,
+                embeddings,
+                persistence.RepositoryMemoryStore.CaptureAutomaticMemoryStore,
+                host.Sanitizer,
+                host.LoggerFactory.CreateLogger<AutomaticMemoryWorker>(),
+                host.PromptLoader,
+                tools.HookCoordinator,
+                usage,
+                persisted: async (summary, token) =>
+                {
+                    if (host.AutomaticMemoryNotifications is { } surface)
+                    {
+                        await surface.TryPresentAutomaticMemoryAsync(
+                            summary,
+                            candidate =>
+                            {
+                                var application = Volatile.Read(ref notificationApplication);
+                                var active = Volatile.Read(ref notificationLifecycle)?.ActiveSession;
+                                return active is not null
+                                    && active.SessionId.Value.ToString("D") == candidate.SessionId
+                                    && active.RepositoryIdentity == candidate.RepositoryIdentity
+                                    && application?.IsAutomaticMemoryNotificationCurrent(candidate) == true;
+                            },
+                            token);
+                    }
+                },
+                requestCompleted: (snapshot, requestId, requestUsage, token) =>
+                {
+                    var lifecycle = Volatile.Read(ref notificationLifecycle)
+                        ?? throw new InvalidOperationException("Session lifecycle is not initialized.");
+                    return lifecycle.CheckpointBackgroundUsageAsync(snapshot.RepositoryIdentity, snapshot.SessionId, requestId, requestUsage, token);
+                });
+
+            // Status toasts follow the session even when a subsequent turn has started.
+            if (host.AutomaticMemoryNotifications is { } notifications)
+            {
+                automaticMemoryWorker.ActivityChanged += activity => notifications.PostAutomaticMemoryActivity(activity, () =>
+                {
+                    var active = Volatile.Read(ref notificationLifecycle)?.ActiveSession;
+                    return active?.SessionId == activity.SessionId && active.RepositoryIdentity == activity.RepositoryIdentity;
+                });
+            }
+
+            // Compose the main session loop over shared context, tools, models, and mutation authority.
+            var sessionApplication = new SessionApplication(
+                host.Events,
+                integration.Models.Provider,
+                host.Budget,
+                host.Sanitizer,
+                host.LoggerFactory.CreateLogger<SessionApplication>(),
+                tools.ToolPipeline,
+                async (sessionId, cancellationToken) =>
+                {
+                    var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
+                    var state = await host.Projections.GetAsync<SessionProjection>(
+                        key,
+                        cancellationToken);
+                    return CreateToolInvocationContext(host, state, scratchpad);
+                },
+                contextAssembler,
+                persistence.EvidenceStore,
+                tools.ToolRegistry,
+                integration.Models.PreferredProfileId,
+                host.ExecutionLimits,
+                preferences,
+                usage,
+                persistence.ConversationStore,
+                conversationPolicy.Mode,
+                hooks: tools.HookCoordinator,
+                budgetFactory: host.Budget.CreateScope,
+                userUrlIntake: async (sessionId, runId, messageId, rawMessage, cancellationToken) =>
+                {
+                    // Respect current tool availability and any fresh-message consent requirement.
+                    if (!tools.ToolStateManager.IsEnabled("web_request")
+                        || tools.ToolStateManager.RequiresCurrentMessageUrlConsent())
+                    {
+                        return [];
+                    }
+
+                    var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
+                    var state = await host.Projections.GetAsync<SessionProjection>(
+                        key,
+                        cancellationToken);
+
+                    // Issue URL grants against the current session's captured repository authority.
+                    var invocationContext = CreateToolInvocationContext(host, state, scratchpad);
+                    return tools.WebFetchAuthorization.IssueCurrentUserMessageUrls(
+                        invocationContext.RepositoryPath,
+                        sessionId,
+                        runId,
+                        messageId,
+                        rawMessage,
+                        invocationContext);
+                },
+                activeTurnCompactor: activeTurnCompactor,
+                activeTurnCompactionPolicy: activeTurnCompactionPolicy,
+                activeTurnCompactionProfile: activeTurnCompactionProfile,
+                goalAssessmentProvider: activeTurnCandidateProvider,
+                selectActiveModel: selectResolvedFallback,
+                conversationToolSnapshots: conversationToolSnapshots,
+                steering: runSteering,
+                correctiveMessages: correctiveMessages,
+                prompts: host.PromptLoader,
+                semanticRefreshCoordinator: semantic.SemanticRefreshCoordinator,
+                repositoryMemories: memoryService,
+                repositoryMemoryOptions: memoryOptions,
+                sourceEdits: sourceEdits,
+                imageArtifacts: persistence.ArtifactStore,
+                userQuestions: userQuestions,
+                receiptEvidenceStore: persistence.ArtifactStore,
+                sessionLifecycleStore: persistence.SessionLifecycleStore,
+                yoloMode: host.PolicyBinding.YoloMode,
+                automaticMemoryWorker: automaticMemoryWorker);
+            Volatile.Write(ref notificationApplication, sessionApplication);
+            automaticMemoryHistory.Clearing += sessionApplication.InvalidateAutomaticMemoryNotifications;
+
+            // The foundation-owned coordinator may prepare work before session composition, but publication
+            // delegates to this sole run-lifetime authority once it exists.
+            semantic.SemanticRefreshPublicationGate.Attach(sessionApplication);
+            semantic.SemanticRefreshCoordinator.SetActiveWorkInspector(() => sessionApplication.HasActiveWork);
+
+            // Mutation coordination is shared across repository lifecycle, proposal application, and dispatch.
+            var repositoryBindings = new RepositoryScopedBindingCoordinator(
+                host.Paths.RepositoryRoot,
+                tools.ToolStateManager,
+                integration.Models.ActiveModels,
+                approvalPolicy,
+                tools.RepositorySecretProvider,
+                integration.McpManager,
+                persistence.RepositoryMemoryStore,
+                memoryOptions,
+                repositoryRoot => ConfigurationBootstrap.Build(host.ConfigurationArguments, ConfigurationBootstrap.ResolvePaths(repositoryRoot)),
+                host.PolicyBinding,
+                promptLoader: host.PromptLoader as DeployedPromptLoader,
+                repositoryChanging: sessionApplication.InvalidateAutomaticMemoryNotifications);
+            tools.ToolPipeline.CommandPolicies.AttachConfiguration(new Threadsmith.Policies.Configuration.PolicyConfigurationService(repositoryBindings), () => host.PolicyBinding.Current);
+
+            // Add memory and source editing to the ordinary shared registry.
             tools.ToolRegistry.RegisterOrReplace(memoriesTool, new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "memories"));
             tools.ToolRegistry.RegisterOrReplace(sourceEditTool, new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "source-edit"));
             repositoryBindings.AttachScratchpad(scratchpad);
@@ -631,7 +694,6 @@ internal static class ApplicationComposition
                 resourceLimits: host.OperationalLimits.Workspace,
                 maximumConfigurationBytes: host.TrustedConfiguration.GetValue("repository:configurationBytes", 1024 * 1024),
                 repositoryOpenWarnings: () => repositoryBindings.LastWarnings,
-                repositoryReady: intelligenceOperations.BindAsync,
                 policyBinding: host.PolicyBinding,
                 activeSession: () => repositoryBindings.ActiveSessionId);
 
@@ -745,22 +807,6 @@ internal static class ApplicationComposition
                             "delegate-agents"));
                 }
             }
-
-            // Reuse the same governed child path for focused repository-history investigations.
-            archeologyTool = new RepositoryArcheologyTool(
-                persistence.EvidenceStore,
-                intelligenceQuery,
-                intelligenceOperations,
-                new DelegateAgentsPlanFactory(mutationCoordinator, preferences, conversationToolSnapshots, host.PromptLoader, delegateAgentsOptions, childModelSelection),
-                explorerRunners,
-                delegationCoordinator,
-                conversationToolSnapshots,
-                tools.ToolRegistry,
-                delegateAgentsOptions,
-                host.PromptLoader,
-                runSteering);
-            tools.ToolRegistry.RegisterOrReplace(archeologyTool, new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "repository-archeology"));
-            tools.ToolStateManager.RegisterFeature(archeologyTool.Definition.Id, archeologyTool);
 
             // Skill discovery remains metadata-only until an explicit verify or invoke boundary.
             var userProfile = Threadsmith.Core.HostStoragePaths.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -976,10 +1022,10 @@ internal static class ApplicationComposition
                 modelExchangeLog: integration.Models.RawModelLog,
                 prepareNewSession: scratchpad.BeginNewSessionAsync,
                 executionCheckpoints: persistence.ExecutionCheckpoints,
-                sessionActivated: entry =>
+                sessionActivated: _ =>
                 {
+                    sessionApplication.InvalidateAutomaticMemoryNotifications();
                     tools.ToolPipeline.CommandPolicies.Reset();
-                    intelligenceOperations.ActivateSession(entry.SessionId, entry.RepositoryIdentity);
                 },
                 logger: host.LoggerFactory.CreateLogger<SessionLifecycleApplication>(),
                 releaseSessionWorkspaces: async (sessionId, cancellationToken) =>
@@ -990,6 +1036,7 @@ internal static class ApplicationComposition
                         await observer.ReleaseSessionAsync(sessionId, cancellationToken);
                     }
                 });
+            Volatile.Write(ref notificationLifecycle, sessionLifecycle);
             repositoryBindings.AttachSessionLifecycle(sessionLifecycle);
 
             // Observe committed repository bindings and checkpoint completed turns on the shared event stream.
@@ -1016,8 +1063,6 @@ internal static class ApplicationComposition
             var handlers = new List<object>
             {
                 userQuestions,
-                intelligenceOperations,
-                intelligenceAutomation,
                 sessionApplication,
                 semantic.SemanticRefreshCoordinator,
                 sessionLifecycle,
@@ -1085,25 +1130,29 @@ internal static class ApplicationComposition
                 embeddings,
                 reranker,
                 memoriesTool,
-                [intelligenceTool, archeologyTool],
                 memoryRetriever,
                 memoryOptions,
                 startupDisplayWarnings,
                 agentDisplay,
                 scratchpad,
-                intelligence,
-                intelligenceOperations,
                 new EffectiveConfigurationPreflight(
                     integration.Models.ActiveModels, childModelSelection, delegateAgentsOptions.EffectiveChildBudget),
                 userQuestions,
-                agentCatalog);
+                agentCatalog,
+                automaticMemoryHistory,
+                automaticMemoryWorker);
         }
         catch
         {
+            // Stop extraction before releasing captured storage and local inference dependencies.
+            notificationApplication?.InvalidateAutomaticMemoryNotifications();
+            if (automaticMemoryWorker is not null)
+            {
+                await automaticMemoryWorker.DisposeAsync();
+            }
+
             // Stop partial background observers before removing registrations and shared mutation resources.
             agentCatalog?.Dispose();
-            await intelligence.DisposeAsync();
-            await intelligenceOperations.DisposeAsync();
             if (sessionCheckpointSubscription is not null)
             {
                 await sessionCheckpointSubscription.DisposeAsync();
@@ -1115,12 +1164,6 @@ internal static class ApplicationComposition
             }
 
             tools.ToolRegistry.Remove(sourceEditTool.Definition.Id, sourceEditTool);
-            tools.ToolRegistry.Remove(intelligenceTool.Definition.Id, intelligenceTool);
-            if (archeologyTool is not null)
-            {
-                tools.ToolRegistry.Remove(archeologyTool.Definition.Id, archeologyTool);
-            }
-
             tools.ToolRegistry.Remove(memoriesTool.Definition.Id, memoriesTool);
             await mutationCoordinator.DisposeAsync();
             await ((IAsyncDisposable)scratchpad).DisposeAsync();
@@ -1262,6 +1305,9 @@ internal sealed record HostCompositionInputs
     /// <summary>Gets the immutable deployed prompt catalog.</summary>
     internal required IPromptLoader PromptLoader { get; init; }
 
+    /// <summary>Gets optional idle-only informational output; headless execution leaves it unset.</summary>
+    internal IAutomaticMemoryNotificationSurface? AutomaticMemoryNotifications { get; init; }
+
     /// <summary>Gets the session execution budget.</summary>
     internal required ExecutionBudget Budget { get; init; }
 }
@@ -1370,6 +1416,7 @@ internal sealed record IntegrationCompositionInputs
 internal sealed partial class RepositoryScopedBindingCoordinator
 {
     private readonly DeployedPromptLoader? _promptLoader;
+    private readonly Action? _repositoryChanging;
     private readonly SessionPolicyBinding? _policyBinding;
     private readonly Guid _policyBindingId;
     private readonly ActiveModelSelectionService? _activeModels;
@@ -1382,8 +1429,6 @@ internal sealed partial class RepositoryScopedBindingCoordinator
     private readonly RepositoryMemoryConfiguration? _memoryOptions;
     private readonly Func<string, IConfigurationRoot>? _memoryConfigurationLoader;
     private readonly Func<string, ConfigurationPaths> _configurationPaths;
-    private readonly RepositoryIntelligenceMonitor? _intelligence;
-    private readonly RepositoryIntelligenceOperations? _intelligenceOperations;
     private readonly string? _startupAuthorityFingerprint;
     private bool _initialSkillBindingPending = true;
     private long _policyGeneration = 1;
@@ -1412,11 +1457,10 @@ internal sealed partial class RepositoryScopedBindingCoordinator
         RepositoryBoundMemoryStore? memoryStore = null,
         RepositoryMemoryConfiguration? memoryOptions = null,
         Func<string, IConfigurationRoot>? memoryConfigurationLoader = null,
-        RepositoryIntelligenceMonitor? intelligence = null,
-        RepositoryIntelligenceOperations? intelligenceOperations = null,
         SessionPolicyBinding? policyBinding = null,
         Func<string, ConfigurationPaths>? configurationPaths = null,
-        DeployedPromptLoader? promptLoader = null)
+        DeployedPromptLoader? promptLoader = null,
+        Action? repositoryChanging = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(initialRepositoryRoot);
         ArgumentNullException.ThrowIfNull(toolState);
@@ -1435,12 +1479,11 @@ internal sealed partial class RepositoryScopedBindingCoordinator
         _memoryOptions = memoryOptions;
         _memoryConfigurationLoader = memoryConfigurationLoader;
         _configurationPaths = configurationPaths ?? ConfigurationBootstrap.ResolvePaths;
-        _intelligence = intelligence;
-        _intelligenceOperations = intelligenceOperations;
 
         // Capture startup authority identity so later repository transitions cannot replace integrations.
         _policyBinding = policyBinding;
         _promptLoader = promptLoader;
+        _repositoryChanging = repositoryChanging;
         _startupAuthorityFingerprint = policyBinding?.Current.StartupAuthorityFingerprint;
         _policyBindingId = policyBinding?.Current.BindingId ?? Guid.NewGuid();
     }
@@ -1505,6 +1548,10 @@ internal sealed partial class RepositoryScopedBindingCoordinator
                 : StringComparison.Ordinal;
             var sameRepository = nextRepositoryRoot.Equals(previousRepositoryRoot, pathComparison);
             var scratchpadRebindAttempted = false;
+            if (!sameRepository)
+            {
+                _repositoryChanging?.Invoke();
+            }
 
             // Keep candidate preparation, service rebinding, publication, and rollback in one boundary.
             try
@@ -1627,19 +1674,8 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             return;
         }
 
-        // Suspend intelligence producers before changing the memory repository and its options.
-        var options = _memoryOptions.ReadRepositoryOptions(configuration);
-        if (_intelligenceOperations is not null)
-        {
-            await _intelligenceOperations.SuspendAsync(cancellationToken);
-        }
-
-        if (_intelligence is not null)
-        {
-            await _intelligence.SuspendAsync(cancellationToken);
-        }
-
         // Commit the durable binding before publishing its matching in-memory options.
+        var options = _memoryOptions.ReadRepositoryOptions(configuration);
         await _memoryStore.BindRepositoryAsync(repositoryRoot, options, cancellationToken);
         _memoryOptions.BindRepository(repositoryRoot, options);
     }
@@ -1697,12 +1733,6 @@ internal sealed partial class RepositoryScopedBindingCoordinator
             await RestoreAsync(() => _activeModels.BindRepositoryAsync(repositoryRoot));
         }
 
-        // Resume the existing intelligence binding after repository services have been restored.
-        if (_intelligenceOperations is not null)
-        {
-            await RestoreAsync(() => _intelligenceOperations.RestoreBindingAsync(CancellationToken.None));
-        }
-
         // Report recovery failure without losing individual restore errors.
         return failures.Count switch
         {
@@ -1724,7 +1754,6 @@ internal sealed class ApplicationServices : IAsyncDisposable
     private readonly LocalTextEmbeddingGenerator _embeddings;
     private readonly LocalTextCrossEncoder _reranker;
     private readonly MemoriesTool _memoriesTool;
-    private readonly IReadOnlyList<ITool> _intelligenceTools;
     private readonly HybridRepositoryMemoryRetriever _memoryRetriever;
     private readonly DelegateAgentsTool? _delegateAgentsTool;
     private readonly SourceEditTool _sourceEditTool;
@@ -1735,8 +1764,7 @@ internal sealed class ApplicationServices : IAsyncDisposable
     private readonly ToolRegistry _toolRegistry;
     private readonly IDomainEventSubscription _sessionCheckpointSubscription;
     private readonly ScratchpadLifecycle _scratchpad;
-    private readonly RepositoryIntelligenceMonitor _intelligence;
-    private readonly RepositoryIntelligenceOperations _intelligenceOperations;
+    private readonly AutomaticMemoryWorker? _automaticMemoryWorker;
 
     /// <summary>Initializes a new instance of the <see cref="ApplicationServices"/> class.</summary>
     internal ApplicationServices(
@@ -1760,17 +1788,16 @@ internal sealed class ApplicationServices : IAsyncDisposable
         LocalTextEmbeddingGenerator embeddings,
         LocalTextCrossEncoder reranker,
         MemoriesTool memoriesTool,
-        IReadOnlyList<ITool> intelligenceTools,
         HybridRepositoryMemoryRetriever memoryRetriever,
         RepositoryMemoryConfiguration memoryOptions,
         IReadOnlyList<string> startupDisplayWarnings,
         AgentDisplayStream agentDisplay,
         ScratchpadLifecycle scratchpad,
-        RepositoryIntelligenceMonitor intelligence,
-        RepositoryIntelligenceOperations intelligenceOperations,
         EffectiveConfigurationPreflight configurationPreflight,
         UserQuestionCoordinator userQuestions,
-        AgentCatalog? agentCatalog = null)
+        AgentCatalog? agentCatalog = null,
+        IAutomaticMemoryHistoryOperations? automaticMemoryHistory = null,
+        AutomaticMemoryWorker? automaticMemoryWorker = null)
     {
         // Retain frontend-neutral preflight and clarification services before shared application state.
         ArgumentNullException.ThrowIfNull(configurationPreflight);
@@ -1804,17 +1831,16 @@ internal sealed class ApplicationServices : IAsyncDisposable
         ClaudeSkillCatalog = claudeSkillCatalog;
         ValidationStages = validationStages;
 
-        // Own local inference, memory/intelligence, and scratchpad resources until application shutdown.
+        // Own local inference, memory, and scratchpad resources until application shutdown.
         _embeddings = embeddings;
         _reranker = reranker;
         _memoriesTool = memoriesTool;
-        _intelligenceTools = intelligenceTools;
         _memoryRetriever = memoryRetriever;
         MemoryOptions = memoryOptions;
+        AutomaticMemoryHistory = automaticMemoryHistory;
+        _automaticMemoryWorker = automaticMemoryWorker;
         StartupDisplayWarnings = startupDisplayWarnings;
         _scratchpad = scratchpad;
-        _intelligence = intelligence;
-        _intelligenceOperations = intelligenceOperations;
     }
 
     /// <summary>Gets the dispatcher exposed to terminal command surfaces.</summary>
@@ -1850,14 +1876,16 @@ internal sealed class ApplicationServices : IAsyncDisposable
     /// <summary>Gets the live rebound repository-memory options provider.</summary>
     internal RepositoryMemoryConfiguration MemoryOptions { get; }
 
+    /// <summary>Gets read-only automatic history and confirmed repository-scoped deletion.</summary>
+    internal IAutomaticMemoryHistoryOperations? AutomaticMemoryHistory { get; }
+
     /// <summary>Gets bounded host-authored startup warnings for terminal delivery.</summary>
     internal IReadOnlyList<string> StartupDisplayWarnings { get; }
 
     /// <summary>Releases transactional staging resources after all command surfaces stop.</summary>
     public async ValueTask DisposeAsync()
     {
-        // Join active runs before attempting every remaining application cleanup step.
-        await SessionLifecycle.StopRunsAsync(CancellationToken.None);
+        // Retain failures so extraction and dependency cleanup still run if foreground shutdown fails.
         var failures = new List<Exception>();
         async Task DisposeStepAsync(Func<Task> disposeAsync)
         {
@@ -1871,21 +1899,21 @@ internal sealed class ApplicationServices : IAsyncDisposable
             }
         }
 
-        // Stop checkpoint and intelligence producers before withdrawing their dynamic tools.
+        // Join foreground work first, then stop extraction before storage, models, and embeddings.
+        await DisposeStepAsync(() => SessionLifecycle.StopRunsAsync(CancellationToken.None));
+        if (_automaticMemoryWorker is not null)
+        {
+            await DisposeStepAsync(async () => await _automaticMemoryWorker.DisposeAsync());
+        }
+
+        // Stop checkpoint delivery before withdrawing dynamic tools.
         await DisposeStepAsync(async () => await _sessionCheckpointSubscription.DisposeAsync());
-        await DisposeStepAsync(async () => await _intelligenceOperations.DisposeAsync());
-        await DisposeStepAsync(async () => await _intelligence.DisposeAsync());
         await DisposeStepAsync(() =>
         {
-            // Withdraw delegation and intelligence registrations that depend on application-owned resources.
+            // Withdraw delegation registration before releasing its application-owned resources.
             if (_delegateAgentsTool is not null)
             {
                 _toolRegistry.Remove(_delegateAgentsTool.Definition.Id, _delegateAgentsTool);
-            }
-
-            foreach (var tool in _intelligenceTools)
-            {
-                _toolRegistry.Remove(tool.Definition.Id, tool);
             }
 
             // Remove the remaining memory, mutation, and skill entry points before disposing their owners.

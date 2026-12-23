@@ -5,16 +5,15 @@ using Threadsmith.Core;
 using Threadsmith.Tools;
 using Xunit;
 
-/// <summary>Every registered source shares preference persistence independently of readiness and authority.</summary>
+/// <summary>Every registered source shares preference persistence without granting authority.</summary>
 public static class SharedToolEnablementTests
 {
-    /// <summary>Registered sources share toggles without changing service readiness or policy.</summary>
+    /// <summary>Registered sources share toggles without changing policy.</summary>
     [Theory]
-    [InlineData("Built-in", false)]
-    [InlineData("Extension:fixture", false)]
-    [InlineData("MCP:fixture", false)]
-    [InlineData("Built-in", true)]
-    public static async Task TogglePersistsAndRefreshesEveryRegistryEntryPoint(string source, bool feature)
+    [InlineData("Built-in")]
+    [InlineData("Extension:fixture")]
+    [InlineData("MCP:fixture")]
+    public static async Task TogglePersistsAndRefreshesEveryRegistryEntryPoint(string source)
     {
         var token = TestContext.Current.CancellationToken;
         var root = Path.Combine(Path.GetTempPath(), "shared-tool-toggle-" + Guid.NewGuid().ToString("N"));
@@ -29,10 +28,6 @@ public static class SharedToolEnablementTests
             var state = new ToolStateManager([], new ConfigurationBuilder().Build(), path, mcpApprovalPath: approvals, policyBinding: binding);
             var registry = new ToolRegistry([], state);
             registry.RegisterOrReplace(tool, new ToolActivitySource(ToolActivitySourceKind.Extension, "fixture"));
-            if (feature)
-            {
-                state.RegisterFeature(tool.Definition.Id, tool);
-            }
 
             var session = SessionId.New();
             var run = RunId.New();
@@ -46,7 +41,6 @@ public static class SharedToolEnablementTests
             Assert.Equal(tool.Definition.Id, registry.GetRegistration(tool.Definition.Id, context).Tool.Definition.Id);
             Assert.Equal("policy_denied", Assert.Single(state.GetAllStates()).AvailabilityReasonCode);
             Assert.False(binding.Current.AllowsTool(tool.Definition.Id));
-            Assert.False(tool.Ready); // A tool checkbox must not start or enable a feature service.
 
             // Reconstruct preference state independently of the live registry and policy binding.
             var reload = new ToolStateManager([tool.Definition], new ConfigurationBuilder().AddJsonFile(path).Build(), path, mcpApprovalPath: approvals);
@@ -68,18 +62,14 @@ public static class SharedToolEnablementTests
         }
     }
 
-    private sealed class FixtureTool : Tool<Dictionary<string, string>, string>, IRepositoryFeatureTool
+    private sealed class FixtureTool : Tool<Dictionary<string, string>, string>
     {
         public FixtureTool(string source)
         {
             Definition = ToolDefinitionFactory.Create<Dictionary<string, string>, string>("fixture", "Synthetic fixture", ToolCategory.Workflow, RepositoryTrustLevel.UntrustedInspection, ApprovalLevel.None, ToolSideEffect.ReadOnly, TimeSpan.FromSeconds(10), 1024) with { EnabledByDefault = false, Source = source };
         }
 
-        public bool Ready { get; init; }
-
         public override ToolDefinition Definition { get; }
-
-        public RepositoryIntelligenceAvailability CaptureAvailability(string repositoryRoot) => new(Ready, "not_ready", "Synthetic feature is not ready.");
 
         public override Task<ToolExecution<string>> ExecuteAsync(Dictionary<string, string> input, ToolExecutionContext context, CancellationToken cancellationToken = default) => Task.FromResult(new ToolExecution<string>("done", []));
 

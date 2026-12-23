@@ -607,11 +607,31 @@
     // Plan-28 arbitrary per-tool scalar configuration. csharp_script runs in a
     // fresh tracked worker, is disabled by default, and rejects file/network/process APIs.
     "config": {
-      // The storage limit is shared by both memory types and origins.
-      // The context count limits situational memories only; zero disables their retrieval.
+      // Ordinary storage is shared by standing preferences and situational notes.
+      // The ordinary context count limits situational notes only.
+      // AutomaticMemory uses a separate history and result limit.
       "memories": {
         "MaxNumberOfRepoMemories": 20,
         "standingPreferenceWarningThreshold": 3,
+        // TRUSTED machine/user/environment only. Repository/session values do not apply.
+        // Extraction can make an additional model request and store conversation knowledge.
+        // Uses the trusted active-turn compaction profile and its fallback.
+        "AutomaticMemory": {
+          "Enabled": false,
+          "RetentionDays": 14,
+          "MaximumSummaryTokens": 192,
+          "TimeoutSeconds": 60,
+          "DisplayWhenIdle": true,
+          "Recall": {
+            "MaximumResults": 5,
+            "SemanticMinimum": 0.47,
+            "RerankerEnabled": false,
+            "RerankerCandidateLimit": 32,
+            "Concepts": { "Enabled": true, "CandidateLimit": 16 },
+            "Fuzzy": { "Enabled": false, "MaximumDistance": 1 },
+            "Lexical": { "MaximumExpansionsPerTerm": 3, "MaximumExpansions": 16 }
+          }
+        },
         "Recall": {
           "MaximumResults": 3,
           "SemanticMinimum": 0.47,

@@ -14,46 +14,21 @@ public static class ContextUsageFormatter
         ArgumentNullException.ThrowIfNull(items);
         var output = new StringBuilder();
         foreach (var group in items
-            .Where(item => includeStandingPreferences || item.Ownership == RepositoryMemoryOwnership.Intelligence || item.MemoryType != RepositoryMemoryType.StandingPreference)
-            .GroupBy(item => (item.Included, item.Ownership, item.MemoryType)))
+            .Where(item => includeStandingPreferences || item.MemoryType != RepositoryMemoryType.StandingPreference)
+            .GroupBy(item => (item.Included, item.MemoryType)))
         {
-            var heading = group.Key.Ownership == RepositoryMemoryOwnership.Intelligence
-                ? "Repository Intelligence that may be useful to guide exploration and/or implementation:"
-                : group.Key.MemoryType == RepositoryMemoryType.StandingPreference
-                    ? "Repository standing preferences to guide exploration and/or implementation:"
-                    : "Situational memories that may be useful to guide exploration and/or implementation:";
+            var heading = group.Key.MemoryType == RepositoryMemoryType.StandingPreference
+                ? "Repository standing preferences to guide exploration and/or implementation:"
+                : "Situational memories that may be useful to guide exploration and/or implementation:";
             if (!group.Key.Included)
             {
-                heading = group.Key.Ownership == RepositoryMemoryOwnership.Intelligence
-                    ? "Repository Intelligence omitted from this request:"
-                    : "Repository memories omitted from this request:";
+                heading = "Repository memories omitted from this request:";
             }
 
             output.Append(heading).Append("\n\n");
             foreach (var item in group)
             {
                 output.Append("- ").Append(item.Text.ReplaceLineEndings("\n").Replace("\n", "\n  ", StringComparison.Ordinal)).Append('\n');
-                if (item.Supports.Count > 0)
-                {
-                    output.Append("\n  Supporting files:\n\n");
-                }
-
-                foreach (var support in item.Supports)
-                {
-                    output.Append("  - ").Append(support.Path);
-                    if (support.IsDirty)
-                    {
-                        output.Append(" (changed since collection)");
-                    }
-
-                    if (support.IsUnknown)
-                    {
-                        output.Append(" (observation gap; current state uncertain)");
-                    }
-
-                    output.Append('\n');
-                }
-
                 output.Append('\n');
             }
         }

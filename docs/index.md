@@ -12,6 +12,7 @@ More focused references are grouped by audience:
 - [Operations](operations/README.md) — day-to-day commands, configuration, lifecycle, providers, tools, skills, hooks, prompts, and release installation.
 - [Full-screen agent workspace](operations/agent-workspace.md) — tabs, live tool progress, management dialogs, authentication actions, and per-agent usage.
 - [Cache reporting](operations/cache-optimized-context.md) — request layout, cache reuse, and per-request counters.
+- [Enable and browse automatic memory](user-guide.md#automatic-memory) — setup, status, toasts, and memory modal controls. See [automatic memory operations](operations/conversation-context.md#automatic-memory) for model cost, recall, retention, and deletion.
 - [Extension authoring](extension-authoring/authoring-guide.md) — stable extension contracts and lifecycle guidance.
 - [Neo4j extension](extension-authoring/neo4j-extension.md) — installing, configuring, and safely operating the bundled graph-database extension.
 - [Agent authoring](agent-authoring.md) — custom personas, verified packages, tool requirements, discovery, and approval.

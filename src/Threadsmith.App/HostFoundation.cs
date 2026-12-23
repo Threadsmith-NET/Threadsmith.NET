@@ -265,7 +265,7 @@ internal sealed class HostFoundation : IAsyncDisposable
     /// <summary>Gets the single workspace semantic-refresh authority.</summary>
     internal SemanticRefreshCoordinator SemanticRefreshCoordinator { get; }
 
-    /// <summary>Shared source observation independently consumed by semantics and intelligence.</summary>
+    /// <summary>Gets shared source observation for semantic refresh.</summary>
     internal RepositoryFileObserver RepositoryFileObserver { get; }
 
     /// <summary>Gets the deferred application-owned semantic publication boundary.</summary>
@@ -524,6 +524,7 @@ internal sealed class HostFoundation : IAsyncDisposable
             var sanitizer = new SecretOutputSanitizer();
             var persistence = await InitializePersistenceAsync(
                 configuration,
+                trustedConfiguration,
                 paths,
                 sanitizer,
                 events,
@@ -954,6 +955,7 @@ internal sealed class HostFoundation : IAsyncDisposable
     /// <summary>Initializes transactional schema, artifact storage, and retention maintenance.</summary>
     private static async Task<PersistenceServices> InitializePersistenceAsync(
         IConfiguration configuration,
+        IConfiguration trustedConfiguration,
         ConfigurationPaths paths,
         SecretOutputSanitizer sanitizer,
         IDomainEventStream events,
@@ -962,7 +964,7 @@ internal sealed class HostFoundation : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         // Establish durable store paths and complete schema initialization and migrations first.
-        var memoryOptions = new RepositoryMemoryConfiguration(configuration, configuration, paths.RepositoryRoot).CaptureCurrent();
+        var memoryOptions = new RepositoryMemoryConfiguration(configuration, trustedConfiguration, paths.RepositoryRoot).CaptureCurrent();
         var (databasePath, artifactDirectory) = ConfigurationBootstrap.ResolvePersistencePaths(configuration, paths);
         Directory.CreateDirectory(Path.GetDirectoryName(databasePath)
             ?? throw new InvalidOperationException("The persistence path has no parent directory."));
@@ -997,6 +999,16 @@ internal sealed class HostFoundation : IAsyncDisposable
             events,
             configuration.GetValue("context:conversation:artifactThresholdCharacters", 16_384));
         var repositoryMemoryStore = new RepositoryBoundMemoryStore(connectionString, paths.RepositoryRoot, retentionOwner: eventStore);
+
+        // Apply history retention across sessions before any context recall, even when extraction is disabled.
+        await progress.RunAsync(
+            "memory.retention",
+            "Automatic memory retention",
+            token => repositoryMemoryStore.DeleteBeforeAsync(
+                RepositoryIdentity.Create(paths.RepositoryRoot),
+                memoryOptions.AutomaticMemory.Cutoff(TimeProvider.System.GetUtcNow()),
+                token),
+            cancellationToken);
         var sessionLifecycleStore = new SqliteSessionLifecycleStore(connectionString);
         var sessionRestorer = new SessionRestorer(
             eventStore,

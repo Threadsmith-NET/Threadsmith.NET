@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 using Threadsmith.Core;
 
 /// <summary>Rebinds explicit memories to the active repository database with an identity fence per operation.</summary>
-public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, IRepositoryMemoryTermResolver, IRepositoryStorageBindingSource, IDisposable
+public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, IAutomaticMemoryStore, IRepositoryMemoryTermResolver, IRepositoryStorageBindingSource, IDisposable
 {
     private readonly TimeProvider _timeProvider;
     private readonly SqliteEventStore? _retentionOwner;
@@ -40,6 +40,13 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
         return new RepositoryStorageBinding(binding.RepositoryIdentity, binding.ConnectionString);
     }
 
+    /// <summary>Captures the source database for automatic history work before a repository switch.</summary>
+    /// <remarks>The caller must keep this router alive until the captured work finishes. The returned store does not follow later bindings.</remarks>
+    public IAutomaticMemoryStore CaptureAutomaticMemoryStore(string repositoryIdentity)
+    {
+        return GetBinding(repositoryIdentity).Store;
+    }
+
     /// <summary>Initializes the host-selected repository database, then atomically publishes the new binding.</summary>
     public Task BindRepositoryAsync(string repositoryRoot, CancellationToken cancellationToken = default)
     {
@@ -52,7 +59,7 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
         return BindRepositoryAsync(repositoryRoot, new RepositoryMemoryOptions { MaxNumberOfRepoMemories = maximumMemoryCount }, cancellationToken);
     }
 
-    /// <summary>Applies both ownership capacities before publishing a repository binding.</summary>
+    /// <summary>Applies curated capacity and history retention before publishing a repository binding.</summary>
     public async Task BindRepositoryAsync(string repositoryRoot, RepositoryMemoryOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
@@ -67,6 +74,7 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
             var existing = current.RepositoryIdentity == identity ? current : _initialBinding.RepositoryIdentity == identity ? _initialBinding : null;
             if (existing is not null)
             {
+                await existing.Store.DeleteBeforeAsync(identity, options.AutomaticMemory.Cutoff(_timeProvider.GetUtcNow()), cancellationToken);
                 await existing.Store.EnforceCapacityAsync(identity, options, cancellationToken);
                 Volatile.Write(ref _binding, existing);
                 return;
@@ -88,6 +96,7 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
             var previousVersion = await migrations.ReadCurrentVersionAsync(cancellationToken);
             var store = new SqliteManagedRepositoryMemoryStore(connectionString, _timeProvider, _initialBinding.Store);
             await migrations.RunAsync(cancellationToken);
+            await store.DeleteBeforeAsync(identity, options.AutomaticMemory.Cutoff(_timeProvider.GetUtcNow()), cancellationToken);
             if (previousVersion >= 10)
             {
                 await store.EnforceCapacityAsync(identity, options, cancellationToken);
@@ -107,6 +116,46 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
         {
             _bindGate.Release();
         }
+    }
+
+    /// <inheritdoc />
+    public Task<bool> AppendAsync(AutomaticTurnSummary summary, TextEmbeddingResult embedding, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+        return GetStore(summary.RepositoryIdentity).AppendAsync(summary, embedding, cancellationToken);
+    }
+
+    /// <summary>Appends history with the generating encoder's complete space identity.</summary>
+    public Task<bool> AppendAsync(AutomaticTurnSummary summary, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+        return GetStore(summary.RepositoryIdentity).AppendAsync(summary, model, embedding, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A null cutoff clears history and fences pending appends in the captured database.</remarks>
+    public Task DeleteBeforeAsync(string repositoryIdentity, DateTimeOffset? cutoff, CancellationToken cancellationToken = default)
+    {
+        return GetStore(repositoryIdentity).DeleteBeforeAsync(repositoryIdentity, cutoff, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<AutomaticTurnSummary>> ListAsync(string repositoryIdentity, DateTimeOffset cutoff, CancellationToken cancellationToken = default)
+    {
+        return GetStore(repositoryIdentity).ListAsync(repositoryIdentity, cutoff, cancellationToken);
+    }
+
+    /// <summary>Reads one display page from the captured repository without opening a recall view.</summary>
+    public Task<AutomaticHistoryPage> ReadHistoryPageAsync(string repositoryIdentity, DateTimeOffset cutoff, AutomaticHistoryCursor? cursor, int pageSize, CancellationToken cancellationToken = default)
+    {
+        return GetStore(repositoryIdentity).ReadHistoryPageAsync(repositoryIdentity, cutoff, cursor, pageSize, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public IManagedRepositoryMemoryStore ForRecall(DateTimeOffset cutoff)
+    {
+        // Capture the physical database now; a later bind must not move this view to another repository.
+        return Volatile.Read(ref _binding).Store.ForRecall(cutoff);
     }
 
     /// <inheritdoc />
@@ -139,73 +188,6 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
         string repositoryIdentity, IReadOnlyList<string> lexicalTerms, RepositoryMemoryLexicalOptions lexicalOptions, RepositoryMemoryOwnership? ownership, CancellationToken cancellationToken = default)
     {
         return GetStore(repositoryIdentity).GetSnapshotAsync(repositoryIdentity, lexicalTerms, lexicalOptions, ownership, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task<RepositoryIntelligenceState> GetIntelligenceStateAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).GetIntelligenceStateAsync(repositoryIdentity, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task RecordIntelligenceChangesAsync(string repositoryIdentity, IReadOnlyList<string> paths, bool observationGap, string? fault = null, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).RecordIntelligenceChangesAsync(repositoryIdentity, paths, observationGap, fault, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task<RepositoryIntelligenceChangePage> ReadIntelligenceChangesAsync(string repositoryIdentity, long checkpoint, string? afterPath, int maximumBytes, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).ReadIntelligenceChangesAsync(repositoryIdentity, checkpoint, afterPath, maximumBytes, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task<long> GetIntelligenceCheckpointAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).GetIntelligenceCheckpointAsync(repositoryIdentity, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task ResetIntelligenceAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).ResetIntelligenceAsync(repositoryIdentity, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task ClearIntelligenceFaultAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).ClearIntelligenceFaultAsync(repositoryIdentity, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public IManagedRepositoryMemoryStore ForCollection(RepositoryMemoryCollection collection)
-    {
-        return GetStore(collection.Baseline.RepositoryIdentity).ForCollection(collection);
-    }
-
-    /// <inheritdoc />
-    public Task CommitCollectionAsync(RepositoryMemoryCollection collection, RepositoryMemoryOptions options, CancellationToken cancellationToken = default)
-    {
-        return GetStore(collection.Baseline.RepositoryIdentity).CommitCollectionAsync(collection, options, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task<RepositoryIntelligenceCheckpoint?> ReadOnboardingCheckpointAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).ReadOnboardingCheckpointAsync(repositoryIdentity, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task SaveOnboardingCheckpointAsync(RepositoryIntelligenceCheckpoint checkpoint, CancellationToken cancellationToken = default)
-    {
-        return GetStore(checkpoint.RepositoryIdentity).SaveOnboardingCheckpointAsync(checkpoint, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public Task ReconcileIntelligenceObservationAsync(
-        string repositoryIdentity, long checkpoint, IReadOnlyList<RepositoryMemorySupport> observations, CancellationToken cancellationToken = default)
-    {
-        return GetStore(repositoryIdentity).ReconcileIntelligenceObservationAsync(repositoryIdentity, checkpoint, observations, cancellationToken);
     }
 
     /// <inheritdoc />

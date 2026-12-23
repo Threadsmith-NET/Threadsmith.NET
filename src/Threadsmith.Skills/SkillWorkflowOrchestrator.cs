@@ -1251,7 +1251,6 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
                 || requirements.RequiredTools.Contains(item.Tool.Definition.Id, StringComparer.OrdinalIgnoreCase)
                 || requirements.OptionalTools.Contains(item.Tool.Definition.Id, StringComparer.OrdinalIgnoreCase))
             && ConversationToolAvailability.IsAdvertised(item.Tool.Definition, context)
-            && (item.Implementation is not IRepositoryFeatureTool feature || feature.CaptureAvailability(context.RepositoryPath).Ready)
             && (!requirements.ToolContractVersions.TryGetValue(item.Tool.Definition.Id, out var minimumVersion)
                 || SemanticVersionComparer.Instance.Compare(item.Tool.Definition.Version, minimumVersion) >= 0))
             .ToArray();

@@ -34,6 +34,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     [
         "F3 - command palette (empty draft or partial slash command)",
         "Slash prefix - suggestions; arrows choose; Tab/Enter insert only",
+        "@ - choose a file or type; Right keeps @Type for .Method",
         "Completion - Enter again submits; Esc dismisses suggestions",
         "F7 — switch MAIN editor/output; child views keep output focus",
         "Ctrl+Left/Right — previous/next agent while output has focus",
@@ -91,6 +92,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private Size _layoutSize;
     private bool _composerExpanded;
     private IToolStatisticsHealthSource? _toolStatisticsHealth;
+    private Func<RepositoryMentionCatalog?>? _mentionSource;
+    private Func<MentionCatalogStatus>? _mentionStatus;
     private TuiResourceLimits _limits;
     private bool _workspaceInitialized;
     private CommandPaletteModal? _paletteModal;
@@ -183,6 +186,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     private string _notice = string.Empty;
     private string _statusText = string.Empty;
     private string? _statusSeparator;
+    private (MentionCatalogStatus Status, char Frame) _formattedCatalog;
     private string _activityText = string.Empty;
     private int _statusWidth = -1;
     private int _activityFrame = -1;
@@ -212,7 +216,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         _agentTabs = new(() => new AgentTabStrip(Agents, SelectAgent, ResolveStyle, CloseAgent));
         _commandDiscovery = new(() => new TuiKitCommandDiscovery(InteractiveCommandCatalog.All, CompleteCommand, _limits));
         _commandCompletion = new(() => new ComposerCommandCompletion(Discovery));
-        _commandAutocomplete = new(() => new ComposerAutocomplete(Discovery, Completion, CompleteCommand));
+        _commandAutocomplete = new(() => new ComposerAutocomplete(Discovery, Completion, CompleteCommand, () => Volatile.Read(ref _mentionSource)?.Invoke()));
 
         // Use supplied clipboard services or the platform capture implementation.
         _readClipboard = readClipboard ?? (token => ClipboardReader.ReadAsync(_limits, token));
@@ -286,8 +290,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
                     ComposerScreenRect(composerRegion.ContentRect(surface.Size)),
                     output,
                     Composer.VisibleCaret,
-                    ResolveStyle(PresentationTextRole.Default),
-                    ResolveStyle(PresentationTextRole.SelectionHighlight));
+                    _styles);
 
                 // Paint toasts after suggestions so a flipped list cannot hide toggle feedback.
                 RenderNotifications(root, output);
@@ -665,6 +668,26 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         cancellationToken);
     }
 
+    /// <summary>Publishes a startup callback that returns only the current immutable snapshot, without I/O.</summary>
+    internal void SetMentionSource(Func<RepositoryMentionCatalog?> source, Func<MentionCatalogStatus>? status = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        Volatile.Write(ref _mentionSource, source);
+        Volatile.Write(ref _mentionStatus, status);
+    }
+
+    /// <summary>Queues redraw of an unmatched mention on the terminal thread.</summary>
+    internal void MentionCatalogPublished()
+    {
+        _app.Post(() =>
+        {
+            if (_commandAutocomplete.IsValueCreated)
+            {
+                Autocomplete.CatalogPublished();
+            }
+        });
+    }
+
     /// <summary>Releases the active-run input owner when its lease is disposed.</summary>
     internal void ReleaseActiveInput(ActiveInputLease lease)
     {
@@ -853,7 +876,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
     {
         // Normalize terminal keys and reset double-Escape tracking for other input.
         key = TuiKitInput.Normalize(key);
-        RefreshDiscovery();
+        RefreshDiscovery(preserveVisibleMention: key.Modifiers == KeyModifiers.None && key.Code is KeyCode.Tab or KeyCode.Enter or KeyCode.Right);
         var lease = Volatile.Read(ref _activeInput);
         if (key.Code != KeyCode.Escape)
         {
@@ -1147,7 +1170,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         RefreshDiscovery();
     }
 
-    private void RefreshDiscovery()
+    private void RefreshDiscovery(bool preserveVisibleMention = false)
     {
         if (!_workspaceInitialized)
         {
@@ -1170,14 +1193,16 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             _paletteTarget = null;
         }
 
-        Autocomplete.Refresh(Composer.Buffer, CurrentPurpose, _inputEpoch, DiscoveryEnabled);
+        Autocomplete.Refresh(Composer.Buffer, CurrentPurpose, _inputEpoch, DiscoveryEnabled, preserveVisibleMention);
     }
 
     private void CompleteCommand(string name)
     {
         // Require a live completion target in the focused, editable composer.
         var target = _paletteTarget ?? Autocomplete.Target;
-        if (!CanEdit || target is null || _app.FocusedRegion != "composer" || !ModalFrame.Fits(_backend.Size))
+        var mention = _paletteTarget is null && Autocomplete.MentionTarget is not null;
+        if (!CanEdit || (!mention && target is null) || (mention && !DiscoveryEnabled)
+            || _app.FocusedRegion != "composer" || !ModalFrame.Fits(_backend.Size))
         {
             return;
         }
@@ -1185,7 +1210,14 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         // Apply completion without discarding a draft that exceeds input constraints.
         try
         {
-            Completion.TryApply(target, Composer.Buffer, CurrentPurpose, _inputEpoch, name);
+            if (mention)
+            {
+                Autocomplete.TryApplyMention(Composer.Buffer, CurrentPurpose, _inputEpoch, name);
+            }
+            else if (target is not null)
+            {
+                Completion.TryApply(target, Composer.Buffer, CurrentPurpose, _inputEpoch, name);
+            }
         }
         catch (Exception exception) when (exception is InvalidOperationException or EncoderFallbackException or DecoderFallbackException)
         {
@@ -1302,9 +1334,7 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
 
         if (_toolActivities.FirstOrDefault(activity => activity.SemanticWorkspaceId is not null) is { } refresh)
         {
-            const string refreshFrames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-            var refreshFrame = (int)((Environment.TickCount64 / 250) % refreshFrames.Length);
-            return $"{refreshFrames[refreshFrame]} {refresh.Format()}";
+            return $"{SpinnerFrame()} {refresh.Format()}";
         }
 
         // Show child activity when a retained agent view is selected.
@@ -1329,16 +1359,21 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
         return ActiveRunNotice(FormatActivityFrame(_activity));
     }
 
+    private static char SpinnerFrame()
+    {
+        const string frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+        return frames[(int)((Environment.TickCount64 / 250) % frames.Length)];
+    }
+
     private string FormatActivityFrame(InteractionActivity activity)
     {
         // Reformat activity text only when the activity or spinner frame changes.
-        const string frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-        var frame = (int)((Environment.TickCount64 / 250) % frames.Length);
+        var frame = SpinnerFrame();
         if (!ReferenceEquals(_formattedActivity, activity) || frame != _activityFrame)
         {
             _formattedActivity = activity;
             _activityFrame = frame;
-            _activityText = $"{frames[frame]} {activity.Format()}";
+            _activityText = $"{frame} {activity.Format()}";
         }
 
         return _activityText;
@@ -1382,14 +1417,17 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             width = Math.Max(0, width - ToolStatisticsHealthIndicator.Message.Length - 1);
         }
 
-        // Reuse formatted status until its snapshot, width, or separator changes.
+        // Animate only while catalog work is active, even when the Git snapshot hasn't changed.
+        var catalog = Volatile.Read(ref _mentionStatus)?.Invoke() ?? MentionCatalogStatus.None;
+        var frame = catalog is MentionCatalogStatus.Building or MentionCatalogStatus.Refreshing ? SpinnerFrame() : default;
         var separator = _theme.Ui.FooterSeparator;
-        if (!ReferenceEquals(_status, _formattedStatus) || width != _statusWidth || separator != _statusSeparator)
+        if (!ReferenceEquals(_status, _formattedStatus) || width != _statusWidth || separator != _statusSeparator || (catalog, frame) != _formattedCatalog)
         {
             _formattedStatus = _status;
             _statusWidth = width;
             _statusSeparator = separator;
-            _statusText = RepositoryFooter.Format(_status.Folder, _status.Branch, _status.GitStatus, width, separator);
+            _formattedCatalog = (catalog, frame);
+            _statusText = RepositoryFooter.Format(_status.Folder, _status.Branch, _status.GitStatus, width, separator, catalog, frame);
         }
 
         return _statusText;

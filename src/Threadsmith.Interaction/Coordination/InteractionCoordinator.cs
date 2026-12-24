@@ -235,11 +235,13 @@ public sealed partial class InteractionCoordinator
         using var directFetchApprovalLease = _directFetchApprovalPrompt?.Attach(
             PromptForDirectFetchApprovalAsync,
             dispatcher.QueueAsync);
+        var blockSpacing = new PresentationBlockSpacing();
         var transcript = new ConversationTranscript(
             string.Empty,
             _displayOptions.ShowOperationDurations,
             () => _codeExploreOutputOptions.GetInspectCodeExploreOutput(sessionId),
-            _displayOptions.Limits);
+            _displayOptions.Limits,
+            blockSpacing);
         var delegations = new DelegationActivityRegistry(_displayOptions.Limits);
         var runCompletionQueued = false;
         await using var subscription = _events.Subscribe(async (domainEvent, token) =>
@@ -426,7 +428,7 @@ public sealed partial class InteractionCoordinator
         if (startupResume is not null)
         {
             var history = await GetResumedConversationHistoryAsync(sessionId, lifetime.Token);
-            await PresentResumedConversationAsync(history, startupResume, lifetime.Token);
+            await PresentResumedConversationAsync(history, startupResume, blockSpacing, lifetime.Token);
         }
 
         starting = false;
@@ -1257,7 +1259,7 @@ public sealed partial class InteractionCoordinator
 
                     latestContextInspection = null;
                     snapshot = await controller.RenderAsync(lifetime.Token);
-                    await PresentResumedConversationAsync(history, result, lifetime.Token);
+                    await PresentResumedConversationAsync(history, result, blockSpacing, lifetime.Token);
                     resumeGoalPending = result.ActiveSession.IsWritable;
                     continue;
                 }

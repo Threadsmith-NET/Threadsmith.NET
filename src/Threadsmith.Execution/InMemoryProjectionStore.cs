@@ -338,6 +338,18 @@ public sealed class InMemoryProjectionStore : IProjectionStore
         }
     }
 
+    /// <summary>Reads the active repository binding without copying session history.</summary>
+    public (WorkspaceId Workspace, string Root, RepositoryTrustLevel Trust)? GetRepositoryBinding(SessionId sessionId)
+    {
+        var key = new ProjectionKey("session", sessionId.Value.ToString("D"));
+        lock (_gate)
+        {
+            return _sessions.GetValueOrDefault(key) is { WorkspaceId: { } workspace, RepositoryPath: { } root } state
+                ? (workspace, root, state.RepositoryTrust ?? RepositoryTrustLevel.UntrustedInspection)
+                : null;
+        }
+    }
+
     /// <summary>Gets one detached session projection synchronously for atomic transition preparation.</summary>
     public SessionProjection? GetSession(SessionId sessionId)
     {

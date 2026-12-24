@@ -31,6 +31,12 @@ internal sealed class TuiKitStyles
                 && theme.Theme.Styles.TryGetValue(role, out var requested)
                 && requested.Background is not null;
         }
+
+        // Keep existing themes' selection colors unless they specify a popup override.
+        if (!theme.Theme.Styles.ContainsKey(PresentationTextRole.AutocompleteHighlight))
+        {
+            _styles[(int)PresentationTextRole.AutocompleteHighlight] = Resolve(PresentationTextRole.SelectionHighlight);
+        }
     }
 
     /// <summary>Returns the terminal style for a semantic presentation role.</summary>

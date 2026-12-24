@@ -78,7 +78,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         _resourceLimits.Validate();
         _preparationLimits = new(_resourceLimits);
         _editOptions = _resourceLimits.EditAnalysis.Capture();
-        _advisorySlots = new(_editOptions.Analyzers.MaximumConcurrentOperations, _editOptions.Analyzers.MaximumConcurrentOperations);
+        _advisorySlots = new(AdvisoryCapacity, AdvisoryCapacity);
         _analyzerTimeProvider = timeProvider ?? TimeProvider.System;
         _diagnosticReporting = new(_editOptions);
         _prompts = prompts;

@@ -1,6 +1,6 @@
 namespace Threadsmith.Core;
 
-/// <summary>Shares compiler finding severity between edit admission and semantic feedback presentation.</summary>
+/// <summary>Governs edit admission and shares compiler finding severity with semantic feedback presentation.</summary>
 public static class SourceEditAnalysisPolicy
 {
     /// <summary>Returns the reason a candidate must remain unapplied, or null when admission may proceed.</summary>
@@ -17,6 +17,12 @@ public static class SourceEditAnalysisPolicy
         if ((analysis.VerifiedSyntaxErrors ?? (analysis.CandidateInputsComplete ? analysis.SyntaxErrors : null)) > 0)
         {
             return "The edit was not applied because pre-edit syntax checks found errors.";
+        }
+
+        // Analyzer errors block independently of compiler coverage and baseline comparison.
+        if (analysis.Analyzers.Errors > 0)
+        {
+            return "The edit was not applied because pre-edit analyzer checks found errors. Review the attached diagnostics.";
         }
 
         // Completed advisory coverage can be unavailable for graph-changing edits.

@@ -113,6 +113,15 @@ internal static class InteractiveFrontendRunner
         using var trustedLifetime = trusted as IDisposable;
         surface.QuestionBellEnabled = trusted["tui:questions:audio"]?.Equals("bell", StringComparison.OrdinalIgnoreCase) == true;
 
+        // Keep catalog production off the input thread and join it before releasing the application.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(processCancellation.Token);
+        var catalog = Task.CompletedTask;
+        if (context.Applications.Mentions is { } mentions)
+        {
+            surface.SetMentionSource(mentions.Read, () => mentions.Status);
+            catalog = Task.Run(() => mentions.RunAsync(surface.MentionCatalogPublished, stop.Token), CancellationToken.None);
+        }
+
         // Keep the question presenter attached only for the coordinator's lifetime.
         context.Applications.UserQuestions.Attach(coordinator.PresentUserQuestionAsync);
         try
@@ -122,6 +131,9 @@ internal static class InteractiveFrontendRunner
         finally
         {
             context.Applications.UserQuestions.Detach();
+            surface.SetMentionSource(static () => null);
+            await stop.CancelAsync();
+            await catalog;
         }
     }
 

@@ -274,16 +274,32 @@ internal static class ApplicationComposition
         SessionProjection? state,
         IScratchpadSessionCapabilityProvider? scratchpad = null)
     {
+        return CreateToolInvocationContext(
+            host,
+            state?.WorkspaceId,
+            state?.RepositoryPath ?? host.Paths.RepositoryRoot,
+            state?.RepositoryTrust ?? RepositoryTrustLevel.UntrustedInspection,
+            scratchpad);
+    }
+
+    /// <summary>Captures the same read authority from a lightweight repository binding.</summary>
+    internal static ToolInvocationContext CreateToolInvocationContext(
+        HostCompositionInputs host,
+        WorkspaceId? workspace,
+        string root,
+        RepositoryTrustLevel trust,
+        IScratchpadSessionCapabilityProvider? scratchpad)
+    {
         var policy = host.PolicyBinding.Current;
         return new ToolInvocationContext
         {
-            WorkspaceId = state?.WorkspaceId,
-            RepositoryPath = state?.RepositoryPath ?? host.Paths.RepositoryRoot,
+            WorkspaceId = workspace,
+            RepositoryPath = root,
             SecurityPolicy = policy,
             PolicyBinding = host.PolicyBinding,
             Scratchpad = scratchpad?.Current
                 ?? ScratchpadSessionCapability.Disabled(ScratchpadDisabledReason.NotConfigured),
-            TrustLevel = state?.RepositoryTrust ?? RepositoryTrustLevel.UntrustedInspection,
+            TrustLevel = trust,
             ApprovedRoots = ["."],
             ProhibitedPaths = policy.ProhibitedPaths,
             AllowedExecutables = policy.AllowedExecutables,
@@ -1140,7 +1156,8 @@ internal static class ApplicationComposition
                 userQuestions,
                 agentCatalog,
                 automaticMemoryHistory,
-                automaticMemoryWorker);
+                automaticMemoryWorker,
+                RepositoryMentionPublisher.Create(host, sessionLifecycle, scratchpad, semantic.SemanticEngines));
         }
         catch
         {
@@ -1797,8 +1814,11 @@ internal sealed class ApplicationServices : IAsyncDisposable
         UserQuestionCoordinator userQuestions,
         AgentCatalog? agentCatalog = null,
         IAutomaticMemoryHistoryOperations? automaticMemoryHistory = null,
-        AutomaticMemoryWorker? automaticMemoryWorker = null)
+        AutomaticMemoryWorker? automaticMemoryWorker = null,
+        RepositoryMentionPublisher? mentions = null)
     {
+        Mentions = mentions;
+
         // Retain frontend-neutral preflight and clarification services before shared application state.
         ArgumentNullException.ThrowIfNull(configurationPreflight);
         ConfigurationPreflight = configurationPreflight;
@@ -1842,6 +1862,9 @@ internal sealed class ApplicationServices : IAsyncDisposable
         StartupDisplayWarnings = startupDisplayWarnings;
         _scratchpad = scratchpad;
     }
+
+    /// <summary>Gets the catalog producer started only by the interactive frontend.</summary>
+    internal RepositoryMentionPublisher? Mentions { get; }
 
     /// <summary>Gets the dispatcher exposed to terminal command surfaces.</summary>
     internal CommandDispatcher Dispatcher { get; }

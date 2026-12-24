@@ -434,10 +434,15 @@ public sealed partial class SemanticEngine
 
     private Task<T> RunPreparedOperationAsync<T>(SemanticPreparationReceipt? preparedSolution, Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
     {
-        return RunPreparedQueryOperationAsync(preparedSolution, operation, default, cancellationToken);
+        return RunPreparedQueryOperationAsync(preparedSolution, operation, background: false, default, cancellationToken);
     }
 
-    private async Task<T> RunPreparedQueryOperationAsync<T>(SemanticPreparationReceipt? preparedSolution, Func<CancellationToken, Task<T>> operation, CancellationToken queryDeadline, CancellationToken cancellationToken)
+    private async Task<T> RunPreparedQueryOperationAsync<T>(
+        SemanticPreparationReceipt? preparedSolution,
+        Func<CancellationToken, Task<T>> operation,
+        bool background,
+        CancellationToken queryDeadline,
+        CancellationToken cancellationToken)
     {
         SemanticCompilationCoordinator? preparation;
         lock (_gate)
@@ -446,17 +451,41 @@ public sealed partial class SemanticEngine
             preparation = _preparation;
         }
 
+        // A queued caller can leave before the physical compiler task starts. Only one may own the permit.
+        var admission = background ? new AdvisoryExecution(this) : null;
+        Task<T> StartAdvisoryAsync(CancellationToken token) =>
+            admission?.TryBegin() == true ? operation(token) : throw new OperationCanceledException(token);
+
+        // Attach release to physical completion, including cancellation callbacks and workspace cleanup.
         async Task<T> ExecuteAsync(CancellationToken token)
         {
             EnsurePreparedSolutionCurrent(preparedSolution);
-            var value = await RunNonCooperativeAsync(operation, sourceSolution: preparedSolution?.Solution, queryDeadline: queryDeadline, cancellationToken: token);
+            var value = await RunNonCooperativeAsync(
+                admission is null ? operation : StartAdvisoryAsync,
+                sourceSolution: preparedSolution?.Solution,
+                retainActualOperation: admission is null ? null : admission.ActualCompletion,
+                queryDeadline: queryDeadline,
+                cancellationToken: token);
             EnsurePreparedSolutionCurrent(preparedSolution);
             return value;
         }
 
-        return preparation is null
-            ? await ExecuteAsync(cancellationToken)
-            : await preparation.RunQueryAsync(ExecuteAsync, queryDeadline, cancellationToken);
+        // Never occupy a worker while waiting for optional capacity.
+        if (admission is not null)
+        {
+            await admission.WaitAsync(cancellationToken);
+        }
+
+        try
+        {
+            return preparation is null
+                ? await ExecuteAsync(cancellationToken)
+                : await preparation.RunQueryAsync(ExecuteAsync, advisory: background, interruptWarm: !background, queryDeadline, cancellationToken);
+        }
+        finally
+        {
+            admission?.ReleaseUnusedAdmission();
+        }
     }
 
     private void EnsurePreparedSolutionCurrent(SemanticPreparationReceipt? preparedSolution)

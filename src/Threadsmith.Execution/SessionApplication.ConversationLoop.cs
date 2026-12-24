@@ -2074,9 +2074,9 @@ public sealed partial class SessionApplication
         var pressureInputBudget = context.ModelResolution is { } selectedResolution
             ? Math.Min(maximumInputTokens, selectedResolution.ContextWindow - outputReserve)
             : maximumInputTokens;
-        var configuredPressureTarget = checked(
-            (pressureInputBudget * _activeTurnCompactionPolicy.PressureTargetPercent) / 100);
-        var pressureTargetTokens = Math.Max(1, configuredPressureTarget);
+        var modelId = context.ModelResolution?.ModelId;
+        int PressureTokens(ModelStreamRequest request, ModelWireEstimate estimate)
+            => ModelWireEstimator.EstimatePressureInputTokens(estimate.WireInputTokens, request.Messages, modelId);
         var ordinaryProfileId = context.ModelResolution?.ProfileId;
         var candidateProfileId = _activeTurnCompactionProfile?.ProfileId ?? ordinaryProfileId;
         var compactionActivityActive = false;
@@ -2166,8 +2166,18 @@ public sealed partial class SessionApplication
         var ordinaryAdmissionStatus = registration.Budget.Check(
             ModelRequestAdmissionEstimator.ToBudgetDimensions(ordinaryAdmission));
         var hasRetentionPressure = loopState.HasRetentionPressure;
-        var hasContextPressure = beforeEstimate.WireInputTokens >= pressureTargetTokens || hasRetentionPressure;
         var hasBudgetPressure = ordinaryAdmissionStatus.IsExhausted;
+        var pressure = ActiveTurnPressure.AssessPrepared(
+            _activeTurnCompactionPolicy,
+            pressureInputBudget,
+            beforeEstimate,
+            preparedOrdinaryRequest.Messages,
+            modelId,
+            loopState.LastCheckpoint?.AfterPressureTokens,
+            hasRetentionPressure,
+            hasBudgetPressure);
+        var hasContextPressure = pressure.HasContextPressure;
+        var pressureTargetTokens = pressure.TargetTokens;
         var pressureReason = (hasContextPressure, hasBudgetPressure) switch
         {
             (true, true) => ActiveTurnCompactionPressureReason.ContextAndExecutionBudget,
@@ -2320,7 +2330,7 @@ public sealed partial class SessionApplication
                         SourceOpaqueResultCount = deterministicProjection?.OpaqueResultCount ?? 0,
                         SourceReclaimedCharacters = deterministicProjection?.ReclaimedCharacters ?? 0,
                         SummaryAvoidedBySourceProjection =
-                            status == ActiveTurnCompactionInspectionStatus.DeterministicReduction && (hasContextPressure || hasBudgetPressure),
+                            status == ActiveTurnCompactionInspectionStatus.DeterministicReduction && pressure.UnderPressure,
                         SummaryPreparedInputTokens =
                             attemptObserver?.LastSummaryPreparedInputTokens,
                         SummaryAdmissionOutputTokens =
@@ -2333,6 +2343,7 @@ public sealed partial class SessionApplication
                         BeforeInputTokens = beforeEstimate.WireInputTokens,
                         AfterInputTokens = afterInputTokens,
                         MaximumInputTokens = maximumInputTokens,
+                        PressureInputTokens = pressure.InputTokens,
                         PressureTargetTokens = pressureTargetTokens,
                         OutputReserveTokens = outputReserve,
                         ConfiguredRetentionTargetTokens =
@@ -2370,7 +2381,7 @@ public sealed partial class SessionApplication
             return;
         }
 
-        var underPressure = hasContextPressure || hasBudgetPressure;
+        var underPressure = pressure.UnderPressure;
         if (!hasRetentionPressure && activeTurnRecoveryDefinition is not null
             && invocationContext is not null
             && (underPressure || (loopState.LastGroupSequence >= loopState.NextProactiveSourceScan && loopState.HasPendingSourceEvidence))
@@ -2420,8 +2431,8 @@ public sealed partial class SessionApplication
                 var projectedAdmissionStatus = registration.Budget.Check(
                     ModelRequestAdmissionEstimator.ToBudgetDimensions(projectedAdmission));
                 var savings = beforeEstimate.WireInputTokens - projectedEstimate.WireInputTokens;
-                var resolvesContextPressure = !hasContextPressure
-                    || projectedEstimate.WireInputTokens < pressureTargetTokens;
+                var resolvesContextPressure = projectedEstimate.WireInputTokens <= pressureInputBudget
+                    && (!hasContextPressure || PressureTokens(preparedProjectedRequest, projectedEstimate) < pressureTargetTokens);
                 if (savings > 0)
                 {
                     sourceProjectionForSummary = deterministicProjection;
@@ -2466,7 +2477,7 @@ public sealed partial class SessionApplication
         {
             await RecordAsync(
                 ActiveTurnCompactionInspectionStatus.BelowPressure,
-                "The canonical complete request is below the context target and fits the remaining execution budget.");
+                "Model-aware pressure is below the active trigger and the complete request fits capacity and execution budgets.");
             return;
         }
 
@@ -2478,7 +2489,7 @@ public sealed partial class SessionApplication
             return;
         }
 
-        if (!hasBudgetPressure && loopState.ConsumeBackoffRound())
+        if (!pressure.IsRequired && loopState.ConsumeBackoffRound())
         {
             await RecordAsync(
                 ActiveTurnCompactionInspectionStatus.Backoff,
@@ -2498,6 +2509,14 @@ public sealed partial class SessionApplication
             await RecordAsync(
                 ActiveTurnCompactionInspectionStatus.NoEligiblePrefix,
                 noEligiblePrefixRationale);
+            return;
+        }
+
+        if (!pressure.CanSummarize(eligiblePrefix, modelId))
+        {
+            await RecordAsync(
+                ActiveTurnCompactionInspectionStatus.InsufficientSavings,
+                $"Eligible activity is below the {pressure.MinimumSavingsTokens}-token minimum; no summary requested.");
             return;
         }
 
@@ -2651,7 +2670,7 @@ public sealed partial class SessionApplication
                         preview.Messages,
                         outputReserve);
                 var savings = beforeEstimate.WireInputTokens - canonicalAfterEstimate.WireInputTokens;
-                if (savings >= _activeTurnCompactionPolicy.MinimumSavingsTokens)
+                if (pressure.Accepts(savings, PressureTokens(canonicalAfterRequest, canonicalAfterEstimate)))
                 {
                     ModelStreamRequest preparedAfterRequest;
                     try
@@ -2708,6 +2727,7 @@ public sealed partial class SessionApplication
                         FrozenContextIdentity = request.FrozenContextIdentity,
                         BeforeInputTokens = beforeEstimate.WireInputTokens,
                         AfterInputTokens = afterEstimate.WireInputTokens,
+                        AfterPressureTokens = PressureTokens(preparedAfterRequest, afterEstimate),
                         RetainedGroupCount = loopState.RawGroupCount - compactedGroupCount,
                         RetainedGroupTokens = loopState.RawGroupTokens
                             - compactedPrefix.Sum(group => group.EstimatedTokens),
@@ -2749,7 +2769,7 @@ public sealed partial class SessionApplication
                 loopState.StartFailureBackoff(_activeTurnCompactionPolicy.FailureBackoffRounds);
                 await RecordAsync(
                     ActiveTurnCompactionInspectionStatus.InsufficientSavings,
-                    "The validated candidate did not reduce the canonical request.",
+                    $"The validated candidate did not meet the {pressure.MinimumSavingsTokens}-token net savings requirement.",
                     afterInputTokens: canonicalAfterEstimate.WireInputTokens);
                 return;
             }

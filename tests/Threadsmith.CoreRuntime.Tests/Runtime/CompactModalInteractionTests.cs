@@ -134,7 +134,7 @@ public static class CompactModalInteractionTests
             var cells = new CellBuffer(size.Width, size.Height);
             modal.Render(new BufferSurface(cells));
             var rendered = TUIKit.Testing.Snapshot.ToText(cells);
-            Assert.Contains($"Input {snapshot.InputTokens:N0}", rendered, StringComparison.Ordinal);
+            Assert.Contains($"Estimated input {snapshot.InputTokens:N0}", rendered, StringComparison.Ordinal);
             if (size.Height == 12)
             {
                 Assert.Contains("Enlarge terminal for graphs;", rendered, StringComparison.Ordinal);

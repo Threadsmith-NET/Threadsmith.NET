@@ -9,6 +9,50 @@ using Xunit;
 /// <summary>Shared memory rendering preserves inspection data while neutralizing terminal controls.</summary>
 public static class ContextUsageFormatterTests
 {
+    /// <summary>Only actual reports may supply a signed comparison.</summary>
+    [Fact]
+    public static void InputReportsDistinguishPendingMissingAndEstimatedUsage()
+    {
+        // Arrange a fixed request with no report yet.
+        var snapshot = UsageSnapshot(100);
+        var pending = ContextUsageFormatter.Format(snapshot);
+        var missing = ContextUsageFormatter.Format(snapshot with { HasUsageObservation = true });
+        var estimated = ContextUsageFormatter.Format(snapshot with
+        {
+            HasUsageObservation = true,
+            ObservedInputTokens = 40,
+            UsageIsEstimate = true,
+        });
+
+        // Assert no unavailable or estimated report is presented as an actual comparison.
+        Assert.Contains("usage not yet observed", pending, StringComparison.Ordinal);
+        Assert.Contains("usage was not supplied", missing, StringComparison.Ordinal);
+        Assert.Contains("Observed input: 40 tokens (estimated, not provider-reported)", estimated, StringComparison.Ordinal);
+        Assert.DoesNotContain("Estimate - reported:", pending + missing + estimated, StringComparison.Ordinal);
+    }
+
+    /// <summary>Differences use reported input as the denominator only when positive.</summary>
+    [Theory]
+    [InlineData(100, 40, "+60 tokens (+150.0%)")]
+    [InlineData(40, 100, "-60 tokens (-60.0%)")]
+    [InlineData(100, 0, "+100 tokens.")]
+    [InlineData(long.MaxValue, long.MaxValue, "0 tokens (0.0%)")]
+    public static void InputComparisonShowsSignedDifferenceWithoutDividingByZero(long estimate, long reported, string expected)
+    {
+        // Arrange a provider report for the same captured invocation.
+        var snapshot = UsageSnapshot(estimate) with { HasUsageObservation = true, ObservedInputTokens = reported };
+
+        // Act through the shared full formatter, not a separate diagnostic path.
+        var text = ContextUsageFormatter.Format(snapshot);
+
+        // Assert signed overestimates and underestimates, including zero and large counts.
+        Assert.Contains("Estimated input:", text, StringComparison.Ordinal);
+        Assert.Contains("Provider-reported input:", text, StringComparison.Ordinal);
+        Assert.Contains("Estimate - reported: " + expected, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("NaN", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Infinity", text, StringComparison.Ordinal);
+    }
+
     /// <summary>Automatic output shows situational notes while inspection also shows preferences.</summary>
     [Fact]
     public static void AutomaticMemoryOutputOmitsOnlyStandingPreferences()
@@ -73,5 +117,18 @@ public static class ContextUsageFormatterTests
             Assert.Equal(item.Included, actual.Included);
             Assert.Equal(output, ContextUsageFormatter.FormatMemoryContext([actual]));
         }
+    }
+
+    private static ContextUsageSnapshot UsageSnapshot(long estimate)
+    {
+        return new()
+        {
+            RunId = RunId.New(),
+            InvocationId = Guid.NewGuid(),
+            Stage = "conversation",
+            CapturedAt = DateTimeOffset.UnixEpoch,
+            InputTokens = estimate,
+            EstimationBasis = "Test estimate.",
+        };
     }
 }

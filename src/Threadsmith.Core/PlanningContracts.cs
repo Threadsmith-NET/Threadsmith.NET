@@ -348,6 +348,9 @@ public sealed record ActiveTurnCompactionInspectionProjection
     /// <summary>Canonical complete-request input estimate after replacement, when attempted.</summary>
     public int? AfterInputTokens { get; init; }
 
+    /// <summary>Model-aware request size used only to assess proactive pressure.</summary>
+    public int? PressureInputTokens { get; init; }
+
     /// <summary>Selected-model emergency input boundary.</summary>
     public required int MaximumInputTokens { get; init; }
 

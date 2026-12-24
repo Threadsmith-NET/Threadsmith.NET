@@ -552,6 +552,9 @@ public sealed record ModelResolution(
     IReadOnlyList<string> Rationale,
     int RequestOutputTokenReserve = 0)
 {
+    /// <summary>Provider model identifier used for advisory image estimates, not the profile alias.</summary>
+    public string? ModelId { get; init; }
+
     /// <summary>Validated model default used when reasoning cannot be disabled.</summary>
     public ReasoningLevel DefaultReasoningLevel { get; init; } = ReasoningLevel.None;
 

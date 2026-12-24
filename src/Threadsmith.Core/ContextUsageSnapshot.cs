@@ -45,6 +45,15 @@ public sealed record ContextUsageSnapshot
     /// <summary>Final admission input estimate; never cumulative billed usage.</summary>
     public long InputTokens { get; init; }
 
+    /// <summary>Normalized input usage for this invocation; null when no counters were supplied.</summary>
+    public long? ObservedInputTokens { get; init; }
+
+    /// <summary>Whether the observed input counter is estimated rather than provider-reported.</summary>
+    public bool UsageIsEstimate { get; init; }
+
+    /// <summary>Whether usage or a missing-usage completion was observed for this invocation.</summary>
+    public bool HasUsageObservation { get; init; }
+
     /// <summary>Captured model capacity, if known.</summary>
     public long? ContextWindow { get; init; }
 

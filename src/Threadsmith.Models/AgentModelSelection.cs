@@ -8,6 +8,9 @@ public sealed record AgentModelSelection(
     ReasoningLevel ReasoningLevel,
     IReadOnlyList<string> Rationale)
 {
+    /// <summary>Provider model identifier used for advisory image estimates.</summary>
+    public string? ModelId { get; init; }
+
     /// <summary>Selected profile context-window authority.</summary>
     public required int ContextWindowTokens { get; init; }
 
@@ -430,6 +433,7 @@ public sealed class AgentModelSelector
                 "Selected assigned model or initial host default; automatic failover is disabled.",
             ])
         {
+            ModelId = profile.ModelId,
             ContextWindowTokens = profile.ContextWindow,
             OutputReserveTokens = profile.EffectiveRequestOutputTokenReserve,
             MaximumOutputTokens = profile.MaximumOutputTokens,

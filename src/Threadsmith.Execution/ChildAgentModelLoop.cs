@@ -131,11 +131,6 @@ internal sealed class ChildAgentModelLoop
                 new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "child-evidence")));
         }
 
-        var toolDefinitions = ModelToolCanonicalizer.Canonicalize(
-            ChildAgentPrompt.CreateToolDefinitions(registrations, _tools, childToolContext, _prompts));
-        var toolWireEstimate = ModelWireEstimator.EstimateTools(
-            toolDefinitions,
-            ToolTransportMode.Native);
         var registrationById = registrations.ToDictionary(
             registration => registration.Tool.Definition.Id,
             StringComparer.OrdinalIgnoreCase);
@@ -168,7 +163,7 @@ internal sealed class ChildAgentModelLoop
                 boundPromptProfileId = profileId;
             }
 
-            return toolDefinitions = ModelToolCanonicalizer.Canonicalize(ChildAgentPrompt.CreateToolDefinitions(registrations, _tools, childToolContext, _prompts));
+            return ModelToolCanonicalizer.Canonicalize(ChildAgentPrompt.CreateToolDefinitions(registrations, _tools, childToolContext, _prompts));
         }
 
         var history = new ChildAgentHistory(messages, _options.Compaction, _prompts, _compactionProfile);
@@ -201,7 +196,6 @@ internal sealed class ChildAgentModelLoop
                 maximumRounds = Math.Min(maximumRounds, assignment.Budget.ModelTurns);
             }
 
-            ModelStreamRequest? previousRequest = null;
             for (var round = 0; round < maximumRounds; round++)
             {
                 await RevalidatePackageAsync(assignment, cancellationToken);
@@ -209,8 +203,8 @@ internal sealed class ChildAgentModelLoop
                 capture?.Revalidate(assignment, childToolContext);
 
                 using var roundPromptScope = _prompts.BeginModelScope(model.ProfileId);
-                toolDefinitions = BindPrompts(model.ProfileId);
-                toolWireEstimate = ModelWireEstimator.EstimateTools(toolDefinitions, ToolTransportMode.Native);
+                model = model with { ProviderInstructions = model.ProviderInstructions?.Resolve(_prompts) };
+                var toolDefinitions = BindPrompts(model.ProfileId);
                 cancellationToken.ThrowIfCancellationRequested();
                 childToolContext = childToolContext with
                 {
@@ -224,26 +218,21 @@ internal sealed class ChildAgentModelLoop
                     new ActiveTurnCompactionValidator(summaryPolicy, _sanitizer, _prompts),
                     summaryPolicy,
                     _prompts);
-                var replayRequest = previousRequest is null ? null : previousRequest with
-                {
-                    Messages = messages.ToArray(),
-                    ToolContinuationRound = round,
-                    HistoryRewriteGeneration = history.RewriteGeneration,
-                };
-                await history.CompactAsync(
+
+                // Assess the same provider-prepared request that will undergo final admission, even on round zero.
+                var template = CreateRequest(plan.Provenance.SessionId.Value, assignment, model, toolDefinitions, round, transientState);
+                var prepared = await history.PrepareAsync(
                     assignment,
                     model,
-                    toolWireEstimate,
-                    round,
+                    template,
+                    provider,
                     compactor,
                     new ChildCompactionObserver(plan.Provenance.SessionId, _sessionUsage, ledger),
-                    replayRequest,
                     cancellationToken);
 
-                // Fit the compacted history and rebind model-specific prompts before capturing tool visibility.
-                var fitted = FitRequest(plan.Provenance.SessionId.Value, assignment, model, messages, BindPrompts, round, history.RewriteGeneration, transientState);
+                // Enforce the frozen route and hard capacity before capturing tool visibility.
+                var fitted = FitRequest(assignment, model, prepared);
                 model = fitted.Model;
-                previousRequest = fitted.Request;
                 if (round == 0)
                 {
                     await ChildAgentInstructionObservation.ObservePreparedAsync(plan, assignment, fitted.Request, cancellationToken);
@@ -398,29 +387,16 @@ internal sealed class ChildAgentModelLoop
         }
     }
 
-    private (AgentModelSelection Model, ModelStreamRequest Request) FitRequest(
+    /// <summary>Freeze the round's request authority before history binds the original or rewritten messages.</summary>
+    internal static ModelStreamRequest CreateRequest(
         Guid cacheAffinityId,
         AgentAssignment assignment,
         AgentModelSelection model,
-        IReadOnlyList<ModelMessage> messages,
-        Func<ModelProfileId, IReadOnlyList<ModelToolDefinition>> bindPrompts,
+        IReadOnlyList<ModelToolDefinition> tools,
         int round,
-        long historyRewriteGeneration,
-        ModelRequestTransientState transientState)
+        ModelRequestTransientState? transientState)
     {
-        using var promptScope = _prompts.BeginModelScope(model.ProfileId);
-        model = model with { ProviderInstructions = model.ProviderInstructions?.Resolve(_prompts) };
-        var tools = bindPrompts(model.ProfileId);
-        var toolEstimate = ModelWireEstimator.EstimateTools(tools, ToolTransportMode.Native);
-        var provider = model.UsesTrustedCatalog ? _trustedModels ?? _models : _models;
-        var outputTokens = ResolveDesiredOutputTokens(model);
-        var estimate = ModelWireEstimator.Estimate(
-            messages,
-            toolEstimate,
-            stablePrefixMessageCount: 0,
-            outputReserveTokens: outputTokens,
-            model.ProviderInstructions);
-        var request = ModelRequestPreparation.Prepare(provider, new ModelStreamRequest
+        return new ModelStreamRequest
         {
             RunId = assignment.ChildRunId,
             CacheAffinityId = cacheAffinityId,
@@ -428,7 +404,6 @@ internal sealed class ChildAgentModelLoop
             Input = assignment.Objective,
             Seed = HashCode.Combine(assignment.AssignmentId.Value, round),
             ToolContinuationRound = round,
-            HistoryRewriteGeneration = historyRewriteGeneration,
             WorkloadClass = assignment.Role switch
             {
                 AgentRole.Explorer => WorkloadClass.General,
@@ -447,17 +422,21 @@ internal sealed class ChildAgentModelLoop
                 ContainsSensitiveData = assignment.Policy.Sensitivity == ConversationSensitivity.Sensitive,
             },
             ResolvedProfileId = model.ProfileId,
-            MaximumOutputTokens = outputTokens,
+            MaximumOutputTokens = ResolveDesiredOutputTokens(model),
             ReasoningLevel = model.ReasoningLevel,
             Tools = tools,
             AllowMultipleToolCalls = true,
-            Messages = messages.ToArray(),
-            WireEstimate = estimate,
             ProviderInstructions = model.ProviderInstructions,
             IncludeReasoningText = true,
             TransientState = transientState,
-        });
+        };
+    }
 
+    private (AgentModelSelection Model, ModelStreamRequest Request) FitRequest(
+        AgentAssignment assignment,
+        AgentModelSelection model,
+        ModelStreamRequest request)
+    {
         // Validate the prepared request against the assigned model without changing its route.
         var effectiveAssignment = assignment with
         {

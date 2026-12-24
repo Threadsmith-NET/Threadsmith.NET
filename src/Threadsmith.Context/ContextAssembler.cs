@@ -803,7 +803,8 @@ public sealed class ContextAssembler : IContextAssembler
 
         totalTokens = wireEstimate.WireInputTokens;
         var effectiveContextWindow = modelResolution?.ContextWindow ?? _options.MaximumTokens;
-        var contextPressurePercent = totalTokens * 100d / effectiveContextWindow;
+        var pressureTokens = ModelWireEstimator.EstimatePressureInputTokens(totalTokens, messages, modelResolution?.ModelId);
+        var contextPressurePercent = pressureTokens * 100d / effectiveContextWindow;
         var compactionRecommended = contextPressurePercent
             >= _options.Conversation.CompactionPressurePercent;
         var inspection = new ContextInspectionProjection

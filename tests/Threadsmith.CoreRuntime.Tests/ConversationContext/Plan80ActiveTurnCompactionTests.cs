@@ -27,7 +27,8 @@ public static class Plan80ActiveTurnCompactionTests
         Assert.Equal(80, defaults.ModelOutputBudgetPercent);
         Assert.Equal(13_107, defaults.ResolveModelOutputTokens(20_000));
         Assert.Equal(8_000, defaults.ResolveModelOutputTokens(8_000));
-        Assert.Equal(1, defaults.MinimumSavingsTokens);
+        Assert.Equal(2_000, defaults.MinimumSavingsTokens);
+        Assert.Equal(5, defaults.RecompactionGrowthPercent);
         Assert.Equal(65_536, defaults.MaximumInputTokens);
         Assert.Equal(12_000, defaults.RetainedRecentTokens);
         Assert.Equal(2, defaults.MaximumProviderCalls);

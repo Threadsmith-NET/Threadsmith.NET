@@ -2436,6 +2436,7 @@ public sealed partial class InteractionCoordinator
             ? string.Empty
             : $"  active-turn {activeTurn.Status}: input {activeTurn.BeforeInputTokens}"
                 + (activeTurn.AfterInputTokens is { } afterTokens ? $" -> {afterTokens}" : string.Empty)
+                + $"; estimated pressure input {activeTurn.PressureInputTokens ?? activeTurn.BeforeInputTokens}"
                 + $"; pressure threshold/max input {activeTurn.PressureTargetTokens}/{activeTurn.MaximumInputTokens}; "
                 + $"reserve {activeTurn.OutputReserveTokens}; retention target effective/configured "
                 + $"{activeTurn.EffectiveRetentionTargetTokens}/{activeTurn.ConfiguredRetentionTargetTokens}; "
@@ -3864,6 +3865,9 @@ public sealed partial class InteractionCoordinator
                 + $"mode {FormatConversationMode(inspection.ConversationMode)} ({inspection.ConversationModeSource}); "
                 + $"pressure {inspection.ContextPressurePercent:F1}%\n"
                 + activeTurnOutput
+                + (_sessionUsage?.GetRequestStatus(sessionId)?.ContextUsage is { } usage && usage.RunId == runId
+                    ? $"  {usage.Stage} #{usage.Round + 1} estimated input: {usage.InputTokens:N0}; {ContextUsageFormatter.InputComparison(usage)}\n"
+                    : string.Empty)
                 + (inspection.RepositoryMemoryDispatch is { } dispatch
                     ? $"  memory submission: {dispatch.Outcome}; {dispatch.Inclusions.Count} revision receipts; {dispatch.ElapsedMilliseconds:F1} ms\n"
                     : string.Empty)

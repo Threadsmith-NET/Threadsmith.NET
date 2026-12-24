@@ -768,6 +768,32 @@ public static class ModelWireEstimator
         };
     }
 
+    /// <summary>Reprices only visible image allowances for proactive pressure, never capacity or billing.</summary>
+    public static int EstimatePressureInputTokens(int wireInputTokens, IReadOnlyList<ModelMessage> messages, string? modelId)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (string.IsNullOrWhiteSpace(modelId) || wireInputTokens == int.MaxValue)
+        {
+            return wireInputTokens;
+        }
+
+        // Keep all prepared framing, tool and private replay allowances in the original units.
+        var pressure = (long)wireInputTokens;
+        foreach (var message in messages)
+        {
+            foreach (var part in message.Content)
+            {
+                if (part.IsModelVisible && part.Image is { } image)
+                {
+                    pressure -= ModelImages.EstimateTokens(image) - ModelImages.EstimatePressureTokens(image, modelId);
+                }
+            }
+        }
+
+        // A non-additive provider estimate cannot safely be discounted.
+        return pressure is > 0 and <= int.MaxValue ? (int)pressure : wireInputTokens;
+    }
+
     /// <summary>Estimates deterministic framing and content capacity.</summary>
     public static ModelWireEstimate Estimate(
         IReadOnlyList<ModelMessage> messages,

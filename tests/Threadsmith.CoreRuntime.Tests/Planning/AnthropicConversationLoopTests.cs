@@ -28,7 +28,7 @@ public static class AnthropicConversationLoopTests
             TextStream("Done."));
         harness.ToolEvidence = new string('e', 4096);
         harness.Compactor = new ReasoningReplayConversationTests.ReplayCompactor();
-        harness.CompactionPolicy = new ActiveTurnCompactionPolicy { PressureTargetPercent = 1, RetainedRecentTokens = 1 };
+        harness.CompactionPolicy = new ActiveTurnCompactionPolicy { PressureTargetPercent = 1, RetainedRecentTokens = 1, MinimumSavingsTokens = 1 };
         await harness.RunToCompletionAsync();
         Assert.Equal(1, harness.Model.Requests[2].HistoryRewriteGeneration);
         Assert.Equal(2, harness.Observed.OfType<ToolInvocationCompleted>().Count());
@@ -61,6 +61,7 @@ public static class AnthropicConversationLoopTests
         {
             PressureTargetPercent = 1,
             RetainedRecentTokens = 1,
+            MinimumSavingsTokens = 1,
             FailureBackoffRounds = 0,
         };
 

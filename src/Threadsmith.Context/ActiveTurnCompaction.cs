@@ -28,8 +28,11 @@ public sealed record ActiveTurnCompactionPolicy
     /// <summary>Percentage of the summary budget available to model-written text.</summary>
     public int ModelOutputBudgetPercent { get; init; } = 80;
 
-    /// <summary>Minimum positive estimated reduction required before a candidate is activated.</summary>
-    public int MinimumSavingsTokens { get; init; } = 1;
+    /// <summary>Minimum net reduction for optional summaries. Emergency rewrites need only positive savings.</summary>
+    public int MinimumSavingsTokens { get; init; } = 2_000;
+
+    /// <summary>Input-budget growth required after activation before another optional summary.</summary>
+    public int RecompactionGrowthPercent { get; init; } = 5;
 
     /// <summary>Newest raw continuation target retained independently of the request pressure threshold.</summary>
     public int RetainedRecentTokens { get; init; } = 12_000;
@@ -109,6 +112,8 @@ public sealed record ActiveTurnCompactionPolicy
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ModelOutputBudgetPercent, 95);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MinimumSavingsTokens);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MinimumSavingsTokens, 262_144);
+        ArgumentOutOfRangeException.ThrowIfNegative(RecompactionGrowthPercent);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(RecompactionGrowthPercent, 100);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(RetainedRecentTokens);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(RetainedRecentTokens, 262_144);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumSourceGroups);
@@ -418,6 +423,9 @@ public sealed record ActiveTurnCompactionCheckpoint
 
     /// <summary>Canonical complete-request estimate after replacement.</summary>
     public required int AfterInputTokens { get; init; }
+
+    /// <summary>Model-aware pressure at activation, used to rearm optional summaries.</summary>
+    public int AfterPressureTokens { get; init; }
 
     /// <summary>Exact raw groups retained after replacement.</summary>
     public required int RetainedGroupCount { get; init; }

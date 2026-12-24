@@ -32,7 +32,14 @@ public static class ReasoningReplayConversationTests
         await using var harness = new AnthropicConversationLoopTests.NativeLoopHarness(
             ReasoningReplayFixture.Catalog(codex, openRouter: openRouter), [.. responses]);
         harness.ToolEvidence = new string('e', 4096);
-        harness.CompactionPolicy = new ActiveTurnCompactionPolicy { PressureTargetPercent = 1, RetainedRecentTokens = 1 };
+        // Force repeated tiny rewrites to exercise replay independently of production savings policy.
+        harness.CompactionPolicy = new ActiveTurnCompactionPolicy
+        {
+            PressureTargetPercent = 1,
+            RetainedRecentTokens = 1,
+            MinimumSavingsTokens = 1,
+            RecompactionGrowthPercent = 0,
+        };
         harness.Compactor = new ReplayCompactor();
         await harness.RunToCompletionAsync();
 

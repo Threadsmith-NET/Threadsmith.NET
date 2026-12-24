@@ -170,8 +170,11 @@ internal sealed class ContextUsageModal : Modal
         }
 
         var requestTop = headerHeight;
+        var comparisonHeader = ContextUsageFormatter.InputComparison(snapshot);
         var stableHeader = $"Host-stable prefix {snapshot.StablePrefixTokens:N0} tokens · cache eligible · actual cache use requires provider telemetry";
-        headerHeight += ModalFrame.Wrap(requestHeader, view.Size.Width).Length + ModalFrame.Wrap(stableHeader, view.Size.Width).Length;
+        headerHeight += ModalFrame.Wrap(requestHeader, view.Size.Width).Length
+            + ModalFrame.Wrap(comparisonHeader, view.Size.Width).Length
+            + ModalFrame.Wrap(stableHeader, view.Size.Width).Length;
         if (_basisWidth != view.Size.Width)
         {
             _basisWidth = view.Size.Width;
@@ -189,13 +192,15 @@ internal sealed class ContextUsageModal : Modal
         {
             // Essential usage and resize guidance take priority over request metadata and explanations.
             var compact = view.CreateView(new Rect(0, requestTop, view.Size.Width, view.Size.Height - requestTop));
-            var y = Draw(compact, 0, $"Input {snapshot.InputTokens:N0} · Used {ContextUsageFormatter.Percent(snapshot.InputTokens, snapshot.ContextWindow)}");
+            var y = Draw(compact, 0, $"Estimated input {snapshot.InputTokens:N0} · Used {ContextUsageFormatter.Percent(snapshot.InputTokens, snapshot.ContextWindow)}");
+            y += Draw(compact, y, comparisonHeader);
             Draw(compact, y, "Enlarge terminal for graphs; Esc closes.");
             _page = 1;
             return;
         }
 
-        var stableTop = requestTop + Draw(view, requestTop, requestHeader);
+        var comparisonTop = requestTop + Draw(view, requestTop, requestHeader);
+        var stableTop = comparisonTop + Draw(view, comparisonTop, comparisonHeader);
         Draw(view, stableTop, stableHeader);
         ModalFrame.DrawLines(view, _text[_textIndex++ % _text.Length], footerTop, _basisLines, _style(PresentationTextRole.Default));
         ModalFrame.DrawLines(view, _text[_textIndex++ % _text.Length], footerTop + _basisLines.Count, selectedRows, _style(PresentationTextRole.Default));
@@ -203,7 +208,7 @@ internal sealed class ContextUsageModal : Modal
 
         var sideBySide = view.Size.Width >= 100;
         var detailWidth = sideBySide ? view.Size.Width - 39 : view.Size.Width;
-        var inputLabel = $"Input {snapshot.InputTokens:N0} tokens · {ContextUsageFormatter.Percent(snapshot.InputTokens, snapshot.ContextWindow)} used";
+        var inputLabel = $"Estimated input {snapshot.InputTokens:N0} tokens · {ContextUsageFormatter.Percent(snapshot.InputTokens, snapshot.ContextWindow)} used";
         var windowLabel = $"Window {snapshot.ContextWindow?.ToString("N0") ?? "?"} · Reserve {snapshot.OutputReserve:N0}";
         var summaryWidth = sideBySide ? 38 : view.Size.Width;
         var summaryHeight = ModalFrame.Wrap(inputLabel, summaryWidth).Length + ModalFrame.Wrap(windowLabel, summaryWidth).Length + 1;

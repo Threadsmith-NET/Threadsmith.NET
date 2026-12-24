@@ -22,7 +22,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         Assert.Equal(0, options.TriggerTokens);
         Assert.Equal(new ActiveTurnCompactionPolicy().PressureTargetPercent, options.TriggerPercent);
         var messages = new List<ModelMessage> { HistoryMessage("original task", ModelMessageRole.User) };
-        var history = new ChildAgentHistory(messages, options, TestPromptLoader.Instance);
+        var history = new ChildAgentHistory(messages, options, new SummaryPrompts());
         for (var round = 0; round < 3; round++)
         {
             var start = messages.Count;
@@ -41,14 +41,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         };
         var tools = ModelWireEstimator.EstimateTools([], ToolTransportMode.Native);
         Assert.InRange(ModelWireEstimator.Estimate(messages, tools, 0, outputReserve).WireInputTokens, 48_001, 53_999);
-        await history.CompactAsync(
-            assignment,
-            model,
-            tools,
-            3,
-            new SuccessfulCompactor(),
-            new NoopCompactionObserver(),
-            TestContext.Current.CancellationToken);
+        await PrepareHistoryAsync(history, assignment, model, 3, new SuccessfulCompactor(), TestContext.Current.CancellationToken);
 
         Assert.Equal(expectedGeneration, history.RewriteGeneration);
     }
@@ -73,14 +66,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             OutputReserveTokens = 4_096,
         };
 
-        await history.CompactAsync(
-            assignment,
-            model,
-            ModelWireEstimator.EstimateTools([], ToolTransportMode.Native),
-            0,
-            new SuccessfulCompactor(),
-            new NoopCompactionObserver(),
-            TestContext.Current.CancellationToken);
+        await PrepareHistoryAsync(history, assignment, model, 0, new SuccessfulCompactor(), TestContext.Current.CancellationToken);
 
         Assert.Equal(1, history.RewriteGeneration);
         Assert.Contains(task, messages);
@@ -138,16 +124,10 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             HistoryMessage("unchanged task", ModelMessageRole.User),
             HistoryMessage(new string('i', 4_000), ModelMessageRole.User) with { SectionId = "child-initial-evidence" },
         };
-        var history = new ChildAgentHistory(messages, options, TestPromptLoader.Instance);
+        var history = new ChildAgentHistory(messages, options, new SummaryPrompts());
         history.RecordInitialEvidence([EvidenceId.New()]);
-        for (var round = 0; round < 2; round++)
-        {
-            var start = messages.Count;
-            messages.Add(ChildAgentPrompt.CreateToolCallMessage($"call-{round}", new ToolRequestModelOutput("inspect", "{}")));
-            messages.Add(ChildAgentPrompt.CreateToolResultMessage($"call-{round}", "inspect", new string('x', 8_000)));
-            history.RecordExchange(start, round, [EvidenceId.New()]);
-            history.MarkDelivered();
-        }
+        AddDeliveredExchange(history, 0);
+        AddDeliveredExchange(history, 1);
 
         var original = messages.ToArray();
         var compactor = new FailingCompactor();
@@ -158,9 +138,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             MaximumOutputTokens = 4_096,
             OutputReserveTokens = 1_024,
         };
-        var tools = ModelWireEstimator.EstimateTools([], ToolTransportMode.Native);
-        await history.CompactAsync(assignment, model, tools, 2, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
-        await history.CompactAsync(assignment, model, tools, 3, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
+        await PrepareHistoryAsync(history, assignment, model, 2, compactor, TestContext.Current.CancellationToken);
+        await PrepareHistoryAsync(history, assignment, model, 3, compactor, TestContext.Current.CancellationToken);
 
         Assert.Equal(expectedAttempts, compactor.Attempts);
         Assert.Equal(original, messages);
@@ -191,6 +170,98 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => tool.ExecuteAsync(new ChildAgentEvidenceInput(id.Value), context));
     }
 
+    /// <summary>Only provider framing pushes the second request over capacity despite low image pressure.</summary>
+    [Theory]
+    [InlineData(256, 0)]
+    [InlineData(255, 1)]
+    public async Task History_ImagePressure_UsesPreparedCapacity(int headroom, int expectedCalls)
+    {
+        // Pin a screenshot outside an eligible text prefix large enough for an optional summary.
+        var image = new ImageArtifact
+        {
+            Id = "screenshot",
+            ContentHash = "unused",
+            MediaType = "image/png",
+            ByteLength = 100,
+            Width = 1024,
+            Height = 1024,
+            Source = "unit-test",
+        };
+        var pinned = HistoryMessage("inspect", ModelMessageRole.User);
+        pinned = pinned with { Content = ModelImages.Append(pinned.Content, [image]) };
+        var evidence = HistoryMessage(new string('e', 12_000), ModelMessageRole.User) with { SectionId = "child-initial-evidence" };
+        var history = new ChildAgentHistory([pinned, evidence], new(), new SummaryPrompts());
+        history.RecordInitialEvidence([EvidenceId.New()]);
+
+        // Both preliminary requests fit. The provider adds the same framing on every preparation.
+        var assignment = CreateAssignment(ModelProfileId.New(), []);
+        var neutral = ModelWireEstimator.Estimate(history.Messages, [], ToolTransportMode.Native, 0, 1024);
+        var capacity = neutral.WireInputTokens + headroom;
+        var model = new AgentModelSelection(assignment.Policy.ModelProfileId, ReasoningLevel.None, [])
+        {
+            ModelId = "claude-sonnet-4-6",
+            ContextWindowTokens = capacity + neutral.OutputReserveTokens,
+            MaximumOutputTokens = 4096,
+            OutputReserveTokens = neutral.OutputReserveTokens,
+        };
+        var provider = new FramingProvider { FramingTokens = 256 };
+        var compactor = new SuccessfulCompactor();
+        var template = ChildAgentModelLoop.CreateRequest(Guid.Empty, assignment, model, [], 0, null);
+
+        // Exercise the real child decision and MAIN's shared gate on the identical prepared input.
+        var chosen = await history.PrepareAsync(
+            assignment, model, template, provider, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
+        var before = neutral with { WireInputTokens = neutral.WireInputTokens + provider.FramingTokens };
+        var main = ActiveTurnPressure.AssessPrepared(new(), capacity, before, [pinned, evidence], model.ModelId, null, false, false);
+
+        // Below-target pressure suppresses an optional call but cannot override hard capacity.
+        Assert.True(neutral.WireInputTokens > main.TargetTokens);
+        Assert.True(main.InputTokens < main.TargetTokens);
+        Assert.Equal(expectedCalls == 1, main.UnderPressure);
+        Assert.Equal(expectedCalls == 1, main.IsRequired);
+        Assert.Equal(expectedCalls, compactor.Attempts);
+        Assert.Equal(expectedCalls == 1 ? before.WireInputTokens : 0, compactor.BeforeInputTokens);
+        Assert.Equal(1 + expectedCalls, provider.Preparations);
+        Assert.Equal(expectedCalls, chosen.HistoryRewriteGeneration);
+        Assert.Same(pinned, chosen.Messages[0]);
+        Assert.Equal(expectedCalls == 0, chosen.Messages.Contains(evidence));
+        var final = Assert.IsType<ModelWireEstimate>(chosen.WireEstimate);
+        Assert.True(final.TotalCapacityTokens <= model.ContextWindowTokens);
+        Assert.Equal(ModelWireEstimator.Estimate(chosen.Messages, [], ToolTransportMode.Native, 0, 1024).WireInputTokens + 256, final.WireInputTokens);
+    }
+
+    /// <summary>Passing the round gate alone cannot rearm optional compaction after a successful rewrite.</summary>
+    [Fact]
+    public async Task History_Recompaction_RequiresGrowthAfterActivation()
+    {
+        // Keep the ordinary threshold low so only growth controls the second attempt.
+        var options = new ChildAgentCompactionOptions { TriggerTokens = 1, RecentTokens = 1, MinimumSavingsTokens = 1 };
+        var history = new ChildAgentHistory([HistoryMessage("task", ModelMessageRole.User)], options, new SummaryPrompts());
+        var assignment = CreateAssignment(ModelProfileId.New(), []);
+        var model = new AgentModelSelection(assignment.Policy.ModelProfileId, ReasoningLevel.None, [])
+        {
+            ContextWindowTokens = 64_000,
+            MaximumOutputTokens = 4096,
+            OutputReserveTokens = 1024,
+        };
+        var compactor = new SuccessfulCompactor();
+        AddDeliveredExchange(history, 0);
+        AddDeliveredExchange(history, 1);
+        await PrepareHistoryAsync(history, assignment, model, 2, compactor, TestContext.Current.CancellationToken);
+        Assert.Equal(1, history.RewriteGeneration);
+
+        // One extra exchange adds about 2,000 tokens, short of the required 3,149.
+        AddDeliveredExchange(history, 3);
+        await PrepareHistoryAsync(history, assignment, model, 5, compactor, TestContext.Current.CancellationToken);
+        Assert.Equal(1, compactor.Attempts);
+
+        // The second exchange crosses the growth threshold without any further round backoff.
+        AddDeliveredExchange(history, 5);
+        await PrepareHistoryAsync(history, assignment, model, 6, compactor, TestContext.Current.CancellationToken);
+        Assert.Equal(2, compactor.Attempts);
+        Assert.Equal(2, history.RewriteGeneration);
+    }
+
     /// <summary>Repeated summaries preserve steering and replace the prior summary instead of accumulating it.</summary>
     [Fact]
     public async Task History_RepeatedCompaction_PreservesSteeringAndRecentPairs()
@@ -202,20 +273,12 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             TriggerTokens = 1,
             TriggerPercent = 0,
             RecentTokens = 1,
+            Summary = new ActiveTurnCompactionPolicy { RecompactionGrowthPercent = 0 },
             MinimumSavingsTokens = 1,
         };
-        var history = new ChildAgentHistory(messages, options, TestPromptLoader.Instance);
-        void AddExchange(int round)
-        {
-            var start = messages.Count;
-            messages.Add(ChildAgentPrompt.CreateToolCallMessage($"call-{round}", new ToolRequestModelOutput("inspect", "{}")));
-            messages.Add(ChildAgentPrompt.CreateToolResultMessage($"call-{round}", "inspect", new string('x', 8_000)));
-            history.RecordExchange(start, round, [EvidenceId.New()]);
-            history.MarkDelivered();
-        }
-
-        AddExchange(0);
-        AddExchange(1);
+        var history = new ChildAgentHistory(messages, options, new SummaryPrompts());
+        AddDeliveredExchange(history, 0);
+        AddDeliveredExchange(history, 1);
         var steering = HistoryMessage("Keep the public API unchanged", ModelMessageRole.User);
         messages.Add(steering);
         var compactor = new SuccessfulCompactor();
@@ -226,14 +289,15 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             MaximumOutputTokens = 4_096,
             OutputReserveTokens = 1_024,
         };
-        var tools = ModelWireEstimator.EstimateTools([], ToolTransportMode.Native);
-        await history.CompactAsync(assignment, model, tools, 2, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
+        await PrepareHistoryAsync(history, assignment, model, 2, compactor, TestContext.Current.CancellationToken);
 
-        // Add recent work before checking compaction backoff and the later replacement summary.
-        AddExchange(3);
-        await history.CompactAsync(assignment, model, tools, 3, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
+        // Isolate round spacing from the separate growth gate.
+        AddDeliveredExchange(history, 3);
+        await PrepareHistoryAsync(history, assignment, model, 3, compactor, TestContext.Current.CancellationToken);
+        Assert.Equal(1, compactor.Attempts);
         Assert.Equal(1, history.RewriteGeneration);
-        await history.CompactAsync(assignment, model, tools, 5, compactor, new NoopCompactionObserver(), TestContext.Current.CancellationToken);
+        await PrepareHistoryAsync(history, assignment, model, 5, compactor, TestContext.Current.CancellationToken);
+        Assert.Equal(2, compactor.Attempts);
 
         Assert.Equal(2, history.RewriteGeneration);
         Assert.Same(task, messages[0]);
@@ -279,14 +343,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             MaximumOutputTokens = 4_096,
             OutputReserveTokens = 1_024,
         };
-        await history.CompactAsync(
-            assignment,
-            model,
-            ModelWireEstimator.EstimateTools([], ToolTransportMode.Native),
-            3,
-            new SuccessfulCompactor(),
-            new NoopCompactionObserver(),
-            TestContext.Current.CancellationToken);
+        await PrepareHistoryAsync(history, assignment, model, 3, new SuccessfulCompactor(), TestContext.Current.CancellationToken);
 
         Assert.Equal(1, history.RewriteGeneration);
         Assert.Same(task, messages[0]);
@@ -309,6 +366,28 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var stored = Assert.Single(store.Snapshot(plan.Provenance.SessionId));
         Assert.DoesNotContain("fixture-secret", stored.Content, StringComparison.Ordinal);
         Assert.Contains("[REDACTED]", stored.Content, StringComparison.Ordinal);
+    }
+
+    private static void AddDeliveredExchange(ChildAgentHistory history, int round)
+    {
+        var messages = history.Messages;
+        var start = messages.Count;
+        messages.Add(ChildAgentPrompt.CreateToolCallMessage($"call-{round}", new ToolRequestModelOutput("inspect", "{}")));
+        messages.Add(ChildAgentPrompt.CreateToolResultMessage($"call-{round}", "inspect", new string('x', 8_000)));
+        history.RecordExchange(start, round, [EvidenceId.New()]);
+        history.MarkDelivered();
+    }
+
+    private static Task<ModelStreamRequest> PrepareHistoryAsync(
+        ChildAgentHistory history,
+        AgentAssignment assignment,
+        AgentModelSelection model,
+        int round,
+        IActiveTurnCompactor compactor,
+        CancellationToken cancellationToken)
+    {
+        var template = ChildAgentModelLoop.CreateRequest(Guid.Empty, assignment, model, [], round, null);
+        return history.PrepareAsync(assignment, model, template, new FramingProvider(), compactor, new NoopCompactionObserver(), cancellationToken);
     }
 
     private static ModelMessage HistoryMessage(string text, ModelMessageRole role)
@@ -398,10 +477,40 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         }
     }
 
+    private sealed class SummaryPrompts : IPromptLoader
+    {
+        public string Get(string promptFileName) => throw new NotSupportedException();
+
+        public string Render(string promptFileName, IReadOnlyDictionary<string, string> tokens) => tokens["SummaryContent"];
+    }
+
+    private sealed class FramingProvider : IModelProvider, IModelRequestPreparationResolver
+    {
+        public int FramingTokens { get; init; }
+
+        public int Preparations { get; private set; }
+
+        public ModelStreamRequest Prepare(ModelStreamRequest request)
+        {
+            Preparations++;
+            var estimate = request.WireEstimate ?? throw new InvalidOperationException();
+            return request with { WireEstimate = estimate with { WireInputTokens = estimate.WireInputTokens + FramingTokens } };
+        }
+
+        public IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
     private sealed class SuccessfulCompactor : IActiveTurnCompactor
     {
+        public int Attempts { get; private set; }
+
+        public int BeforeInputTokens { get; private set; }
+
         public Task<ActiveTurnCompactionResult> CompactAsync(ActiveTurnCompactionRequest request, IActiveTurnCompactionAttemptObserver attemptObserver, CancellationToken cancellationToken = default)
         {
+            Attempts++;
+            BeforeInputTokens = request.BeforeInputTokens;
             return Task.FromResult(new ActiveTurnCompactionResult
             {
                 Outcome = ActiveTurnCompactionOutcome.Completed,

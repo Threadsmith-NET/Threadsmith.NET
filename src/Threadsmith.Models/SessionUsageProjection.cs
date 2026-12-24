@@ -67,6 +67,13 @@ public sealed class SessionUsageProjection
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(request);
+
+        // Auxiliary usage is charged separately and must not replace the MAIN context map.
+        if (identity.Stage == "active-turn-compaction")
+        {
+            return request;
+        }
+
         var estimate = request.WireEstimate;
         var snapshot = estimate?.Components.Count is > 0
             && estimate.StablePrefixComponentCount >= 0
@@ -160,7 +167,42 @@ public sealed class SessionUsageProjection
     {
         lock (_gate)
         {
-            return childRunId is { } child ? _requests.GetValueOrDefault((sessionId, child)) : _rootRequests.GetValueOrDefault(sessionId);
+            // Join only the captured invocation, not the latest completion or cumulative totals.
+            var status = childRunId is { } child ? _requests.GetValueOrDefault((sessionId, child)) : _rootRequests.GetValueOrDefault(sessionId);
+            if (status?.ContextUsage is not { } context
+                || !_usage.TryGetValue(sessionId, out var requests)
+                || !requests.TryGetValue(new(context.RunId, context.Stage, context.Round, context.InvocationId), out var usage))
+            {
+                return status;
+            }
+
+            // Reuse the same immutable observation on repeated reads.
+            if (context.HasUsageObservation && context.ObservedInputTokens == usage?.InputTokens
+                && context.UsageIsEstimate == (usage?.IsEstimate ?? false))
+            {
+                return status;
+            }
+
+            // Replace, never mutate, so open viewers keep their original observation.
+            var updated = status with
+            {
+                ContextUsage = context with
+                {
+                    ObservedInputTokens = usage?.InputTokens,
+                    UsageIsEstimate = usage?.IsEstimate ?? false,
+                    HasUsageObservation = true,
+                },
+            };
+            if (childRunId is { } run)
+            {
+                _requests[(sessionId, run)] = updated;
+            }
+            else
+            {
+                _rootRequests[sessionId] = updated;
+            }
+
+            return updated;
         }
     }
 

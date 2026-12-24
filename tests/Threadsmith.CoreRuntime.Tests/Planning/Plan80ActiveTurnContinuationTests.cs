@@ -18,6 +18,23 @@ using Xunit;
 /// <summary>Plan 80 ordinary-loop grouping, eligibility, replacement, and inspection tests.</summary>
 public static partial class Plan80ActiveTurnContinuationTests
 {
+    /// <summary>Pressure uses the selected provider ID even when the display name is unrelated.</summary>
+    [Fact]
+    public static void MainAndChildResolveProviderModelForImagePressure()
+    {
+        // Use the ordinary catalog with a profile alias unrelated to the provider model.
+        var profile = CreateProfile() with { ModelId = "gpt-5.5", ContextWindow = 240_000 };
+        var catalog = new ConfiguredModelCatalog([profile]);
+        var resolver = new ModelResolver(catalog, new InMemoryModelPreferenceSnapshotProvider());
+        var selector = new AgentModelSelector(catalog, new DefaultModelSelectionPolicy(catalog));
+
+        // Both routes select the same profile, independently of display labels and GUIDs.
+        var main = resolver.Resolve(WorkloadClass.General, new(), new(), profile.Id);
+        var child = selector.Preview(AgentRole.Explorer, profile.Id, profile.DefaultReasoningLevel, AgentResourceBudget.CreateTelemetryOnly(TimeSpan.Zero));
+        Assert.Equal(profile.ModelId, main.ModelId);
+        Assert.Equal(profile.ModelId, child.ModelId);
+    }
+
     /// <summary>Replay envelopes preserve duplicate tool names by ordinal across two parent continuation rounds and clear at completion.</summary>
     [Fact]
     public static async Task Replay_envelopes_bind_duplicate_parent_tools_by_ordinal_and_clear_on_success()

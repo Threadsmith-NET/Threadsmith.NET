@@ -23,6 +23,64 @@ using Xunit;
 [Collection("TUIKit terminal")]
 public static class ContextUsageTests
 {
+    /// <summary>Summary dispatch is accounted separately without replacing the prepared MAIN map.</summary>
+    [Fact]
+    public static void SummaryPreparationPreservesOrdinaryUsageComparison()
+    {
+        // Capture an actual prepared ordinary request and its matching report.
+        var usage = new SessionUsageProjection();
+        var session = SessionId.New();
+        var id = new ModelRequestUsageId(RunId.New(), "conversation", 1, Guid.NewGuid());
+        var ordinary = usage.ObservePreparedRequest(session, id, Request(id.RunId), 16000);
+        ordinary.SubmissionObserver?.Invoke();
+        usage.Observe(session, id, new ModelUsage(40, 1));
+
+        // A later auxiliary request in the same run and round has independent accounting.
+        var summary = id with { Stage = "active-turn-compaction", InvocationId = Guid.NewGuid() };
+        var auxiliary = usage.ObservePreparedRequest(session, summary, Request(id.RunId), 8000);
+        auxiliary.SubmissionObserver?.Invoke();
+        usage.Observe(session, summary, new ModelUsage(30, 2));
+
+        // The map remains ordinary even though the cumulative total includes both.
+        var snapshot = Assert.IsType<ContextUsageSnapshot>(usage.GetRequestStatus(session)?.ContextUsage);
+        Assert.Equal(id.InvocationId, snapshot.InvocationId);
+        Assert.Equal(40, snapshot.ObservedInputTokens);
+        Assert.Equal(70, usage.GetSnapshot(session).InputTokens);
+    }
+
+    /// <summary>Both native layouts keep the provider report beside the admission estimate.</summary>
+    [Theory]
+    [InlineData(140, 40)]
+    [InlineData(80, 16)]
+    public static void NativeModalShowsInputComparisonInFullAndCompactLayouts(int width, int height)
+    {
+        // Arrange fixed metadata and an in-memory viewport, without terminal input or clocks.
+        var snapshot = new ContextUsageSnapshot
+        {
+            RunId = RunId.New(),
+            InvocationId = Guid.NewGuid(),
+            Stage = "conversation",
+            CapturedAt = DateTimeOffset.UnixEpoch,
+            InputTokens = 100,
+            ContextWindow = 1000,
+            ObservedInputTokens = 40,
+            HasUsageObservation = true,
+            EstimationBasis = "Test estimate.",
+            Components = [new("input", "Conversation", "User", "Messages", 100)],
+        };
+        var modal = new ContextUsageModal(snapshot, _ => CellStyle.Default, () => { }, () => { });
+        var buffer = new CellBuffer(width, height);
+
+        // Act through the native presentation path.
+        modal.Render(new BufferSurface(buffer));
+        var text = Read(buffer);
+
+        // Assert the comparison remains visible when graph space is not available.
+        Assert.Contains("Estimated input 100", text, StringComparison.Ordinal);
+        Assert.Contains("Provider-reported input: 40 tokens", text, StringComparison.Ordinal);
+        Assert.Contains("Estimate - reported:", text, StringComparison.Ordinal);
+    }
+
     /// <summary>Eviction releases detailed metadata while preserving numeric status and accounting ownership.</summary>
     [Fact]
     public static void RequestDetailRetentionIsBoundedWithoutErasingUsageStatus()

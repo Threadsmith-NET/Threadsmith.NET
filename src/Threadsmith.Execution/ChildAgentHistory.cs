@@ -20,6 +20,7 @@ internal sealed class ChildAgentHistory
     private ModelMessage? _indexMessage;
     private long _sequence;
     private int? _lastAttemptRound;
+    private int? _lastActivationTokens;
 
     /// <summary>Initializes a new instance of the <see cref="ChildAgentHistory"/> class.</summary>
     public ChildAgentHistory(
@@ -69,44 +70,55 @@ internal sealed class ChildAgentHistory
         }
     }
 
-    /// <summary>Attempts a smaller request without changing any history on failure.</summary>
-    public async Task CompactAsync(
+    /// <summary>Prepare the ordinary request, replacing history and replay only for a smaller prepared request.</summary>
+    public async Task<ModelStreamRequest> PrepareAsync(
         AgentAssignment assignment,
         AgentModelSelection model,
-        ModelWireToolEstimate tools,
-        int round,
+        ModelStreamRequest template,
+        IModelProvider provider,
         IActiveTurnCompactor compactor,
         IActiveTurnCompactionAttemptObserver observer,
-        CancellationToken cancellationToken)
-        => await CompactAsync(assignment, model, tools, round, compactor, observer, null, cancellationToken);
-
-    /// <summary>Compacts completed exchanges and their replay bindings as one accepted history rewrite.</summary>
-    public async Task CompactAsync(
-        AgentAssignment assignment,
-        AgentModelSelection model,
-        ModelWireToolEstimate tools,
-        int round,
-        IActiveTurnCompactor compactor,
-        IActiveTurnCompactionAttemptObserver observer,
-        ModelStreamRequest? replayRequest,
         CancellationToken cancellationToken)
     {
-        if (!_options.Enabled || !_options.Summary.Enabled
-            || (_lastAttemptRound is { } last && round - last < _options.MinimumRoundsBetweenAttempts))
+        // Prepare both histories from the same clean template so framing and replay are counted once.
+        cancellationToken.ThrowIfCancellationRequested();
+        var tools = ModelWireEstimator.EstimateTools(template.Tools, template.ToolTransportMode);
+        ModelStreamRequest Prepare(ModelStreamRequest candidate)
         {
-            return;
+            var estimate = ModelWireEstimator.Estimate(
+                candidate.Messages, tools, 0, candidate.MaximumOutputTokens ?? model.OutputReserveTokens, candidate.ProviderInstructions);
+            return ModelRequestPreparation.Prepare(provider, candidate with { WireEstimate = estimate });
         }
 
-        int Estimate(IReadOnlyList<ModelMessage> messages) => ModelWireEstimator.Estimate(
-            messages, tools, 0, model.OutputReserveTokens, model.ProviderInstructions).WireInputTokens;
-        var before = (int)Math.Min(int.MaxValue, Estimate(Messages) + (replayRequest?.TransientState?.RetainedOutputTokens ?? 0));
-        var capacity = model.ContextWindowTokens - model.OutputReserveTokens;
-        if (!(_options.TriggerTokens > 0 && before >= _options.TriggerTokens)
-            && !(_options.TriggerPercent > 0 && before >= (long)capacity * _options.TriggerPercent / 100))
+        // Reuse the prepared original for every no-op or rejected summary.
+        var original = Prepare(template with { Messages = Messages.ToArray(), HistoryRewriteGeneration = RewriteGeneration });
+        if (!_options.Enabled || !_options.Summary.Enabled)
         {
-            return;
+            return original;
         }
 
+        // The selected profile and the provider's prepared output reserve must both fit.
+        var round = template.ToolContinuationRound;
+        var estimate = original.WireEstimate ?? throw new InvalidOperationException("The prepared child request has no capacity estimate.");
+        var before = estimate.WireInputTokens;
+        var capacity = model.ContextWindowTokens - Math.Max(model.OutputReserveTokens, estimate.OutputReserveTokens);
+        var pressure = ActiveTurnPressure.AssessPrepared(
+            _options.Summary,
+            capacity,
+            estimate,
+            original.Messages,
+            model.ModelId,
+            _lastActivationTokens,
+            retentionPressure: false,
+            budgetPressure: false,
+            child: _options);
+        if (!pressure.UnderPressure
+            || (!pressure.IsRequired && _lastAttemptRound is { } last && round - last < _options.MinimumRoundsBetweenAttempts))
+        {
+            return original;
+        }
+
+        // Protect undelivered exchanges and the configured recent window.
         var initialEvidenceOnly = _groups.Count == 1 && _groups[0].Messages.All(
             message => message.SectionId == "child-initial-evidence");
         var prefix = ActiveTurnCompactionCutSelector.SelectEligiblePrefix(
@@ -114,11 +126,12 @@ internal sealed class ChildAgentHistory
             _options.Summary,
             Math.Max(1, _options.RecentTokens),
             retainRecentGroup: !initialEvidenceOnly);
-        if (prefix.Count == 0 || prefix.Sum(group => (long)group.EstimatedTokens) <= _options.MinimumSavingsTokens)
+        if (prefix.Count == 0 || !pressure.CanSummarize(prefix, model.ModelId))
         {
-            return;
+            return original;
         }
 
+        // Record an attempt only when there is eligible work for the compactor.
         _lastAttemptRound = round;
         using var activity = Activities.StartActivity("child.compact");
         activity?.SetTag("threadsmith.run.id", assignment.ChildRunId.Value.ToString("D"));
@@ -132,12 +145,7 @@ internal sealed class ChildAgentHistory
                 IncludeFileLists = false,
                 ProfileId = model.ProfileId,
                 CandidateProfile = _compactionProfile,
-                WorkloadClass = assignment.Role switch
-                {
-                    AgentRole.Explorer => WorkloadClass.General,
-                    AgentRole.Implementer => WorkloadClass.CodeEdit,
-                    _ => WorkloadClass.Review,
-                },
+                WorkloadClass = template.WorkloadClass,
                 ReasoningLevel = model.ReasoningLevel,
                 ProviderInstructions = model.ProviderInstructions,
                 ToolContinuationRound = round,
@@ -163,7 +171,7 @@ internal sealed class ChildAgentHistory
             activity?.SetTag("threadsmith.compaction.outcome", result.Outcome.ToString());
             if (result.Summary is not { } summary)
             {
-                return;
+                return original;
             }
 
             // Accept only a summary whose cumulative coverage matches the selected oldest exchanges.
@@ -172,7 +180,7 @@ internal sealed class ChildAgentHistory
                 || !summary.CoveredGroupSequences.SequenceEqual(
                     (_summary?.CoveredGroupSequences ?? []).Concat(selected.Select(group => group.Sequence))))
             {
-                return;
+                return original;
             }
 
             var sources = _archivedSources.Concat(selected.SelectMany(group => group.Sources)).Distinct().ToArray();
@@ -226,24 +234,26 @@ internal sealed class ChildAgentHistory
             }
 
             // Validate replay rebinding and total savings on an isolated replacement before activation.
-            using var replayProjection = replayRequest?.TransientState is { HasResponses: true } replay
-                ? replay.CreateHistoryRewrite(replayRequest, replayRequest with
-                {
-                    Messages = replacement,
-                    HistoryRewriteGeneration = RewriteGeneration + 1,
-                }) : null;
-            var after = (int)Math.Min(int.MaxValue, Estimate(replacement) + (replayProjection?.RetainedOutputTokens ?? 0));
+            var rewritten = template with { Messages = replacement.ToArray(), HistoryRewriteGeneration = RewriteGeneration + 1 };
+            using var replayProjection = original.TransientState is { HasResponses: true } replay
+                ? replay.CreateHistoryRewrite(original, rewritten)
+                : null;
+            var prepared = Prepare(rewritten with { TransientState = replayProjection ?? original.TransientState });
+            var after = prepared.WireEstimate?.WireInputTokens
+                ?? throw new InvalidOperationException("The rewritten child request has no capacity estimate.");
             activity?.SetTag("threadsmith.compaction.after_input_tokens", after);
-            if (before - after < Math.Max(1, _options.MinimumSavingsTokens))
+            var afterPressure = ModelWireEstimator.EstimatePressureInputTokens(after, prepared.Messages, model.ModelId);
+            if (!pressure.Accepts(before - after, afterPressure))
             {
                 activity?.SetTag("threadsmith.compaction.outcome", "insufficient_savings");
-                return;
+                return original;
             }
 
             // Adopt the validated replay state and replacement messages only after savings admission succeeds.
+            cancellationToken.ThrowIfCancellationRequested();
             if (replayProjection is not null)
             {
-                replayRequest?.TransientState?.AdoptHistoryRewrite(replayProjection);
+                original.TransientState?.AdoptHistoryRewrite(replayProjection);
             }
 
             Messages.Clear();
@@ -254,8 +264,10 @@ internal sealed class ChildAgentHistory
             _summary = summary;
             _summaryMessage = summaryMessage;
             _indexMessage = indexMessage;
+            _lastActivationTokens = afterPressure;
             RewriteGeneration++;
             activity?.SetTag("threadsmith.compaction.outcome", "activated");
+            return prepared with { TransientState = original.TransientState };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -265,6 +277,7 @@ internal sealed class ChildAgentHistory
         {
             // Compaction is an optimization. Failed attempts leave every original message active.
             activity?.SetStatus(ActivityStatusCode.Error, exception.GetType().Name);
+            return original;
         }
     }
 

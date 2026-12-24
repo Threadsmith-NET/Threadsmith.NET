@@ -142,6 +142,7 @@ public sealed class ModelResolver : IModelResolver
             selection.Rationale,
             selectedProfile.EffectiveRequestOutputTokenReserve)
         {
+            ModelId = selectedProfile.ModelId,
             DefaultReasoningLevel = selectedProfile.DefaultReasoningLevel,
             SupportsReasoningOff = selectedProfile.SupportsReasoningLevel(ReasoningLevel.None),
             Cost = selectedProfile.Cost,

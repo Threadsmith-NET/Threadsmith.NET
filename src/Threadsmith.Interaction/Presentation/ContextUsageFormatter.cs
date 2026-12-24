@@ -86,6 +86,32 @@ public static class ContextUsageFormatter
         return TerminalControlEncoder.Encode(value.Length > 512 ? value[..512] + "…" : value).ReplaceLineEndings(" ").Replace('\t', ' ');
     }
 
+    /// <summary>Compares the admission estimate with usage from the same invocation only.</summary>
+    public static string InputComparison(ContextUsageSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (snapshot.ObservedInputTokens is not { } observed)
+        {
+            return snapshot.HasUsageObservation
+                ? "Provider-reported input: unavailable (usage was not supplied)."
+                : "Provider-reported input: unavailable (usage not yet observed).";
+        }
+
+        // Estimated normalized usage must not be labeled as a provider report.
+        if (snapshot.UsageIsEstimate)
+        {
+            return $"Observed input: {observed.ToString("N0", CultureInfo.InvariantCulture)} tokens (estimated, not provider-reported).";
+        }
+
+        // A zero report is valid, but it cannot be the denominator of a relative difference.
+        var difference = snapshot.InputTokens - observed;
+        var delta = difference.ToString("+#,0;-#,0;0", CultureInfo.InvariantCulture);
+        var relative = observed > 0
+            ? $" ({(100d * difference / observed).ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture)}%)"
+            : string.Empty;
+        return $"Provider-reported input: {observed.ToString("N0", CultureInfo.InvariantCulture)} tokens; Estimate - reported: {delta} tokens{relative}.";
+    }
+
     /// <summary>Formats the identical frozen snapshot for interactive presentation.</summary>
     public static string Format(ContextUsageSnapshot? snapshot)
     {
@@ -97,7 +123,8 @@ public static class ContextUsageFormatter
         var text = new StringBuilder();
         text.AppendLine($"Context usage — Estimated — {Label(snapshot.ModelName ?? snapshot.ModelProfileId?.Value.ToString() ?? "Model unknown")}");
         text.AppendLine($"{snapshot.Stage}, round {snapshot.Round + 1}; {snapshot.CapturedAt:O}; {(snapshot.DispatchStarted ? "submitted" : "prepared; submission not observed")}");
-        text.AppendLine($"Input: {snapshot.InputTokens:N0}; Window: {snapshot.ContextWindow?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"}; Used: {Percent(snapshot.InputTokens, snapshot.ContextWindow)}; Output reserve: {snapshot.OutputReserve:N0}");
+        text.AppendLine($"Estimated input: {snapshot.InputTokens:N0}; Window: {snapshot.ContextWindow?.ToString("N0", CultureInfo.InvariantCulture) ?? "?"}; Used: {Percent(snapshot.InputTokens, snapshot.ContextWindow)}; Output reserve: {snapshot.OutputReserve:N0}");
+        text.AppendLine(InputComparison(snapshot));
         text.AppendLine($"Host-stable prefix: {snapshot.StablePrefixTokens:N0} tokens; cache eligible. Actual cache use requires provider telemetry.");
         text.AppendLine(snapshot.EstimationBasis);
 

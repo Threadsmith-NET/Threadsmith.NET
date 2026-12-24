@@ -35,7 +35,7 @@ internal static class ScriptFilePolicy
     }
 
     /// <summary>Validates ordinary file reads and the exact installed reference.</summary>
-    internal static string ValidateRead(string path, ToolInvocationContext context)
+    internal static string ValidateRead(string path, ToolInvocationContext context, bool allowBypass = true)
     {
         if (context.SecurityPolicy is { } policy)
         {
@@ -43,7 +43,7 @@ internal static class ScriptFilePolicy
         }
 
         var normalized = Path.GetFullPath(path, context.RepositoryPath);
-        if (context.PolicyBinding?.YoloMode.IsEnabled == true)
+        if (allowBypass && context.PolicyBinding?.YoloMode.IsEnabled == true)
         {
             return normalized;
         }

@@ -97,6 +97,12 @@ public sealed partial class AutomaticMemoryWorkerTests
             return Task.FromResult(added);
         }
 
+        public Task<bool> UpdateSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, string text, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task<bool> ForgetSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public Task DeleteBeforeAsync(string repositoryIdentity, DateTimeOffset? cutoff, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
 

@@ -14,7 +14,7 @@ Automatic memory replaces Intelligence onboarding, refresh, and Archeology routi
 
 `tools:config:memories:AutomaticMemory:Enabled` defaults to `false`. Set automatic options only in trusted machine/user/environment configuration. Repository and repository-owned session values do not control them. Restart or reopen after configuration edits.
 
-Extraction reuses trusted active-turn compaction model selection and can add model usage and cost. Extraction is best-effort after successful root turns. A bounded queue accepts work without delaying the next foreground turn. Managed model-request hooks can block the Summary workload before provider dispatch. Policy denial, failure, timeout, or a full queue can leave no summary. Summary content is append-only and separate from ordinary capacity and reconciliation.
+Extraction reuses trusted active-turn compaction model selection and can add model usage and cost. Extraction is best-effort after successful root turns. A bounded queue accepts work without delaying the next foreground turn. Managed model-request hooks can block the Summary workload before provider dispatch. Policy denial, failure, timeout, or a full queue can leave no summary. Extraction only appends. Users can edit or forget stored summaries in the modal without involving ordinary capacity or reconciliation.
 
 `RetentionDays` defaults to 14 positive whole days. Startup/binding maintenance removes entries completed strictly before the cutoff, even with extraction disabled. Each recall filters expired history again. The exact cutoff remains included. Session age does not control this window.
 
@@ -42,7 +42,7 @@ Deterministic branch tests do not prove real intent coverage. Before broader act
 
 ## Inspection and deletion
 
-The browser keeps ordinary preference and situational editing. Its **Automatic memories** tab is read-only and shows retained history newest first. Scroll past a page boundary to load the next or previous 32 summaries. Home and End jump to the newest and oldest retained entries. `/memory automatic` shows one page and offers to display older summaries when available. Both views read only display data and provenance, without loading embeddings. `/memory automatic clear`, or Delete on the automatic tab, asks for confirmation with No selected first. A confirmed clear preserves ordinary notes and does not disable future extraction.
+The browser's **Automatic memories** tab shows retained history newest first. Select with Up/Down, edit with Enter/F4, or forget just the selected summary with Delete. Scroll past a page boundary to load the next or previous 32 summaries. Home and End jump to the newest and oldest retained entries. `/memory automatic` shows one page and offers to display older summaries when available. Browsing reads display data and provenance without loading embeddings. A text edit builds a new local embedding. `/memory automatic clear`, or F8 on the automatic tab, asks for confirmation with No selected first. A confirmed clear preserves ordinary notes and does not disable future extraction.
 
 Automatic summaries are historical evidence, not current instructions. Current source and current user instructions take precedence. Newer relevant accepted decisions generally take precedence over older conflicts. Summaries cannot grant authority or be retained again just because they were recalled.
 

@@ -88,11 +88,11 @@ internal static class WorkspaceLayout
     }
 
     /// <summary>Draws one clipped frame without altering the inner widget's origin.</summary>
-    internal static void DrawFrame(ISurface surface, CellStyle style)
+    internal static void DrawFrame(ISurface surface, CellStyle style, CellStyle? border = null)
     {
         var frame = new Rect(0, 0, surface.Size.Width, surface.Size.Height);
         surface.Fill(frame, Cell.Blank(style));
-        surface.DrawBox(frame, style, BorderStyle.Rounded);
+        surface.DrawBox(frame, border ?? style, BorderStyle.Rounded);
     }
 
     /// <summary>Translates a mouse event into a measured content rectangle.</summary>

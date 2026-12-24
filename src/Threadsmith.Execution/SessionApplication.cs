@@ -1344,7 +1344,7 @@ public sealed partial class SessionApplication :
 
         public string? MemoryCurrentInstruction { get; set; }
 
-        public long? MemorySetRevision { get; set; }
+        public (long? Ordinary, long? Automatic) MemoryRevisions { get; set; }
 
         public MemoryIntentState MemoryIntent { get; } = new();
 

@@ -43,7 +43,7 @@ public sealed partial class SemanticEngine
             receipt = new(solution, _solutionGeneration);
         }
 
-        return RunPreparedQueryOperationAsync(receipt, operation, queryDeadline, cancellationToken);
+        return RunPreparedQueryOperationAsync(receipt, operation, background: false, queryDeadline, cancellationToken);
     }
 
     private async Task AcquireCompilerResourcesAsync(Solution? solution, CancellationToken cancellationToken)

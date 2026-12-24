@@ -125,6 +125,15 @@ public enum PresentationTextRole
 
     /// <summary>Transient toast error text.</summary>
     ToastError,
+
+    /// <summary>Composer autocomplete rows and padding.</summary>
+    AutocompletePanel,
+
+    /// <summary>Composer autocomplete frame.</summary>
+    AutocompleteBorder,
+
+    /// <summary>Selected composer autocomplete row.</summary>
+    AutocompleteHighlight,
 }
 
 /// <summary>Represents one terminal-neutral text fragment and its semantic rendering role.</summary>

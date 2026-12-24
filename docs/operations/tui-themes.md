@@ -68,6 +68,9 @@ Each role inherits unspecified style values only from its own theme's `Default` 
 | `AgentStatusPaneRole` | The full-width unpadded status row immediately inside the output's top border: `Using model: (provider) model`, reasoning, token counts, and the right-aligned context progress bar/percentage/capacity. The graph shares this role's foreground and background; its unspecified background falls back to the output pane. |
 | `OutputStreamPaneRole` | The output border, blank padding and separator below the header, plus the base background behind streamed text. Streamed text retains its own semantic foreground and decorations. |
 | `ComposerBackgroundPaneRole` | The composer border, padding, base background, and read-only banner on child tabs. Prompt and entered text retain their existing text roles. |
+| `AutocompletePanel` | Rows and horizontal padding for both `/` command and `@` reference suggestions. |
+| `AutocompleteBorder` | Rounded suggestion frame. The background follows `AutocompletePanel` unless explicitly set. The frame is omitted when space is tight. |
+| `AutocompleteHighlight` | Selected suggestion. If omitted, the popup uses `SelectionHighlight`. |
 
 Within the composer and output panes, the pane role paints the background of blank cells and ordinary text, including the composer input. A text role with its own explicit `background` overrides the pane behind that text; a background inherited from `Default` does not. Foreground colors and decorations continue to resolve from the text role and the same theme's `Default`. The pane role itself still uses `Default.background` when its background is omitted.
 

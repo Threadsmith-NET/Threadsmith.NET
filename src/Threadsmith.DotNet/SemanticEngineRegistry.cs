@@ -1,6 +1,7 @@
 namespace Threadsmith.DotNet;
 
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Threadsmith.Core;
 
@@ -68,6 +69,36 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     public SemanticConfidenceLevel GetConfidence(WorkspaceId workspaceId)
     {
         return GetEngine(workspaceId).Confidence;
+    }
+
+    /// <summary>Gets the engine identity and source/coverage version without starting semantic work.</summary>
+    /// <param name="workspaceId">The active workspace identity.</param>
+    /// <returns>The default value when no compiled semantic snapshot is available.</returns>
+    public (Guid Engine, long Solution, long Generation) GetMentionVersion(WorkspaceId workspaceId)
+    {
+        return Volatile.Read(ref _disposed) == 0 && _engines.TryGetValue(workspaceId, out var engine)
+            ? engine.GetMentionVersion()
+            : default;
+    }
+
+    /// <summary>Projects admitted source types without loading or refreshing the workspace.</summary>
+    /// <param name="workspaceId">The active workspace identity.</param>
+    /// <param name="repositoryPath">The repository root for relative source paths.</param>
+    /// <param name="files">Admitted slash-normalized relative paths, with the platform path comparer.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Immutable host-owned types and their declared methods, or an empty array when unavailable.</returns>
+    public Task<ImmutableArray<MentionType>> GetMentionTypesAsync(
+        WorkspaceId workspaceId,
+        string repositoryPath,
+        ImmutableHashSet<string> files,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
+        ArgumentNullException.ThrowIfNull(files);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Volatile.Read(ref _disposed) == 0 && _engines.TryGetValue(workspaceId, out var engine)
+            ? engine.GetMentionTypesAsync(repositoryPath, files, cancellationToken)
+            : Task.FromResult(ImmutableArray<MentionType>.Empty);
     }
 
     /// <inheritdoc />

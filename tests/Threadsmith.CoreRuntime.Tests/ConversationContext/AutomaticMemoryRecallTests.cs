@@ -66,8 +66,9 @@ public static class AutomaticMemoryRecallTests
         Assert.Equal(2, store.History.SnapshotReads);
     }
 
+    /// <summary>Recall refreshes after appending, correcting, and forgetting automatic history.</summary>
     [Fact]
-    public static async Task Automatic_revision_changes_invalidate_reused_rankings_after_append_and_clear()
+    public static async Task Automatic_revision_changes_invalidate_reused_rankings_after_append_edit_and_forget()
     {
         // Arrange a cached result in a revision-aware history view.
         var older = Entry("older", _now.AddDays(-1));
@@ -77,17 +78,31 @@ public static class AutomaticMemoryRecallTests
         var request = Request();
         var first = await retriever.RetrieveAsync(request, TestContext.Current.CancellationToken);
 
-        // Act with two committed changes to the same physical history.
+        // Act with three committed changes to the same physical history.
         store.History.ReplaceEntries([older, newer]);
         var appended = await retriever.RetrieveAsync(request, TestContext.Current.CancellationToken);
-        store.History.ReplaceEntries([]);
-        var cleared = await retriever.RetrieveAsync(request, TestContext.Current.CancellationToken);
+        const string correctedText = "corrected";
+        var corrected = newer with
+        {
+            Text = correctedText,
+            ContentHash = correctedText,
+            Revision = newer.Revision + 1,
+            EmbeddingContentHash = correctedText,
+            EmbeddingRevision = newer.Revision + 1,
+        };
+        store.History.ReplaceEntries([older, corrected]);
+        var edited = await retriever.RetrieveAsync(request, TestContext.Current.CancellationToken);
+        store.History.ReplaceEntries([older]);
+        var forgotten = await retriever.RetrieveAsync(request, TestContext.Current.CancellationToken);
 
-        // Assert that neither append nor clear can return the old cached selection.
+        // Assert that the cached selection sees corrected text and never includes a forgotten entry.
         Assert.Equal(older.Id, Assert.Single(first.Selected).Entry.Id);
         Assert.Equal(newer.Id, Assert.Single(appended.Selected).Entry.Id);
-        Assert.Empty(cleared.Selected);
-        Assert.Equal(3, store.History.SnapshotReads);
+        var revised = Assert.Single(edited.Selected).Entry;
+        Assert.Equal(newer.Id, revised.Id);
+        Assert.Equal(corrected.Text, revised.Text);
+        Assert.Equal(older.Id, Assert.Single(forgotten.Selected).Entry.Id);
+        Assert.Equal(4, store.History.SnapshotReads);
     }
 
     [Fact]
@@ -154,7 +169,7 @@ public static class AutomaticMemoryRecallTests
     }
 
     [Fact]
-    public static async Task Automatic_reranker_selects_top_scores_from_recent_window_then_returns_newest_first()
+    public static async Task Automatic_reranker_preserves_newest_qualified_results_despite_lower_scores()
     {
         // Arrange a recent window whose least relevant candidate is the newest.
         var outside = Entry("outside", _now.AddDays(-3));
@@ -180,14 +195,15 @@ public static class AutomaticMemoryRecallTests
         var result = await retriever.RetrieveAsync(request, TestContext.Current.CancellationToken);
         var reused = await retriever.RetrieveAsync(request with { UserTurnId = RunId.New() }, TestContext.Current.CancellationToken);
 
-        // The encoder prefers older over middle, but presentation reverses those two winners.
+        // Older summaries score higher, but the newest qualified summaries keep the available slots.
         Assert.Equal(new[] { newest.Text, middle.Text, older.Text }, encoder.Documents);
-        Assert.Equal(new[] { middle.Id, older.Id }, result.Selected.Select(candidate => candidate.Entry.Id));
+        Assert.Equal(new[] { newest.Id, middle.Id }, result.Selected.Select(candidate => candidate.Entry.Id));
+        Assert.Equal(new double?[] { -3, -2 }, result.Selected.Select(candidate => candidate.CrossEncoderScore));
         Assert.Equal(result.Selected, reused.Selected);
         Assert.Equal(1, encoder.Calls);
         Assert.Equal(1, store.History.SnapshotReads);
 
-        // A changed selection policy must not reuse the relevance-selected membership.
+        // Disabling the reranker invalidates the scored cache without changing newest-first selection.
         request = request with
         {
             Options = request.Options with
@@ -702,6 +718,12 @@ public static class AutomaticMemoryRecallTests
         public Task<bool> AppendAsync(AutomaticTurnSummary summary, TextEmbeddingResult embedding, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<bool> AppendAsync(AutomaticTurnSummary summary, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<bool> UpdateSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, string text, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task<bool> ForgetSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
 
         public Task DeleteBeforeAsync(string repositoryIdentity, DateTimeOffset? cutoff, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 

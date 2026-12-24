@@ -152,7 +152,7 @@ Missing-target errors name the operation and distinguish a target absent from th
 
 Automatic memory does not add another model-callable memory write action. The host can extract selected durable knowledge after a successful root turn, with no tools supplied to the extractor. It appends to separate history and does not reconcile or overwrite ordinary notes. Activation, retention, and recall settings come from trusted configuration; the default is disabled.
 
-Use `/memory automatic` for status and paged history, or open `/memory` and switch to **Automatic memories**. History remains readable when extraction is disabled. **Delete** on that tab and `/memory automatic clear` both ask to clear the entire repository’s automatic history, not one entry. See [setup and modal controls](../user-guide.md#automatic-memory) and [automatic memory operations](conversation-context.md#automatic-memory).
+Use `/memory automatic` for status and paged history, or open `/memory` and switch to **Automatic memories**. History remains readable when extraction is disabled. **Delete** forgets only the selected summary. **F8** or `/memory automatic clear` opens a separate confirmation to clear the repository’s entire automatic history; it defaults to **No**. See [setup and modal controls](../user-guide.md#automatic-memory) and [automatic memory operations](conversation-context.md#automatic-memory).
 
 ### Raster image artifacts
 

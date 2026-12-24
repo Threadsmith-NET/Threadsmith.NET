@@ -40,7 +40,7 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
         Func<RepositoryMemoryType, RepositoryMemoryOwnership, string, CancellationToken, Task<RepositoryMemoryListSnapshot>> add,
         CancellationToken cancellationToken = default)
     {
-        return ManageRepositoryMemoriesAsync(snapshot, change, add, null, null, cancellationToken);
+        return ManageRepositoryMemoriesAsync(snapshot, change, add, null, null, null, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -50,12 +50,14 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
         Func<RepositoryMemoryType, RepositoryMemoryOwnership, string, CancellationToken, Task<RepositoryMemoryListSnapshot>> add,
         Func<CancellationToken, Task<RepositoryMemoryListSnapshot>>? clearAutomaticHistory,
         Func<AutomaticHistoryCursor, CancellationToken, Task<AutomaticMemoryHistorySnapshot>>? loadHistoryPage,
+        Func<AutomaticTurnSummary, string?, AutomaticHistoryCursor?, CancellationToken, Task<AutomaticMemoryHistorySnapshot>>? changeAutomaticSummary,
         CancellationToken cancellationToken = default)
     {
         var modal = new RepositoryMemoryModal(snapshot, ResolveStyle, _interrupt, () => _app.ToggleMouseCapture(), () => _app.MouseCaptureEnabled)
         {
             CanManage = true,
             CanClearAutomaticHistory = clearAutomaticHistory is not null,
+            CanManageAutomaticHistory = changeAutomaticSummary is not null,
         };
         return RunRetainedActionModalAsync(
             modal,
@@ -69,13 +71,19 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
             {
                 if (request.Tab == 2)
                 {
-                    if (request.Cursor is { } cursor && loadHistoryPage is not null)
+                    if (request.Automatic is { } automatic && changeAutomaticSummary is not null)
                     {
-                        page = await loadHistoryPage(cursor, token);
+                        page = request.Delete
+                            ? await changeAutomaticSummary(automatic, null, request.Cursor, token)
+                            : await EditRepositoryMemoryAsync(automatic.Summary, "Edit automatic memory", (text, ct) => changeAutomaticSummary(automatic, text, request.Cursor, ct), token);
                     }
-                    else if (request.Delete && clearAutomaticHistory is not null)
+                    else if (request.ClearHistory && clearAutomaticHistory is not null)
                     {
                         refreshed = await clearAutomaticHistory(token);
+                    }
+                    else if (request.Automatic is null && request.Cursor is { } cursor && loadHistoryPage is not null)
+                    {
+                        page = await loadHistoryPage(cursor, token);
                     }
                 }
                 else if (request.Item is { } item)
@@ -97,7 +105,8 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
                 error = exception.Message;
             }
 
-            await EnqueueAsync(() => modal.CompleteChange(refreshed, error, page, request.Cursor?.Newer == true), token);
+            var preserveSelection = request.Automatic is not null;
+            await EnqueueAsync(() => modal.CompleteChange(refreshed, error, page, !preserveSelection && request.Cursor?.Newer == true, preserveSelection), token);
             return false;
         },
             nested: false,
@@ -435,15 +444,16 @@ internal sealed partial class TuiKitSurface : IStartupProgressSurface, IInteract
         _startupModal = null;
     }
 
-    private async Task<RepositoryMemoryListSnapshot?> EditRepositoryMemoryAsync(
+    private async Task<T?> EditRepositoryMemoryAsync<T>(
         string initialText,
         string title,
-        Func<string, CancellationToken, Task<RepositoryMemoryListSnapshot>> save,
+        Func<string, CancellationToken, Task<T>> save,
         CancellationToken cancellationToken)
+        where T : class
     {
         var modal = new RepositoryMemoryEditModal(initialText, ResolveStyle, _limits, () => _app.MouseCaptureEnabled, () => _app.ToggleMouseCapture()) { CopyRequested = Copy, Title = title };
         modal.PasteRequested = () => RequestPaste(modal, () => modal.Text);
-        RepositoryMemoryListSnapshot? refreshed = null;
+        T? refreshed = null;
         await RunRetainedActionModalAsync(
             modal,
             modal.Saves,

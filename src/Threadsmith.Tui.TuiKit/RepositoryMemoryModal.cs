@@ -34,11 +34,14 @@ internal sealed class RepositoryMemoryModal : Modal
     /// <summary>Gets whether the host permits confirmed automatic history deletion.</summary>
     internal bool CanClearAutomaticHistory { get; init; }
 
-    /// <summary>Gets serialized ordinary changes, or a confirmed history clear with null item, Delete true, and tab 2.</summary>
+    /// <summary>Gets whether individual automatic summaries can be changed.</summary>
+    internal bool CanManageAutomaticHistory { get; init; }
+
+    /// <summary>Gets serialized browser actions.</summary>
     internal ChannelReader<MemoryRequest> Changes => _changes.Reader;
 
-    /// <summary>One serialized browser action; page navigation cannot authorize a clear.</summary>
-    internal sealed record MemoryRequest(RepositoryMemoryListItem? Item, bool Delete, int Tab, AutomaticHistoryCursor? Cursor = null);
+    /// <summary>One browser action. A confirmed clear is distinct from any item deletion or paging request.</summary>
+    internal sealed record MemoryRequest(RepositoryMemoryListItem? Item, bool Delete, int Tab, AutomaticHistoryCursor? Cursor = null, AutomaticTurnSummary? Automatic = null, bool ClearHistory = false);
 
     private string? _error;
 
@@ -92,19 +95,24 @@ internal sealed class RepositoryMemoryModal : Modal
                 if (key.Code == KeyCode.Enter && _clearSelected)
                 {
                     _busy = true;
-                    _changes.Writer.TryWrite(new(null, true, 2));
+                    _changes.Writer.TryWrite(new(null, false, 2, ClearHistory: true));
                 }
             }
 
             return true;
         }
 
-        if (_tabs.ActiveIndex == 2 && _fits && key.Code is KeyCode.Insert or KeyCode.Enter or KeyCode.F4 or KeyCode.Delete)
+        // The automatic tab admits selected-item changes but never a manual append.
+        if (_tabs.ActiveIndex == 2 && _fits && key.Code is KeyCode.Insert or KeyCode.Enter or KeyCode.F4 or KeyCode.Delete or KeyCode.F8)
         {
-            if (CanClearAutomaticHistory && key.Code == KeyCode.Delete)
+            if (CanClearAutomaticHistory && key.Code == KeyCode.F8)
             {
                 _confirmClear = true;
                 _clearSelected = false;
+            }
+            else if (CanManageAutomaticHistory && key.Code is KeyCode.Enter or KeyCode.F4 or KeyCode.Delete && _history.Selected is { } automatic)
+            {
+                _busy = _changes.Writer.TryWrite(new(null, key.Code == KeyCode.Delete, 2, _history.Cursor, automatic));
             }
 
             return true;
@@ -206,9 +214,9 @@ internal sealed class RepositoryMemoryModal : Modal
         }
         else if (_tabs.ActiveIndex == 2)
         {
-            footer = _busy ? "Updating automatic history..." : CanClearAutomaticHistory
-                ? "Read-only  Del: clear all history  Tab: category  PgUp/PgDn: scroll  Esc: close"
-                : "Read-only  Tab: category  PgUp/PgDn: scroll  Esc: close";
+            footer = CanManageAutomaticHistory ? "Enter/F4: edit  Del: forget  " : string.Empty;
+            footer += CanClearAutomaticHistory ? "F8: clear all  " : string.Empty;
+            footer = _busy ? "Updating automatic history..." : footer + "Tab: category  Up/Down: select  PgUp/PgDn: scroll  Esc: close";
         }
 
         var body = ModalFrame.CreateBody(view, _title, _style, title, string.Empty, string.Empty, footer);
@@ -230,14 +238,14 @@ internal sealed class RepositoryMemoryModal : Modal
     }
 
     /// <summary>Reconciles host results without losing the active tab.</summary>
-    internal void CompleteChange(RepositoryMemoryListSnapshot? snapshot, string? error = null, AutomaticMemoryHistorySnapshot? page = null, bool atEnd = false)
+    internal void CompleteChange(RepositoryMemoryListSnapshot? snapshot, string? error = null, AutomaticMemoryHistorySnapshot? page = null, bool atEnd = false, bool preserveHistorySelection = false)
     {
         // Paging replaces only the automatic tab, leaving ordinary selection intact.
         _busy = false;
         _error = error;
         if (page is not null)
         {
-            _history.Update(page, atEnd);
+            _history.Update(page, atEnd, preserveHistorySelection);
         }
 
         // Mutations refresh the full browser snapshot.

@@ -78,49 +78,15 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
-        var caseContext = new RepositoryPathCaseContext(context.Invocation.RepositoryPath);
+        // Validate the requested root before applying the tool's delivery limit.
         var root = ScriptFilePolicy.ValidateRead(input.Path, context.Invocation);
-        var scratchpadListing = ToolPathRules.IsWithinScratchpad(root, context.Invocation, caseContext: caseContext);
-        var repositoryListing = RepositoryPathPolicy.ContainsPath(context.Invocation.RepositoryPath, root, caseContext: caseContext);
-        var projectionRoot = scratchpadListing
-            ? context.Invocation.Scratchpad.RootPath ?? throw new UnauthorizedAccessException("The session scratchpad is unavailable.")
-            : context.Invocation.RepositoryPath;
         var maximumEntries = ResolveMaximumEntries(input);
         var files = new List<RepositoryFileEntry>();
         var truncated = false;
-        var singleFile = File.Exists(root);
-        IEnumerable<string> candidates = singleFile ? [root] : EnumerateFiles(root, context.Invocation.PolicyBinding?.YoloMode.IsEnabled == true);
 
-        // Recheck each candidate's read authority before counting it toward the delivered listing.
-        foreach (var path in candidates)
+        // Fetch metadata only for admitted entries that will actually be delivered.
+        foreach (var (path, displayPath) in EnumerateAdmitted(root, context.Invocation, mentionsOnly: false, cancellationToken))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!scratchpadListing && ToolPathRules.IsWithinScratchpad(path, context.Invocation, caseContext: caseContext))
-            {
-                continue;
-            }
-
-            var displayPath = repositoryListing || scratchpadListing
-                ? Path.GetRelativePath(projectionRoot, path).Replace('\\', '/')
-                : path;
-            var scopedPath = repositoryListing || scratchpadListing
-                ? displayPath
-                : singleFile ? Path.GetFileName(path) : Path.GetRelativePath(root, path).Replace('\\', '/');
-            if ((!singleFile && context.Invocation.PolicyBinding?.YoloMode.IsEnabled != true && scopedPath.Split('/').Any(segment => segment is ".git" or "bin" or "obj"))
-                || ToolPathRules.ContainsReservedWindowsDeviceName(scopedPath))
-            {
-                continue;
-            }
-
-            try
-            {
-                _ = ScriptFilePolicy.ValidateRead(path, context.Invocation);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                continue;
-            }
-
             if (files.Count == maximumEntries)
             {
                 truncated = true;
@@ -131,6 +97,7 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
             files.Add(new RepositoryFileEntry(displayPath, info.Length, info.LastWriteTimeUtc));
         }
 
+        // Preserve the tool's existing provenance and truncation contract.
         var output = new ListFilesOutput(files, truncated);
         return Task.FromResult(new ToolExecution<ListFilesOutput>(
             output,
@@ -138,8 +105,37 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
             truncated));
     }
 
-    /// <summary>Enumerates files without descending into the exact directory names excluded by listing.</summary>
-    internal static FileSystemEnumerable<string> EnumerateFiles(string root, bool includeExcludedDirectories = false)
+    /// <summary>Enumerates admitted source and root inbox names without invoking a tool or bypassing read policy.</summary>
+    public static IEnumerable<string> EnumerateMentionPaths(ToolInvocationContext invocation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(invocation);
+        cancellationToken.ThrowIfCancellationRequested();
+        var root = ScriptFilePolicy.ValidateRead(".", invocation, allowBypass: false);
+        return EnumerateAdmitted(root, invocation, mentionsOnly: true, cancellationToken)
+            .Where(entry => !entry.DisplayPath.Any(char.IsControl) && (OperatingSystem.IsWindows() || !entry.Path.Contains('\\')))
+            .Select(entry => entry.DisplayPath);
+    }
+
+    /// <summary>Filters normalized repository-relative paths before descent or per-file authorization.</summary>
+    internal static bool IncludeMentionPath(string path, bool directory)
+    {
+        // Only the root inbox admits non-source files and output directories. Keep Git metadata excluded.
+        if (path.StartsWith(".inbox/", StringComparison.Ordinal) || (directory && path == ".inbox"))
+        {
+            return !path.Split('/').Contains(".git", StringComparer.OrdinalIgnoreCase);
+        }
+
+        // Reject unrelated extensions before inspecting path segments.
+        return (directory || path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            && !path.Split('/').Any(RepositoryObservationPaths.IsIgnoredDirectorySegment);
+    }
+
+    /// <summary>Prunes excluded trees before descending, using the caller's inventory scope.</summary>
+    internal static FileSystemEnumerable<string> EnumerateFiles(
+        string root,
+        bool includeExcludedDirectories = false,
+        bool mentionsOnly = false,
+        CancellationToken cancellationToken = default)
     {
         return new FileSystemEnumerable<string>(
             root,
@@ -154,6 +150,13 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
             ShouldIncludePredicate = static (ref entry) => !entry.IsDirectory,
             ShouldRecursePredicate = (ref entry) =>
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (mentionsOnly)
+                {
+                    var relative = Path.GetRelativePath(root, entry.ToFullPath()).Replace('\\', '/');
+                    return IncludeMentionPath(relative, directory: true);
+                }
+
                 var name = entry.FileName;
                 return includeExcludedDirectories || (!name.SequenceEqual(".git")
                     && !name.SequenceEqual("bin")
@@ -185,6 +188,55 @@ public sealed class ListFilesTool : Tool<ListFilesInput, ListFilesOutput>
         ToolInvocationContext context)
     {
         return [input.Path];
+    }
+
+    private static IEnumerable<(string Path, string DisplayPath)> EnumerateAdmitted(
+        string root,
+        ToolInvocationContext invocation,
+        bool mentionsOnly,
+        CancellationToken cancellationToken)
+    {
+        // Distinguish repository, scratchpad and explicitly granted external listings.
+        var caseContext = new RepositoryPathCaseContext(invocation.RepositoryPath);
+        var scratchpadListing = ToolPathRules.IsWithinScratchpad(root, invocation, caseContext: caseContext);
+        var repositoryListing = RepositoryPathPolicy.ContainsPath(invocation.RepositoryPath, root, caseContext: caseContext);
+        var projectionRoot = scratchpadListing
+            ? invocation.Scratchpad.RootPath ?? throw new UnauthorizedAccessException("The session scratchpad is unavailable.")
+            : invocation.RepositoryPath;
+        var singleFile = File.Exists(root);
+        var includeExcluded = !mentionsOnly && invocation.PolicyBinding?.YoloMode.IsEnabled == true;
+        IEnumerable<string> candidates = singleFile ? [root] : EnumerateFiles(root, includeExcluded, mentionsOnly, cancellationToken);
+
+        // Recheck each candidate's read authority before counting it toward the delivered listing.
+        foreach (var path in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var displayPath = repositoryListing || scratchpadListing
+                ? Path.GetRelativePath(projectionRoot, path).Replace('\\', '/')
+                : path;
+            var scopedPath = repositoryListing || scratchpadListing
+                ? displayPath
+                : singleFile ? Path.GetFileName(path) : Path.GetRelativePath(root, path).Replace('\\', '/');
+            var excluded = mentionsOnly
+                ? !IncludeMentionPath(scopedPath, directory: false)
+                : !singleFile && invocation.PolicyBinding?.YoloMode.IsEnabled != true && scopedPath.Split('/').Any(segment => segment is ".git" or "bin" or "obj");
+            if (excluded || (!scratchpadListing && ToolPathRules.IsWithinScratchpad(path, invocation, caseContext: caseContext))
+                || ToolPathRules.ContainsReservedWindowsDeviceName(scopedPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                _ = ScriptFilePolicy.ValidateRead(path, invocation, allowBypass: !mentionsOnly);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            yield return (path, displayPath);
+        }
     }
 
     private int ResolveMaximumEntries(ListFilesInput input)

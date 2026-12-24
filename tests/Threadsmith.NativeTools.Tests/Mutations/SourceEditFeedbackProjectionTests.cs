@@ -43,6 +43,40 @@ public static class SourceEditFeedbackProjectionTests
         Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with { Analyzers = new() { Status = "cancelled" } }));
     }
 
+    /// <summary>Analyzer error counts block even when details are omitted or compiler coverage is unavailable.</summary>
+    [Fact]
+    public static void Admission_blocks_analyzer_errors_independently_of_compiler_coverage()
+    {
+        // A clean, comparable compiler result does not exempt analyzer errors with unknown origins.
+        var candidate = new SourceEditAnalysis
+        {
+            EffectId = Guid.NewGuid(),
+            CandidateInputsComplete = true,
+            CompilerCompletedSuccessfully = true,
+            ReferenceClosureHealthy = true,
+            ErrorComparisonAvailable = true,
+            CurrentErrors = 0,
+            CurrentWarnings = 0,
+            ProjectsAnalyzed = 1,
+            ProjectsInScope = 1,
+            Analyzers = new() { Status = "completed", Errors = 1 },
+        };
+
+        Assert.Contains("analyzer checks found errors", SourceEditAnalysisPolicy.GetAdmissionIssue(candidate), StringComparison.Ordinal);
+        Assert.NotNull(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with
+        {
+            CandidateInputsComplete = false,
+            CompilerCompletedSuccessfully = false,
+            ReferenceClosureHealthy = false,
+        }));
+
+        // Warnings and suggestions remain nonblocking after analyzer completion.
+        Assert.Null(SourceEditAnalysisPolicy.GetAdmissionIssue(candidate with
+        {
+            Analyzers = new() { Status = "completed", Errors = 0, Warnings = 1, Suggestions = 1 },
+        }));
+    }
+
     /// <summary>Requires current reference evidence for both live and replayed completion feedback.</summary>
     [Fact]
     public static void Final_feedback_requires_current_reference_health_including_after_replay()

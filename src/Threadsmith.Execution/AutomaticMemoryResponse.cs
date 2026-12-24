@@ -53,7 +53,7 @@ internal static class AutomaticMemoryResponse
         };
         var summary = root.GetProperty("summary").GetString();
         ArgumentException.ThrowIfNullOrWhiteSpace(summary);
-        if (summary.Length > 2000 || summary != summary.Trim() || summary != sanitizer.Sanitize(summary))
+        if (summary.Length > AutomaticTurnSummary.MaximumTextCharacters || summary != summary.Trim() || summary != sanitizer.Sanitize(summary))
         {
             throw new InvalidDataException("Automatic memory summary is unsafe or oversized.");
         }

@@ -93,6 +93,14 @@ public interface IManagedRepositoryMemoryService
         return Task.FromResult<long?>(null);
     }
 
+    /// <summary>Reads the automatic history revision independently of the curated store.</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S4144", Justification = "The optional revision capabilities have the same default when no lookup is available.")]
+    Task<long?> GetAutomaticRevisionAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<long?>(null);
+    }
+
     /// <summary>Reads current entries without generating embeddings or changing usage.</summary>
     Task<RepositoryMemoryReadSnapshot> GetSnapshotAsync(
         string repositoryIdentity,

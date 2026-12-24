@@ -235,11 +235,13 @@ public sealed partial class InteractionCoordinator
         using var directFetchApprovalLease = _directFetchApprovalPrompt?.Attach(
             PromptForDirectFetchApprovalAsync,
             dispatcher.QueueAsync);
+        var blockSpacing = new PresentationBlockSpacing();
         var transcript = new ConversationTranscript(
             string.Empty,
             _displayOptions.ShowOperationDurations,
             () => _codeExploreOutputOptions.GetInspectCodeExploreOutput(sessionId),
-            _displayOptions.Limits);
+            _displayOptions.Limits,
+            blockSpacing);
         var delegations = new DelegationActivityRegistry(_displayOptions.Limits);
         var runCompletionQueued = false;
         await using var subscription = _events.Subscribe(async (domainEvent, token) =>
@@ -426,7 +428,7 @@ public sealed partial class InteractionCoordinator
         if (startupResume is not null)
         {
             var history = await GetResumedConversationHistoryAsync(sessionId, lifetime.Token);
-            await PresentResumedConversationAsync(history, startupResume, lifetime.Token);
+            await PresentResumedConversationAsync(history, startupResume, blockSpacing, lifetime.Token);
         }
 
         starting = false;
@@ -1257,7 +1259,7 @@ public sealed partial class InteractionCoordinator
 
                     latestContextInspection = null;
                     snapshot = await controller.RenderAsync(lifetime.Token);
-                    await PresentResumedConversationAsync(history, result, lifetime.Token);
+                    await PresentResumedConversationAsync(history, result, blockSpacing, lifetime.Token);
                     resumeGoalPending = result.ActiveSession.IsWritable;
                     continue;
                 }
@@ -3614,6 +3616,13 @@ public sealed partial class InteractionCoordinator
                             return await RefreshMemoriesAsync(token);
                         }
 
+                        async Task<AutomaticMemoryHistorySnapshot> ChangeAutomaticSummaryAsync(AutomaticTurnSummary entry, string? text, AutomaticHistoryCursor? cursor, CancellationToken token)
+                        {
+                            var operations = _automaticMemoryHistory ?? throw new InvalidOperationException("Automatic history is not available.");
+                            await operations.ChangeAsync(repositoryIdentity, entry, text, token);
+                            return await operations.LoadAsync(repositoryIdentity, cursor, token);
+                        }
+
                         Func<CancellationToken, Task<RepositoryMemoryListSnapshot>>? clearHistory = _automaticMemoryHistory is null ? null : ClearAutomaticHistoryAsync;
                         await memorySurface.ManageRepositoryMemoriesAsync(
                             new RepositoryMemoryListSnapshot(
@@ -3653,6 +3662,7 @@ public sealed partial class InteractionCoordinator
                             },
                             clearHistory,
                             _automaticMemoryHistory is null ? null : (cursor, token) => _automaticMemoryHistory.LoadAsync(repositoryIdentity, cursor, token),
+                            _automaticMemoryHistory is null ? null : ChangeAutomaticSummaryAsync,
                             cancellationToken);
                     }
                     else

@@ -86,7 +86,11 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         await using var generation = CreateCommand(connection, transaction, "SELECT revision FROM managed_memory_repositories WHERE repository_identity = $repo;", repositoryIdentity);
         ScopeAutomaticCommand(generation, _automaticCutoff is not null);
         var revision = Convert.ToInt64(await generation.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-        var matches = await ReadLexicalMatchesAsync(connection, transaction, repositoryIdentity, lexicalTerms, null, _automaticCutoff is not null, cancellationToken);
+
+        // An empty content snapshot has no eligible lexical matches.
+        var matches = entries.Count == 0
+            ? []
+            : await ReadLexicalMatchesAsync(connection, transaction, repositoryIdentity, lexicalTerms, null, _automaticCutoff, cancellationToken);
         var snapshot = new RepositoryMemoryReadSnapshot(repositoryIdentity, revision, entries, matches, warnings);
         if (lexicalOptions.FuzzyEnabled)
         {
@@ -271,9 +275,10 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IManagedReposit
         await using var connection = new SqliteConnection(_connectionString);
         await OpenConnectionAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], cancellationToken: cancellationToken);
-        var evicted = new List<RepositoryMemoryId>();
-        evicted.AddRange(await EvictAsync(connection, transaction, repositoryIdentity, entries, options.MaxNumberOfRepoMemories, _timeProvider.GetUtcNow(), cancellationToken));
+
+        // Retired Intelligence rows can remain on disk but never count toward the ordinary limit.
+        var entries = await ReadEntriesAsync(connection, transaction, repositoryIdentity, [], ownership: RepositoryMemoryOwnership.Ordinary, cancellationToken: cancellationToken);
+        var evicted = await EvictAsync(connection, transaction, repositoryIdentity, entries, options.MaxNumberOfRepoMemories, _timeProvider.GetUtcNow(), cancellationToken);
 
         if (evicted.Count > 0)
         {

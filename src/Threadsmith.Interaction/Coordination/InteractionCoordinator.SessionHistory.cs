@@ -22,6 +22,7 @@ public sealed partial class InteractionCoordinator
     private async Task PresentResumedConversationAsync(
         ConversationStateSnapshot history,
         SessionTransitionResult transition,
+        PresentationBlockSpacing blockSpacing,
         CancellationToken cancellationToken)
     {
         var collector = new ModelAnswerCollector(_displayOptions.RenderMarkdown, limits: _displayOptions.Limits.Markdown);
@@ -61,6 +62,15 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Resume replaces the visible transcript. Seed live block spacing from its last rendered item.
+        blockSpacing.Observe(output[^1] switch
+        {
+            PresentationMarkdownItem markdown => markdown.RawSource,
+            PresentationSourceItem source => source.SafeSource,
+            PresentationUserInputItem input => input.Text + "\n",
+            PresentationTextItem header => header.Segments[^1].Text,
+            _ => throw new InvalidOperationException("Unexpected resumed conversation item."),
+        });
         await _surface.Surface.PresentAsync(new PresentationBatch(output) { ReplaceOutput = true }, cancellationToken);
     }
 }

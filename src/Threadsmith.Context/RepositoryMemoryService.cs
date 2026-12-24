@@ -44,6 +44,15 @@ public sealed class RepositoryMemoryService : IManagedRepositoryMemoryService
     }
 
     /// <inheritdoc />
+    public Task<long?> GetAutomaticRevisionAsync(string repositoryIdentity, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _store is IAutomaticMemoryStore automatic
+            ? automatic.ForRecall(DateTimeOffset.MinValue).GetRevisionAsync(repositoryIdentity, cancellationToken)
+            : Task.FromResult<long?>(null);
+    }
+
+    /// <inheritdoc />
     public Task<RepositoryMemoryReadSnapshot> GetSnapshotAsync(
         string repositoryIdentity,
         CancellationToken cancellationToken = default)

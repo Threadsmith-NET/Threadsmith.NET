@@ -66,6 +66,38 @@ public static class SessionResumePresentationTests
         }
     }
 
+    /// <summary>The first live status after resume starts one blank line below the archived answer.</summary>
+    [Theory]
+    [InlineData(true, true, "")]
+    [InlineData(false, false, "\n")]
+    [InlineData(true, true, "\r\n\r\n")]
+    public static async Task Resume_separates_semantic_confidence_from_history(bool startup, bool renderMarkdown, string ending)
+    {
+        // Publish the status only after the restored transcript is on the surface.
+        var clock = new FakeTimeProvider();
+        await using var events = new DomainEventStream(timeProvider: clock);
+        var dispatcher = new HistoryDispatcher(false) { LastAnswer = "last answer" + ending };
+        var surface = new HistorySurface(startup ? "/quit" : $"/resume {dispatcher.Target.Value:D}", startup)
+        {
+            OnRestoredInput = token => events.PublishAsync(
+                new SemanticConfidenceChanged(dispatcher.Target, DateTimeOffset.MaxValue, "PartialCompilation"), token),
+        };
+        var coordinator = new InteractionCoordinator(
+            new InteractionPresenter(dispatcher, new EmptyProjectionStore()),
+            events,
+            surface,
+            showSessionStatus: false,
+            sessionLifecycleAvailable: true,
+            displayOptions: new InteractionDisplayOptions(RenderMarkdown: renderMarkdown),
+            timeProvider: clock,
+            startupSessionId: startup ? dispatcher.Target : null);
+
+        // RunAsync joins the presentation drain before returning.
+        await coordinator.RunAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Contains("last answer\n\nThreadsmith: Semantic confidence: PartialCompilation", surface.Output, StringComparison.Ordinal);
+    }
+
     /// <summary>The resume picker shows a spaced preview and keeps model metadata in the full review.</summary>
     [Fact]
     public static async Task Resume_picker_separates_preview_from_model_details()
@@ -237,6 +269,8 @@ public static class SessionResumePresentationTests
 
         internal bool Expired { get; init; }
 
+        internal string LastAnswer { get; init; } = "**last answer**\n";
+
         internal bool Fail { get; init; }
 
         internal bool ReadOnly { get; init; }
@@ -307,7 +341,7 @@ public static class SessionResumePresentationTests
                             Message(1, ConversationRole.User, "first question"),
                             Message(2, ConversationRole.Assistant, "## first answer\n" + string.Join('\n', Enumerable.Repeat("older line", 20))),
                             Message(3, ConversationRole.User, "last question"),
-                            Message(4, ConversationRole.Assistant, Expired ? null : "**last answer**\n"),
+                            Message(4, ConversationRole.Assistant, Expired ? null : LastAnswer),
                         ],
                     };
                     break;
@@ -389,8 +423,11 @@ public static class SessionResumePresentationTests
 
         internal string Output => string.Join('\n', View.Lines);
 
-        public Task<InteractionInput> ReadComposerAsync(ComposerRequest request, CancellationToken cancellationToken = default)
+        internal Func<CancellationToken, Task>? OnRestoredInput { get; init; }
+
+        public async Task<InteractionInput> ReadComposerAsync(ComposerRequest request, CancellationToken cancellationToken = default)
         {
+            // Capture the initial view before replacing the previous conversation.
             ComposerReads++;
             FirstComposerOutput ??= Output;
             if (!_startup && _inputs.Count == 2)
@@ -401,7 +438,13 @@ public static class SessionResumePresentationTests
                 View.HandleKey(KeyEvent.Char('a', KeyModifiers.Ctrl));
             }
 
-            return Task.FromResult(new InteractionInput(true, _inputs.Dequeue(), cancellationToken));
+            // Let late events arrive between history replacement and the next command.
+            if (Replacements > 0 && OnRestoredInput is not null)
+            {
+                await OnRestoredInput(cancellationToken);
+            }
+
+            return new InteractionInput(true, _inputs.Dequeue(), cancellationToken);
         }
 
         public Task<InteractionSelectionResult> SelectAsync(InteractionSelectionRequest request, CancellationToken cancellationToken = default)

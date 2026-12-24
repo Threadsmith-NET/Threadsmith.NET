@@ -14,7 +14,9 @@ public sealed partial class SemanticEngine
     private long _advisoryOperationsStarted;
 
     /// <summary>Admitted physical operations, including work abandoned by its caller.</summary>
-    internal int ActiveAdvisoryOperations => _editOptions.Analyzers.MaximumConcurrentOperations - _advisorySlots.CurrentCount;
+    internal int ActiveAdvisoryOperations => AdvisoryCapacity - _advisorySlots.CurrentCount;
+
+    private int AdvisoryCapacity => Math.Min(_editOptions.Analyzers.MaximumConcurrentOperations, Math.Max(1, _resourceLimits.CompilationWorkers - 1));
 
     /// <summary>Physical operation entries, used to verify coalescing independently of occupied permits.</summary>
     internal long GetAdvisoryOperationsStarted() => Interlocked.Read(ref _advisoryOperationsStarted);
@@ -97,7 +99,7 @@ public sealed partial class SemanticEngine
             }
 
             // Await admission outside the worker pool. Cancelled candidates leave no queued advisory waiter.
-            await _advisorySlots.WaitAsync(candidate.Token);
+            await execution.WaitAsync(candidate.Token);
             admitted = true;
             var comparison = await AnalyzeAnalyzerCandidateCoreAsync(candidate.Base, candidate.Solution, documents, options, false, !candidate.RecoverBaseline, candidate, execution, candidate.Token);
             lock (_gate)
@@ -321,18 +323,22 @@ public sealed partial class SemanticEngine
 
     private static string AnalyzerFingerprint(EditAnalyzerFinding finding) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('|', finding.Producer, finding.Id, finding.Severity, finding.Path, finding.Message))));
 
-    private sealed class EditAnalyzerExecution
+    /// <summary>Shares the foreground capacity reservation across all optional compiler work.</summary>
+    internal class AdvisoryExecution
     {
         private readonly SemanticEngine _owner;
         private int _admission;
 
-        public EditAnalyzerExecution(SemanticEngine owner)
+        /// <summary>Initializes a new instance of the <see cref="AdvisoryExecution"/> class.</summary>
+        public AdvisoryExecution(SemanticEngine owner)
         {
             _owner = owner;
         }
 
-        public int MaximumRetainedDiagnostics => _owner.EditDiagnosticRetentionLimit;
+        /// <summary>Reserves optional capacity outside the worker queue.</summary>
+        public Task WaitAsync(CancellationToken cancellationToken) => _owner._advisorySlots.WaitAsync(cancellationToken);
 
+        /// <summary>Transfers the permit to a starting worker unless its caller already returned it.</summary>
         public bool TryBegin()
         {
             if (Interlocked.CompareExchange(ref _admission, 1, 0) != 0)
@@ -344,6 +350,7 @@ public sealed partial class SemanticEngine
             return true;
         }
 
+        /// <summary>Returns an acquired permit only if no worker claimed it.</summary>
         public void ReleaseUnusedAdmission()
         {
             if (Interlocked.CompareExchange(ref _admission, 3, 0) == 0)
@@ -352,6 +359,7 @@ public sealed partial class SemanticEngine
             }
         }
 
+        /// <summary>Returns a claimed permit after the physical task finishes.</summary>
         public void ActualCompletion(Task task)
         {
             // The handshake closes the race between caller cancellation and actual worker entry.
@@ -368,6 +376,19 @@ public sealed partial class SemanticEngine
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
         }
+    }
+
+    private sealed class EditAnalyzerExecution : AdvisoryExecution
+    {
+        private readonly SemanticEngine _owner;
+
+        public EditAnalyzerExecution(SemanticEngine owner)
+            : base(owner)
+        {
+            _owner = owner;
+        }
+
+        public int MaximumRetainedDiagnostics => _owner.EditDiagnosticRetentionLimit;
 
         public bool IsExcluded(EditAnalyzerFinding finding) => _owner._diagnosticReporting.IsExcluded(finding.Id);
 

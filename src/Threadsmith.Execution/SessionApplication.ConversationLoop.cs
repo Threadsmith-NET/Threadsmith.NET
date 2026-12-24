@@ -462,7 +462,8 @@ public sealed partial class SessionApplication
             loopState.InvalidateFrozenContext();
         }
 
-        long? revision = null;
+        // Refresh the same context for either partition; avoid a history lookup when recall is off.
+        (long? Ordinary, long? Automatic) revisions = default;
         if (_repositoryMemories is not null && invocation is not null)
         {
             var identity = RepositoryIdentity.Create(invocation.RepositoryPath);
@@ -488,8 +489,12 @@ public sealed partial class SessionApplication
             {
                 try
                 {
-                    revision = await _repositoryMemories.GetRevisionAsync(identity, cancellationToken)
+                    revisions.Ordinary = await _repositoryMemories.GetRevisionAsync(identity, cancellationToken)
                         ?? (await _repositoryMemories.GetSnapshotAsync(identity, cancellationToken)).Revision;
+                    if (options.AutomaticMemory is { Enabled: true, Recall.MaximumResults: > 0 })
+                    {
+                        revisions.Automatic = await _repositoryMemories.GetAutomaticRevisionAsync(identity, cancellationToken);
+                    }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -502,11 +507,11 @@ public sealed partial class SessionApplication
             }
         }
 
-        if (registration.MemorySetRevision != revision || registration.MemoriesEnabled != enabled)
+        if (registration.MemoryRevisions != revisions || registration.MemoriesEnabled != enabled)
         {
             loopState.InvalidateFrozenContext();
             registration.ConceptResolutionRetries = 0;
-            registration.MemorySetRevision = revision;
+            registration.MemoryRevisions = revisions;
             registration.MemoriesEnabled = enabled;
         }
     }

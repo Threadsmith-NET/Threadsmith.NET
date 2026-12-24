@@ -2,11 +2,14 @@ namespace Threadsmith.Interaction.Contracts;
 
 using Threadsmith.Core;
 
-/// <summary>Read-only history and explicit repository-scoped deletion supplied by the host.</summary>
+/// <summary>Repository-scoped automatic history and explicit user changes supplied by the host.</summary>
 public interface IAutomaticMemoryHistoryOperations
 {
     /// <summary>Reads retained summaries and the current enabled state for this repository.</summary>
     Task<AutomaticMemoryHistorySnapshot> LoadAsync(string repositoryIdentity, AutomaticHistoryCursor? cursor, CancellationToken cancellationToken = default);
+
+    /// <summary>Corrects the selected summary or forgets it when the replacement is null.</summary>
+    Task ChangeAsync(string repositoryIdentity, AutomaticTurnSummary entry, string? replacement, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes automatic history only when the user has confirmed. Preserves ordinary memories.</summary>
     Task ClearAsync(string repositoryIdentity, bool confirmed, CancellationToken cancellationToken = default);
@@ -29,6 +32,9 @@ public interface IAutomaticMemoryNotificationSurface
 /// <summary>Stored historical evidence, independent of ordinary memory management.</summary>
 public sealed record AutomaticMemoryHistorySnapshot(bool Enabled, IReadOnlyList<AutomaticTurnSummary> Entries)
 {
+    /// <summary>Boundary used to read this page, or null for the newest page.</summary>
+    public AutomaticHistoryCursor? Cursor { get; init; }
+
     /// <summary>Exclusive boundary for the next newer page, if available.</summary>
     public AutomaticHistoryCursor? Newer { get; init; }
 

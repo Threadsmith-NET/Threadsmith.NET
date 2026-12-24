@@ -143,17 +143,17 @@ internal sealed class SemanticCompilationCoordinator : IAsyncDisposable
     /// <summary>Classifies optional work in the same queue; callers acquire advisory admission before enqueueing.</summary>
     internal Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, bool advisory, CancellationToken cancellationToken)
     {
-        return RunQueryAsync(operation, advisory, default, cancellationToken);
+        return RunQueryAsync(operation, advisory, interruptWarm: true, default, cancellationToken);
     }
 
     /// <summary>Bounds queue waiting by the query deadline while preserving partial results from started queries.</summary>
     internal Task<T> RunQueryAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken queryDeadline, CancellationToken cancellationToken)
     {
-        return RunQueryAsync(operation, false, queryDeadline, cancellationToken);
+        return RunQueryAsync(operation, advisory: false, interruptWarm: true, queryDeadline, cancellationToken);
     }
 
     /// <summary>Runs classified work while preserving the existing query deadline semantics.</summary>
-    internal async Task<T> RunQueryAsync<T>(Func<CancellationToken, Task<T>> operation, bool advisory, CancellationToken queryDeadline, CancellationToken cancellationToken)
+    internal async Task<T> RunQueryAsync<T>(Func<CancellationToken, Task<T>> operation, bool advisory, bool interruptWarm, CancellationToken queryDeadline, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         queryDeadline.ThrowIfCancellationRequested();
@@ -223,8 +223,8 @@ internal sealed class SemanticCompilationCoordinator : IAsyncDisposable
                 advisory));
             _available.Release();
 
-            // Interrupt speculative preparation so queued operations can use the shared workers.
-            foreach (var running in _entries.Values.Where(entry => entry.State == PreparationState.Running && !entry.Demanded))
+            // Passive projections wait for an available worker instead of interrupting preparation.
+            foreach (var running in _entries.Values.Where(entry => interruptWarm && entry.State == PreparationState.Running && !entry.Demanded))
             {
                 if (running.Interruption is { IsCancellationRequested: false } interruption)
                 {

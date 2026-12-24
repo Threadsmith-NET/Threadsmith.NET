@@ -527,7 +527,7 @@ Use the nested configuration paths in this table. The parser maps them to runtim
 | `AutomaticMemory:DisplayWhenIdle` | `true` | Permit full summary output when idle. TUIKit evaluation and recording toasts are independent of this setting. |
 | `AutomaticMemory:Recall:MaximumResults` | `5` | Independent history context limit; zero disables recall, not extraction. |
 | `AutomaticMemory:Recall:SemanticMinimum` | `0.47` | Strict finite cosine minimum in `[-1,1]`. |
-| `AutomaticMemory:Recall:RerankerEnabled` | `false` | Optional shared reranker; final history order remains chronological. |
+| `AutomaticMemory:Recall:RerankerEnabled` | `false` | Optional cross-encoder scoring within the recent window; recall slots still go to the newest qualified summaries. |
 | `AutomaticMemory:Recall:RerankerCandidateLimit` | `32` | Positive window over newest qualified candidates. |
 | `AutomaticMemory:Recall:Concepts:Enabled` / `CandidateLimit` | `true` / `16` | Shared concept controls; no semantic bypass. |
 | `AutomaticMemory:Recall:Fuzzy:Enabled` / `MaximumDistance` | `false` / `1` | Shared text/concept spelling controls. |

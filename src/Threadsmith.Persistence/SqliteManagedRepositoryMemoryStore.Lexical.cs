@@ -34,7 +34,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                     AND ($cutoff IS NULL OR m.created_at >= $cutoff) ORDER BY v.term;
                 """;
             ScopeAutomaticCommand(vocabularyCommand, _automaticCutoff is not null);
-            vocabularyCommand.Parameters.AddWithValue("$cutoff", _automaticCutoff is { } cutoff ? cutoff.ToString("O", System.Globalization.CultureInfo.InvariantCulture) : DBNull.Value);
+            BindRecallCutoff(vocabularyCommand, _automaticCutoff);
             vocabularyCommand.Parameters.AddWithValue("$repo", snapshot.RepositoryIdentity);
             vocabularyCommand.Parameters.AddWithValue("$ownership", ownership is { } owner ? (int)owner : DBNull.Value);
             var vocabulary = new List<string>();
@@ -75,7 +75,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 .DistinctBy(match => match.Term).OrderBy(match => match.Distance).ThenBy(match => match.Term, StringComparer.Ordinal)
                 .Take(options.MaximumExpansionsPerTerm)).Take(options.MaximumExpansions).ToArray();
             var matches = expansions.Length == 0 ? [] : await ReadLexicalMatchesAsync(
-                connection, transaction, snapshot.RepositoryIdentity, terms, expansions, _automaticCutoff is not null, cancellationToken);
+                connection, transaction, snapshot.RepositoryIdentity, terms, expansions, _automaticCutoff, cancellationToken);
             var exactIds = snapshot.LexicalMatches.Select(match => match.Id).ToHashSet();
             return snapshot with
             {

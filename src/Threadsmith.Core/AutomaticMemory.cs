@@ -59,7 +59,17 @@ public sealed record AutomaticTurnSummary(
     string PromptVersion,
     ManagedRepositoryMemoryKind Kind,
     string Summary,
-    IReadOnlyList<string> Concepts);
+    IReadOnlyList<string> Concepts)
+{
+    /// <summary>Maximum retained summary length after sanitization.</summary>
+    public const int MaximumTextCharacters = 2000;
+
+    /// <summary>Stored identity, available on history reads rather than extraction results.</summary>
+    public RepositoryMemoryId Id { get; init; }
+
+    /// <summary>Observed content revision for user-initiated changes.</summary>
+    public long Revision { get; init; }
+}
 
 /// <summary>Exclusive history boundary. Without an ID, start at the newest or (when reading newer) oldest end.</summary>
 public sealed record AutomaticHistoryCursor(bool Newer, DateTimeOffset CompletedUtc = default, string? MemoryId = null);
@@ -75,6 +85,12 @@ public interface IAutomaticMemoryStore
 
     /// <summary>Appends with the embedding space for subsequent semantic recall.</summary>
     Task<bool> AppendAsync(AutomaticTurnSummary summary, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces a retained summary and its embedding if the observed revision still matches.</summary>
+    Task<bool> UpdateSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, string text, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default);
+
+    /// <summary>Forgets only the selected summary if the observed revision still matches.</summary>
+    Task<bool> ForgetSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes only summaries completed strictly before the cutoff, or all when null.</summary>
     Task DeleteBeforeAsync(string repositoryIdentity, DateTimeOffset? cutoff, CancellationToken cancellationToken = default);

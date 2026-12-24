@@ -459,12 +459,12 @@ public sealed partial class HybridRepositoryMemoryRetriever : IHybridRepositoryM
             var scoredUsedQueryTokens = selected.FirstOrDefault()?.RerankerUsedQueryTokens;
             var resultLimitOmissions = Math.Max(0, selected.Length - request.Options.MaximumResults);
 
-            // Ranking determines membership; chronology only orders the selected history.
-            var top = selected.Take(request.Options.MaximumResults);
-            selected = chronological
-                ? [.. top.OrderByDescending(candidate => candidate.Entry.CreatedAt)
-                    .ThenByDescending(candidate => candidate.Entry.Id.Value)]
-                : [.. top];
+            // Automatic history gives the newest qualified candidates the available slots, even after reranking.
+            var ordered = chronological
+                ? selected.OrderByDescending(candidate => candidate.Entry.CreatedAt)
+                    .ThenByDescending(candidate => candidate.Entry.Id.Value)
+                : (IEnumerable<RepositoryMemoryRetrievalCandidate>)selected;
+            selected = [.. ordered.Take(request.Options.MaximumResults)];
             var selectedIds = selected.Select(candidate => candidate.Entry.Id).ToHashSet();
             var candidateEvidence = snapshot.Entries.Take(request.Options.MaximumDiagnostics).Select(entry =>
             {

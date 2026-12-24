@@ -51,10 +51,10 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
                 StringComparison.Ordinal);
         }
 
-        if (cutoff is { } minimum)
+        if (cutoff is not null)
         {
             command.CommandText = command.CommandText.Replace(" ORDER BY", " AND created_at >= $cutoff ORDER BY", StringComparison.Ordinal);
-            command.Parameters.AddWithValue("$cutoff", minimum.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+            BindRecallCutoff(command, cutoff);
         }
 
         var entries = new List<RepositoryMemoryEntry>();
@@ -121,12 +121,12 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             });
         }
 
-        // Close the content reader before hydrating related concepts and supports in the same transaction.
+        // Close the content reader before hydrating concepts in the same ownership and retention scope.
         await reader.DisposeAsync();
-        if (includesMemoryType)
+        if (includesMemoryType && entries.Count > 0)
         {
             await using var concepts = CreateCommand(connection, transaction, "SELECT memory_id, concept FROM managed_memory_concepts WHERE repository_identity = $repo ORDER BY concept;", repositoryIdentity);
-            ApplyReadFilters(concepts, ownership, memoryId);
+            ApplyReadFilters(concepts, ownership, memoryId, cutoff);
             ScopeAutomaticCommand(concepts, automatic);
             await using var conceptReader = await concepts.ExecuteReaderAsync(cancellationToken);
             var byId = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -268,7 +268,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
     }
 
     private static async Task<IReadOnlyList<RepositoryMemoryLexicalMatch>> ReadLexicalMatchesAsync(
-        SqliteConnection connection, SqliteTransaction transaction, string repositoryIdentity, IReadOnlyList<string> lexicalTerms, IReadOnlyList<MemoryTermMatch>? expansions, bool automatic, CancellationToken cancellationToken)
+        SqliteConnection connection, SqliteTransaction transaction, string repositoryIdentity, IReadOnlyList<string> lexicalTerms, IReadOnlyList<MemoryTermMatch>? expansions, DateTimeOffset? automaticCutoff, CancellationToken cancellationToken)
     {
         var terms = lexicalTerms.Where(term => !string.IsNullOrWhiteSpace(term)
                 && !term.Any(char.IsControl))
@@ -293,9 +293,11 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             termCommand.CommandText = """
                 SELECT m.memory_id FROM managed_memories_fts
                 JOIN managed_memories m ON m.rowid = managed_memories_fts.rowid
-                WHERE managed_memories_fts MATCH $query AND m.repository_identity = $repo;
+                WHERE managed_memories_fts MATCH $query AND m.repository_identity = $repo
+                    AND ($cutoff IS NULL OR m.created_at >= $cutoff);
                 """;
-            ScopeAutomaticCommand(termCommand, automatic);
+            ScopeAutomaticCommand(termCommand, automaticCutoff is not null);
+            BindRecallCutoff(termCommand, automaticCutoff);
             termCommand.Parameters.AddWithValue("$query", string.Join(" OR ", group.Select(QuoteTerm)));
             await using var reader = await termCommand.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -328,9 +330,11 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
             SELECT m.memory_id, bm25(managed_memories_fts) FROM managed_memories_fts
             JOIN managed_memories m ON m.rowid = managed_memories_fts.rowid
             WHERE managed_memories_fts MATCH $query AND m.repository_identity = $repo
+                AND ($cutoff IS NULL OR m.created_at >= $cutoff)
             ORDER BY bm25(managed_memories_fts), m.memory_id;
             """;
-        ScopeAutomaticCommand(command, automatic);
+        ScopeAutomaticCommand(command, automaticCutoff is not null);
+        BindRecallCutoff(command, automaticCutoff);
         command.Parameters.AddWithValue("$query", string.Join(" OR ", groups.SelectMany(group => group).Distinct(StringComparer.Ordinal).Select(QuoteTerm)));
         var matches = new List<RepositoryMemoryLexicalMatch>();
         await using var result = await command.ExecuteReaderAsync(cancellationToken);
@@ -466,15 +470,34 @@ public sealed partial class SqliteManagedRepositoryMemoryStore
         }
     }
 
-    private static void ApplyReadFilters(SqliteCommand command, RepositoryMemoryOwnership? ownership, RepositoryMemoryId? memoryId)
+    private static void BindRecallCutoff(SqliteCommand command, DateTimeOffset? cutoff)
     {
+        command.Parameters.AddWithValue("$cutoff", cutoff is { } minimum ? minimum.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) : DBNull.Value);
+    }
+
+    private static void ApplyReadFilters(SqliteCommand command, RepositoryMemoryOwnership? ownership, RepositoryMemoryId? memoryId, DateTimeOffset? cutoff = null)
+    {
+        // Scope related rows through their parent memories, keeping ownership and cutoff in one lookup.
         var filter = string.Empty;
-        if (ownership is { } partition)
+        if (ownership is not null || cutoff is not null)
         {
-            filter += " AND memory_id IN (SELECT memory_id FROM managed_memories WHERE repository_identity = $repo AND ownership = $ownership)";
-            command.Parameters.AddWithValue("$ownership", (int)partition);
+            filter = " AND memory_id IN (SELECT memory_id FROM managed_memories WHERE repository_identity = $repo";
+            if (ownership is { } partition)
+            {
+                filter += " AND ownership = $ownership";
+                command.Parameters.AddWithValue("$ownership", (int)partition);
+            }
+
+            if (cutoff is not null)
+            {
+                filter += " AND created_at >= $cutoff";
+                BindRecallCutoff(command, cutoff);
+            }
+
+            filter += ")";
         }
 
+        // Standalone ID reads must also scope the related rows to that ID.
         if (memoryId is { } id)
         {
             filter += " AND memory_id = $memoryId";

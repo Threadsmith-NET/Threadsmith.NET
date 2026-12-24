@@ -415,7 +415,7 @@ internal static class ApplicationComposition
         var usage = new SessionUsageProjection();
         var agentDisplay = new AgentDisplayStream(host.ExecutionLimits);
         var repositoryMemoryApplication = new RepositoryMemoryApplication(memoryService, memoryOptions);
-        var automaticMemoryHistory = new AutomaticMemoryHistory(persistence.RepositoryMemoryStore, memoryOptions);
+        var automaticMemoryHistory = new AutomaticMemoryHistory(persistence.RepositoryMemoryStore, memoryOptions, embeddings, host.Sanitizer);
 
         // Resolve trusted compaction policy and any dedicated auxiliary model before building the compactor.
         var activeTurnCompactionPolicy = CreateActiveTurnCompactionPolicy(

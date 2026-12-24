@@ -133,6 +133,18 @@ public sealed class RepositoryBoundMemoryStore : IManagedRepositoryMemoryStore, 
     }
 
     /// <inheritdoc />
+    public Task<bool> UpdateSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, string text, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default)
+    {
+        return GetStore(repositoryIdentity).UpdateSummaryAsync(repositoryIdentity, id, expectedRevision, text, model, embedding, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<bool> ForgetSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, CancellationToken cancellationToken = default)
+    {
+        return GetStore(repositoryIdentity).ForgetSummaryAsync(repositoryIdentity, id, expectedRevision, cancellationToken);
+    }
+
+    /// <inheritdoc />
     /// <remarks>A null cutoff clears history and fences pending appends in the captured database.</remarks>
     public Task DeleteBeforeAsync(string repositoryIdentity, DateTimeOffset? cutoff, CancellationToken cancellationToken = default)
     {

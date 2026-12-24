@@ -3614,6 +3614,13 @@ public sealed partial class InteractionCoordinator
                             return await RefreshMemoriesAsync(token);
                         }
 
+                        async Task<AutomaticMemoryHistorySnapshot> ChangeAutomaticSummaryAsync(AutomaticTurnSummary entry, string? text, AutomaticHistoryCursor? cursor, CancellationToken token)
+                        {
+                            var operations = _automaticMemoryHistory ?? throw new InvalidOperationException("Automatic history is not available.");
+                            await operations.ChangeAsync(repositoryIdentity, entry, text, token);
+                            return await operations.LoadAsync(repositoryIdentity, cursor, token);
+                        }
+
                         Func<CancellationToken, Task<RepositoryMemoryListSnapshot>>? clearHistory = _automaticMemoryHistory is null ? null : ClearAutomaticHistoryAsync;
                         await memorySurface.ManageRepositoryMemoriesAsync(
                             new RepositoryMemoryListSnapshot(
@@ -3653,6 +3660,7 @@ public sealed partial class InteractionCoordinator
                             },
                             clearHistory,
                             _automaticMemoryHistory is null ? null : (cursor, token) => _automaticMemoryHistory.LoadAsync(repositoryIdentity, cursor, token),
+                            _automaticMemoryHistory is null ? null : ChangeAutomaticSummaryAsync,
                             cancellationToken);
                     }
                     else

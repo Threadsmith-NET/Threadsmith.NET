@@ -1005,8 +1005,8 @@ internal sealed partial class TuiKitSurface : IInteractionSurface, IAgentWorkspa
             return true;
         }
 
-        // Offer retained output links for copying.
-        if (key.Code == KeyCode.F8)
+        // Offer retained output links for copying only when no modal owns input.
+        if (key.Code == KeyCode.F8 && !_app.Modals.IsActive)
         {
             if (_utilityModal.IsCompleted)
             {

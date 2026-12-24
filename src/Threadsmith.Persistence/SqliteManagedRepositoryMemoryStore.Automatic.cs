@@ -4,7 +4,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Threadsmith.Core;
 
-/// <content>Append-only history uses the same storage mechanics as curated memory in separate tables.</content>
+/// <content>Automatic history uses the same storage mechanics as curated memory in separate tables.</content>
 public sealed partial class SqliteManagedRepositoryMemoryStore : IAutomaticMemoryStore
 {
     private DateTimeOffset? _automaticCutoff;
@@ -78,6 +78,52 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IAutomaticMemor
     }
 
     /// <inheritdoc />
+    public async Task<bool> UpdateSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, string text, TextEmbeddingModelDescriptor model, TextEmbeddingResult embedding, CancellationToken cancellationToken = default)
+    {
+        // Validate the entire replacement before starting a transaction.
+        EnsureOrdinaryStore();
+        ValidateWrite(repositoryIdentity, new RepositoryMemoryWrite { Text = text, Origin = RepositoryMemoryOrigin.Model }, model, embedding, new RepositoryMemoryOptions { MaximumTextCharacters = AutomaticTurnSummary.MaximumTextCharacters });
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedRevision);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(embedding.InputTokenCount, 256);
+        var hash = ComputeHash(text);
+
+        // Update only content and derived search data. The FTS trigger replaces the old text in this transaction.
+        await using var connection = new SqliteConnection(_connectionString);
+        await OpenConnectionAsync(connection, cancellationToken);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        const string update = """
+            UPDATE automatic_memories SET text = $text, content_hash = $hash, updated_at = $updated,
+                content_revision = $nextRevision, embedding = $embedding, embedding_space_id = $space,
+                embedding_dimensions = $dimensions, embedding_content_hash = $hash, embedding_revision = $nextRevision
+            WHERE repository_identity = $repo AND memory_id = $id AND content_revision = $revision;
+            """;
+        await using var command = CreateHistoryChangeCommand(connection, transaction, update, repositoryIdentity, id, expectedRevision);
+        command.Parameters.AddWithValue("$text", text);
+        command.Parameters.AddWithValue("$hash", hash);
+        command.Parameters.AddWithValue("$updated", _timeProvider.GetUtcNow().ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$nextRevision", checked(expectedRevision + 1));
+        command.Parameters.AddWithValue("$embedding", EncodeVector(embedding.Vector.Span));
+        command.Parameters.AddWithValue("$space", model.SpaceId);
+        command.Parameters.AddWithValue("$dimensions", model.Dimensions);
+        return await CommitHistoryChangeAsync(connection, transaction, command, repositoryIdentity, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ForgetSummaryAsync(string repositoryIdentity, RepositoryMemoryId id, long expectedRevision, CancellationToken cancellationToken = default)
+    {
+        // Use the same scoped write as correction; deletion cascades to concepts, provenance, and FTS.
+        EnsureOrdinaryStore();
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryIdentity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedRevision);
+        await using var connection = new SqliteConnection(_connectionString);
+        await OpenConnectionAsync(connection, cancellationToken);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        const string delete = "DELETE FROM automatic_memories WHERE repository_identity = $repo AND memory_id = $id AND content_revision = $revision;";
+        await using var command = CreateHistoryChangeCommand(connection, transaction, delete, repositoryIdentity, id, expectedRevision);
+        return await CommitHistoryChangeAsync(connection, transaction, command, repositoryIdentity, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public async Task DeleteBeforeAsync(string repositoryIdentity, DateTimeOffset? cutoff, CancellationToken cancellationToken = default)
     {
         EnsureOrdinaryStore();
@@ -133,7 +179,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IAutomaticMemor
             SELECT m.memory_id, m.created_at, coalesce(m.source_session_id, ''), m.kind, m.text,
                    p.turn_id, p.model_profile_id, p.prompt_version,
                    (SELECT group_concat(c.concept, char(10) ORDER BY c.concept) FROM automatic_memory_concepts c
-                    WHERE c.repository_identity = m.repository_identity AND c.memory_id = m.memory_id)
+                    WHERE c.repository_identity = m.repository_identity AND c.memory_id = m.memory_id), m.content_revision
             FROM automatic_memories m INDEXED BY ix_automatic_memories_completed
             CROSS JOIN automatic_turn_provenance p ON p.repository_identity = m.repository_identity AND p.memory_id = m.memory_id
             WHERE m.repository_identity = $repo AND m.created_at >= $cutoff
@@ -174,7 +220,11 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IAutomaticMemor
                 reader.GetString(7),
                 (ManagedRepositoryMemoryKind)reader.GetInt32(3),
                 reader.GetString(4),
-                await reader.IsDBNullAsync(8, cancellationToken) ? [] : reader.GetString(8).Split('\n')));
+                await reader.IsDBNullAsync(8, cancellationToken) ? [] : reader.GetString(8).Split('\n'))
+            {
+                Id = new RepositoryMemoryId(Guid.Parse(last)),
+                Revision = reader.GetInt64(9),
+            });
         }
 
         // Reverse only the bounded page so the frontend always receives newest-first entries.
@@ -204,6 +254,26 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IAutomaticMemor
         };
     }
 
+    private static SqliteCommand CreateHistoryChangeCommand(SqliteConnection connection, SqliteTransaction transaction, string sql, string repositoryIdentity, RepositoryMemoryId id, long expectedRevision)
+    {
+        var command = CreateCommand(connection, transaction, sql, repositoryIdentity);
+        command.Parameters.AddWithValue("$id", id.Value.ToString());
+        command.Parameters.AddWithValue("$revision", expectedRevision);
+        return command;
+    }
+
+    private static async Task<bool> CommitHistoryChangeAsync(SqliteConnection connection, SqliteTransaction transaction, SqliteCommand command, string repositoryIdentity, CancellationToken cancellationToken)
+    {
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            return false;
+        }
+
+        await AdvanceRevisionAsync(connection, transaction, repositoryIdentity, true, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
     private static void ScopeAutomaticCommand(SqliteCommand command, bool automatic)
     {
         if (!automatic)
@@ -230,7 +300,7 @@ public sealed partial class SqliteManagedRepositoryMemoryStore : IAutomaticMemor
     {
         if (_automaticCutoff is not null)
         {
-            throw new InvalidOperationException("Automatic history can be changed only through its append and retention APIs on the owning store.");
+            throw new InvalidOperationException("Automatic history can be changed only on its owning store.");
         }
     }
 }

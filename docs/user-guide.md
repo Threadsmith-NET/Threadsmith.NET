@@ -450,14 +450,15 @@ You can start typing or submit another turn immediately. Starting a turn does no
 
 `DisplayWhenIdle` controls only the extra display of the full summary, not either toast. A draft, open modal, or newer turn can suppress that display without preventing storage. Check history if you missed it.
 
-##### Browse and clear history
+##### Browse, edit, and forget history
 
 1. Run `/memory` or `/memory list`. Use **Tab** or **Left/Right** to switch from **Preferences** or **Situational** to **Automatic memories**.
 2. Read the status and count at the top. Entries show the original UTC completion time, kind, summary, and any concepts, newest first. With multiple pages the count is for the current page.
-3. Scroll with **Up/Down** or **Page Up/Page Down**. Scroll past a boundary to load another page. **Home** jumps to the newest entry, **End** to the oldest, and **Esc** closes the modal.
-4. For text output instead, run `/memory automatic` and choose **Show older summaries** when offered, or **Done** to stop.
+3. Select a summary with **Up/Down**. Scroll with **Page Up/Page Down**; scroll past a page boundary to load more. **Home** jumps to the newest entry, **End** to the oldest, and **Esc** closes the modal.
+4. Press **Enter** or **F4** to edit the selected summary, or **Delete** to forget just that summary. Editing uses the same editor as ordinary memories. The original completion time, kind, and concepts stay the same; recall uses the corrected text. You can edit or forget retained summaries even when extraction is disabled. **Insert** does not add an automatic summary.
+5. For text output instead, run `/memory automatic` and choose **Show older summaries** when offered, or **Done** to stop.
 
-**Delete clears the whole automatic history, not one entry.** The tab is read-only: you cannot add or edit individual summaries. Press **Delete** there or run `/memory automatic clear`. The confirmation defaults to **No**. Choose **Yes, clear** only to remove all automatic summaries across local sessions of this repository. Ordinary notes are unaffected. Clearing does not disable future collection.
+To clear **all** automatic history for this repository, press **F8** on the Automatic memories tab or run `/memory automatic clear`. Confirmation defaults to **No**. Clearing does not touch ordinary memories or disable future collection.
 
 ##### Recall and retention
 

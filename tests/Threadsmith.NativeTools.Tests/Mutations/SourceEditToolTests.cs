@@ -120,10 +120,13 @@ public sealed partial class SourceEditToolTests
 
         public int Calls { get; private set; }
 
+        public ApplySourceEditCommand? Command { get; private set; }
+
         public Task<SourceEditReceipt> HandleAsync(ApplySourceEditCommand command, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Calls++;
+            Command = command;
             return Task.FromResult(_receipt);
         }
     }

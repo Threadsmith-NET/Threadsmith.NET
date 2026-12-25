@@ -201,7 +201,7 @@ public sealed partial class SourceEditApplicationTests
         await File.WriteAllTextAsync(external, "{ \"value\": \"Original\", \"external\": true }", ct);
         var stale = await edit.ExecuteAsync(input, Context(), ct);
         Assert.Equal(SourceEditStatus.Conflict, stale.Value.Status);
-        Assert.Contains("changed or was removed after you last read it", stale.Value.Detail, StringComparison.Ordinal);
+        Assert.Contains("changed or was removed before the edit could be completed", stale.Value.Detail, StringComparison.Ordinal);
         await read.ExecuteAsync(new ReadFileInput { Path = external }, Context(), ct);
         var fresh = await edit.ExecuteAsync(input, Context(), ct);
         Assert.Equal(SourceEditStatus.Applied, fresh.Value.Status);

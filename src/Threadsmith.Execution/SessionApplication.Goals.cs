@@ -102,16 +102,15 @@ public sealed partial class SessionApplication
                 return current?.Goal is not null;
             }
 
-            if (outcome.PolicyBlocked || outcome.FinishReason != ModelFinishReason.Stop)
+            if (outcome.FinishReason != ModelFinishReason.Stop)
             {
                 // Preserve partial results before pausing, without committing goal completion.
-                if (!outcome.PolicyBlocked && outcome.FinishReason == ModelFinishReason.Length)
+                if (outcome.FinishReason == ModelFinishReason.Length)
                 {
                     await PublishDeferredAnswerAsync(outcome, cancellationToken);
                 }
 
-                var reason = outcome.PolicyBlocked ? "a tool was blocked by policy" : "the provider did not confirm a complete reply";
-                await ShowGoalResultAsync(round, $"Goal paused: {reason}.", cancellationToken);
+                await ShowGoalResultAsync(round, "Goal paused: the provider did not confirm a complete reply.", cancellationToken);
                 return false;
             }
 

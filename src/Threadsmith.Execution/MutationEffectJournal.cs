@@ -13,6 +13,7 @@ internal sealed class MutationEffectJournal
     private readonly IDomainEventStream _events;
     private readonly IMutationEffectStore? _effectStore;
     private readonly IExecutionArtifactPublisher? _artifacts;
+    private readonly IPromptLoader _prompts;
     private readonly Func<SessionId, IReadOnlyList<SemanticFileChange>, CancellationToken, Task<bool>>? _refreshSemantics;
 
     /// <summary>Initializes a new instance of the <see cref="MutationEffectJournal"/> class.</summary>
@@ -21,8 +22,9 @@ internal sealed class MutationEffectJournal
         ITransactionalWorkspaceResolver workspaces,
         IExecutionCheckpointStore checkpoints,
         IDomainEventStream events,
-        IMutationEffectStore? effectStore = null,
-        IExecutionArtifactPublisher? artifacts = null,
+        IMutationEffectStore? effectStore,
+        IExecutionArtifactPublisher? artifacts,
+        IPromptLoader prompts,
         Func<SessionId, IReadOnlyList<SemanticFileChange>, CancellationToken, Task<bool>>? refreshSemantics = null)
     {
         ArgumentNullException.ThrowIfNull(commits);
@@ -35,6 +37,7 @@ internal sealed class MutationEffectJournal
         _events = events;
         _effectStore = effectStore;
         _artifacts = artifacts;
+        _prompts = prompts ?? throw new ArgumentNullException(nameof(prompts));
         _refreshSemantics = refreshSemantics;
     }
 
@@ -191,14 +194,7 @@ internal sealed class MutationEffectJournal
         SourceEditReceipt receipt;
         try
         {
-            var committed = await write(cancellationToken);
-            var detail = "The authorized changes were applied and their exact bytes verified. " + FormatVerifiedEffects(snapshot);
-            receipt = new(record.EffectId, committed.MutationSetId, SourceEditStatus.Applied, committed.ChangedFiles, detail) { Commit = committed };
-        }
-        catch (WorkspaceConflictException)
-        {
-            // The sole writer establishes this rejection before attempting any filesystem effect.
-            receipt = new(record.EffectId, record.MutationSetId, SourceEditStatus.Conflict, [], "Source preconditions changed before writing. Read current contents before submitting a new edit.");
+            receipt = await InvokeWriterAsync(_prompts, workspace.Isolation.RepositoryPath, record.EffectId, snapshot, write, cancellationToken);
         }
         catch (Exception)
         {
@@ -225,6 +221,31 @@ internal sealed class MutationEffectJournal
                 operation.Kind,
                 operation.State),
             cancellationToken);
+    }
+
+    /// <summary>Returns only proven writer outcomes. Other failures propagate to durable reconciliation.</summary>
+    internal static async Task<SourceEditReceipt> InvokeWriterAsync(
+        IPromptLoader prompts,
+        string repositoryPath,
+        Guid effectId,
+        MutationEffectSnapshot snapshot,
+        Func<CancellationToken, Task<MutationCommitResult>> write,
+        CancellationToken cancellationToken)
+    {
+        MutationCommitResult committed;
+        try
+        {
+            committed = await write(cancellationToken);
+        }
+        catch (WorkspaceConflictException exception)
+        {
+            // The sole writer establishes this rejection before modifying any target.
+            return SourceEditObservationPolicy.CreateConflict(prompts, repositoryPath, effectId, snapshot.MutationSetId, exception.Report);
+        }
+
+        // A successful writer has verified the exact authorized identities.
+        var detail = "The authorized changes were applied and their exact bytes verified. " + FormatVerifiedEffects(snapshot);
+        return new(effectId, committed.MutationSetId, SourceEditStatus.Applied, committed.ChangedFiles, detail) { Commit = committed };
     }
 
     private static string GetEditRequestIdentity(ApplySourceEditCommand command)

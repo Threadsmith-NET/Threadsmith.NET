@@ -86,6 +86,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                 ? new(context.Invocation.RepositoryPath, context.Invocation.ChildAssignmentMode == AgentRunMode.SharedWorkspace ? [.. context.Invocation.ChildMutationRoots] : [])
                 : null,
             ObservedFileHashes = reads is null ? null : GetObservedHashes(reads, context.RunId, repositoryPath),
+            RequireCurrentFileObservation = context.Invocation.IsChildAgent
+                && context.Invocation.ChildAssignmentMode == AgentRunMode.SharedWorkspace,
         };
         try
         {
@@ -95,7 +97,7 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                 RecordWrittenFiles(receipt, reads, context.RunId, repositoryPath);
             }
 
-            var bounded = BoundReceipt(receipt, maximumOutputBytes, _prompts.Get(PromptFileNames.ToolSourceEditReceiptTruncated));
+            var bounded = BoundReceipt(receipt, maximumOutputBytes, _prompts.Get(PromptFileNames.ToolSourceEditReceiptTruncated), _prompts);
             var modelResult = CreateModelResult(bounded);
 
             var reuseDetail = receipt.Status == SourceEditStatus.Applied && receipt.Analysis is { CandidateReused: true, Obsolete: false, CommittedGeneration: not null }
@@ -183,19 +185,27 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         return result.ToJsonString();
     }
 
-    private static SourceEditReceipt BoundReceipt(SourceEditReceipt receipt, int maximumOutputBytes, string truncationDetail)
+    private static SourceEditReceipt BoundReceipt(
+        SourceEditReceipt receipt,
+        int maximumOutputBytes,
+        string truncationDetail,
+        IPromptLoader? prompts = null)
     {
+        // The journal retains the recovery path. Transport needs it only once, in the detail.
+        var recoveryPath = receipt.RecoveryPath;
+        receipt = receipt with { RecoveryPath = null };
         var serialization = new SourceEditReceiptSerialization(maximumOutputBytes);
+        bool Fits(SourceEditReceipt candidate) => serialization.TrySerialize(candidate) is not null
+            && Encoding.UTF8.GetByteCount(CreateModelResult(candidate)) <= maximumOutputBytes;
 
         // Reduce optional receipt content in priority order while preserving the disk-outcome envelope.
-        while (serialization.TrySerialize(receipt) is null
-            || Encoding.UTF8.GetByteCount(CreateModelResult(receipt)) > maximumOutputBytes)
+        while (!Fits(receipt))
         {
             receipt = receipt with
             {
                 OutputTruncated = true,
                 OriginalChangedFileCount = receipt.OriginalChangedFileCount ?? receipt.ChangedFiles.Count,
-                Detail = truncationDetail,
+                Detail = recoveryPath is not null || receipt.Status == SourceEditStatus.Conflict ? receipt.Detail : truncationDetail,
             };
             if (receipt.Commit is not null)
             {
@@ -215,8 +225,42 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
             }
             else
             {
-                // Prompt overrides cannot displace identities and outcome flags from the minimum envelope.
-                return receipt with { Detail = string.Empty };
+                // Never reload prompts at the post-sanitization boundary.
+                if (recoveryPath is not null && prompts is not null)
+                {
+                    var compact = prompts.Render(
+                        PromptFileNames.ToolSourceEditCompactRecovery,
+                        new Dictionary<string, string>(StringComparer.Ordinal) { ["RelativePath"] = recoveryPath });
+                    receipt = receipt with { Detail = compact };
+                    if (Fits(receipt))
+                    {
+                        return receipt;
+                    }
+
+                    // Keep the actual filename and mark omitted directories explicitly.
+                    var fileName = Path.GetFileName(recoveryPath);
+                    receipt = receipt with { Detail = compact.Replace(recoveryPath, ".../" + fileName, StringComparison.Ordinal) };
+                    if (Fits(receipt))
+                    {
+                        return receipt;
+                    }
+
+                    // JSON can escape each UTF-16 unit to six bytes. Keep both ends of oversized names.
+                    if (fileName.Length > 64)
+                    {
+                        var startLength = char.IsHighSurrogate(fileName[31]) ? 31 : 32;
+                        var endLength = char.IsLowSurrogate(fileName[^32]) ? 31 : 32;
+                        var abbreviated = fileName[..startLength] + "..." + fileName[^endLength..];
+                        receipt = receipt with { Detail = compact.Replace(recoveryPath, abbreviated, StringComparison.Ordinal) };
+                        if (Fits(receipt))
+                        {
+                            return receipt;
+                        }
+                    }
+                }
+
+                var bounded = receipt with { Detail = truncationDetail };
+                return Fits(bounded) ? bounded : bounded with { Detail = string.Empty };
             }
         }
 

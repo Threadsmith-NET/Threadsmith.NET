@@ -5,7 +5,6 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using Microsoft.Build.Locator;
@@ -145,8 +144,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
         bool publishLoadCompleted,
         bool publishConfidenceChanged,
         bool allowTextFallback,
-        CancellationToken cancellationToken) =>
-        LoadCoreAsync(request, publishLoadCompleted, publishConfidenceChanged, allowTextFallback, sourceRefresh: null, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        return LoadCoreAsync(request, publishLoadCompleted, publishConfidenceChanged, allowTextFallback, sourceRefresh: null, cancellationToken);
+    }
 
     private async Task<SemanticLoadResult> LoadCoreAsync(
         SemanticLoadRequest request,
@@ -200,10 +201,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         catch (OperationCanceledException)
         {
             measurement.Outcome = "cancelled";
-            if (callerCancellation.IsCancellationRequested)
-            {
-                throw new OperationCanceledException(callerCancellation);
-            }
+            callerCancellation.ThrowIfCancellationRequested();
 
             throw;
         }
@@ -313,7 +311,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 request.WorkspaceId,
                 Confidence,
                 textOnly,
-                ["MSBuild evaluation requires TrustedBuild; text-only project metadata was loaded."]) { Timings = timings };
+                ["MSBuild evaluation requires TrustedBuild; text-only project metadata was loaded."])
+            { Timings = timings };
         }
 
         // Open the compiler graph under bounded abandonment, retaining cleanup ownership until handoff.
@@ -513,7 +512,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 request.WorkspaceId,
                 degradedConfidence,
                 degradedProjects,
-                diagnostics.ToArray()) { Timings = timings };
+                diagnostics.ToArray())
+            { Timings = timings };
         }
         finally
         {
@@ -723,7 +723,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
             request.WorkspaceId,
             aggregate,
             Projects,
-            diagnostics.Concat(_preparationDiagnostics).ToArray()) { Timings = measurement.CaptureTimings() };
+            diagnostics.Concat(_preparationDiagnostics).ToArray())
+        { Timings = measurement.CaptureTimings() };
         lock (_gate)
         {
             if (ownership != _preparationOwnership)
@@ -1129,8 +1130,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
     }
 
     /// <summary>Reloads the last semantic selection without publishing an initial-load completion.</summary>
-    public Task<SemanticLoadResult> RefreshFullAsync(CancellationToken cancellationToken = default) =>
-        RefreshFullAsync(sourceRefresh: null, cancellationToken);
+    public Task<SemanticLoadResult> RefreshFullAsync(CancellationToken cancellationToken = default)
+    {
+        return RefreshFullAsync(sourceRefresh: null, cancellationToken);
+    }
 
     /// <summary>Reloads authoritative configuration, retaining verified project state for an admitted source batch.</summary>
     internal Task<SemanticLoadResult> RefreshFullAsync(IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh, CancellationToken cancellationToken)
@@ -2283,7 +2286,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     request.SessionId,
                     DateTimeOffset.UtcNow,
                     request.WorkspaceId,
-                    confidence.ToString()) { Timings = timings },
+                    confidence.ToString())
+                { Timings = timings },
                 cancellationToken);
         }
 
@@ -2488,7 +2492,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         public ProjectLoadProgressCollector Progress { get; } = new();
 
         public List<ProjectCompilationSample> SlowProjectSamples { get; } =
-            new(MaximumSlowProjectSamples);
+            [with(MaximumSlowProjectSamples)];
 
         public string Temperature { get; } = temperature;
 
@@ -2498,11 +2502,14 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
         public int WorkspaceFailureCount => Volatile.Read(ref _workspaceFailureCount);
 
-        public SemanticLoadTimings CaptureTimings() => new(
+        public SemanticLoadTimings CaptureTimings()
+        {
+            return new(
             Stopwatch.GetElapsedTime(TotalStarted).TotalMilliseconds,
             EvaluationDuration.TotalMilliseconds,
             ConfinementDuration.TotalMilliseconds,
             CompilationDuration.TotalMilliseconds);
+        }
 
         public void EnsureWorkspaceFailure()
         {

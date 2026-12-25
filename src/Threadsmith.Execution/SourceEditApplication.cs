@@ -79,7 +79,7 @@ public sealed class SourceEditApplication :
         _previews = previews;
         _rollbacks = rollbacks;
         _materializer = new(prompts, sanitizer, events, semanticMutations, limits);
-        _effects = new(commits, workspaces, checkpoints, events, effects, artifacts, RefreshRecoveredSemanticsAsync);
+        _effects = new(commits, workspaces, checkpoints, events, effects, artifacts, prompts, RefreshRecoveredSemanticsAsync);
         _workspaceLimits = limits ?? new WorkspaceResourceLimits();
         _diffs = new(artifacts, _workspaceLimits);
         _effectStore = effects;
@@ -137,31 +137,15 @@ public sealed class SourceEditApplication :
         }
 
         await _effects.ReconcileRepositoryAsync(workspace, command.SessionId, command.MutationScope, cancellationToken);
-        var paths = command.Instructions.Mutations
-            .SelectMany(change => change is MoveFileMutationProposal move
-                ? new[] { change.RelativePath, move.DestinationRelativePath } : [change.RelativePath])
-            .Select(path => workspace.AllowsExternalEditPaths
-                ? Path.GetRelativePath(workspace.Isolation.RepositoryPath, Path.GetFullPath(path.Replace('\\', '/'), workspace.Isolation.RepositoryPath)).Replace('\\', '/')
-                : path)
-            .Distinct(RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath))
-            .ToArray();
-        MutationPathScopePolicy.ValidatePaths(command.MutationScope, workspace.Isolation.RepositoryPath, paths);
-        workspace.ValidateEditPaths(paths);
-        await _workspaces.PromoteBaselineAsync(command.WorkspaceId, paths, cancellationToken);
-        workspace = _workspaces.GetWorkspace(command.WorkspaceId);
 
-        // Under the edit lease, reject a plan based on file contents that changed after this agent last read them.
-        if (FindStaleObservation(command.ObservedFileHashes, workspace.Baseline, paths) is { } stalePath)
+        // Check the entire authorized batch under the lease, before materializing or staging any operation.
+        var (paths, rejection) = await CheckProposalAsync(command, workspace, _workspaces, _prompts, cancellationToken);
+        if (rejection is not null)
         {
-            var staleDetail = _prompts.Render(
-                PromptFileNames.ToolSourceEditStaleRead,
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["RelativePath"] = stalePath,
-                });
-            return await _effects.RecordRejectionAsync(command, new(command.EffectId, MutationSetId.New(), SourceEditStatus.Conflict, [], staleDetail), CancellationToken.None);
+            return await _effects.RecordRejectionAsync(command, rejection, CancellationToken.None);
         }
 
+        workspace = _workspaces.GetWorkspace(command.WorkspaceId);
         var mutations = await _materializer.MaterializeOperationsAsync(command.Instructions, command.SessionId, command.RunId, workspace, cancellationToken);
         MutationPathScopePolicy.ValidatePaths(
             command.MutationScope,
@@ -179,6 +163,12 @@ public sealed class SourceEditApplication :
             var expandedIdentities = workspace.Baseline.Files
                 .Where(file => expandedPaths.Contains(file.RelativePath))
                 .ToDictionary(file => file.RelativePath, file => file.Sha256, comparer);
+            if (SourceEditObservationPolicy.FindStaleObservation(command.ObservedFileHashes, expandedIdentities, expandedPaths) is { } stalePath)
+            {
+                var conflict = SourceEditObservationPolicy.CreateRejection(_prompts, command.EffectId, mutations.MutationSetId, stalePath);
+                return await _effects.RecordRejectionAsync(command, conflict, CancellationToken.None);
+            }
+
             mutations = mutations with
             {
                 BaselineCapturedAt = workspace.Baseline.CapturedAt,
@@ -190,15 +180,6 @@ public sealed class SourceEditApplication :
                         : mutation),
                 ],
             };
-        }
-
-        // Compare observations with these captured bytes, without an additional full-file hashing pass.
-        if (FindStaleObservation(command.ObservedFileHashes, workspace.Baseline, mutations.Mutations.Select(mutation => mutation.RelativePath)) is { } expandedStalePath)
-        {
-            var staleDetail = _prompts.Render(
-                PromptFileNames.ToolSourceEditStaleRead,
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["RelativePath"] = expandedStalePath });
-            return await _effects.RecordRejectionAsync(command, new(command.EffectId, mutations.MutationSetId, SourceEditStatus.Conflict, [], staleDetail), CancellationToken.None);
         }
 
         // Exact anchors must still match the freshly captured text before staging any write.
@@ -219,7 +200,9 @@ public sealed class SourceEditApplication :
             {
                 await _rollbacks.HandleAsync(new(command.SessionId, mutations.MutationSetId), CancellationToken.None);
                 pending.Completion.TrySetException(new InvalidOperationException("Source preconditions changed before authorization."));
-                return await _effects.RecordRejectionAsync(command, new(command.EffectId, mutations.MutationSetId, SourceEditStatus.Conflict, [], "Source preconditions changed. Read current contents before submitting a new edit."), CancellationToken.None);
+                var conflict = SourceEditObservationPolicy.CreateConflict(
+                    _prompts, workspace.Isolation.RepositoryPath, command.EffectId, mutations.MutationSetId, staged.Conflicts);
+                return await _effects.RecordRejectionAsync(command, conflict, CancellationToken.None);
             }
 
             // Resolve exact authorization before capturing candidate bytes or invoking advisory analysis.
@@ -315,7 +298,9 @@ public sealed class SourceEditApplication :
         catch (WorkspaceConflictException exception)
         {
             pending.Completion.TrySetException(exception);
-            return await _effects.RecordRejectionAsync(command, new(command.EffectId, mutations.MutationSetId, SourceEditStatus.Conflict, [], "Source preconditions changed before writing. Read current contents before submitting a new edit."), CancellationToken.None);
+            var conflict = SourceEditObservationPolicy.CreateConflict(
+                _prompts, workspace.Isolation.RepositoryPath, command.EffectId, mutations.MutationSetId, exception.Report);
+            return await _effects.RecordRejectionAsync(command, conflict, CancellationToken.None);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -778,6 +763,31 @@ public sealed class SourceEditApplication :
         }
     }
 
+    /// <summary>Checks scope before capturing and comparing named endpoints under the caller's edit lease.</summary>
+    internal static async Task<(string[] Paths, SourceEditReceipt? Rejection)> CheckProposalAsync(
+        ApplySourceEditCommand command,
+        ITransactionalWorkspace workspace,
+        ITransactionalWorkspaceResolver workspaces,
+        IPromptLoader prompts,
+        CancellationToken cancellationToken)
+    {
+        // Authorize both endpoints of moves before asking the workspace to read any bytes.
+        var repository = workspace.Isolation.RepositoryPath;
+        var paths = command.Instructions.Mutations
+            .SelectMany(change => change is MoveFileMutationProposal move
+                ? new[] { change.RelativePath, move.DestinationRelativePath }
+                : [change.RelativePath])
+            .Select(path => MutationMaterializer.NormalizeEndpoint(repository, path, workspace.AllowsExternalEditPaths))
+            .Distinct(RepositoryPathPolicy.GetPathComparer(repository))
+            .ToArray();
+        MutationPathScopePolicy.ValidatePaths(command.MutationScope, repository, paths);
+        workspace.ValidateEditPaths(paths);
+
+        // Compare only with the generation returned by this capture, not an earlier workspace snapshot.
+        var baseline = await workspaces.PromoteBaselineAsync(command.WorkspaceId, paths, cancellationToken);
+        return (paths, SourceEditObservationPolicy.CheckBeforeStaging(command, baseline, paths, prompts, workspace.AllowsExternalEditPaths));
+    }
+
     /// <summary>Reads existing baseline identity without acquiring an edit lease or scanning files.</summary>
     internal WorkspaceBaseline? GetReceiptBaseline(WorkspaceId? workspaceId)
     {
@@ -1171,33 +1181,6 @@ public sealed class SourceEditApplication :
         {
             return false;
         }
-    }
-
-    private static string? FindStaleObservation(
-        IReadOnlyDictionary<string, string>? observedFileHashes,
-        WorkspaceBaseline baseline,
-        IEnumerable<string> endpoints)
-    {
-        if (observedFileHashes is null || observedFileHashes.Count == 0)
-        {
-            return null;
-        }
-
-        // Baseline promotion already captured these bytes; later transaction preconditions still check disk freshness.
-        var comparer = RepositoryPathPolicy.GetPathComparer(baseline.RepositoryPath);
-        var current = baseline.Files.ToDictionary(file => file.RelativePath, file => file.Sha256, comparer);
-        foreach (var relativePath in endpoints.Distinct(comparer))
-        {
-            var normalized = relativePath.Replace('\\', '/');
-            if (observedFileHashes.TryGetValue(normalized, out var observed)
-                && (!current.TryGetValue(normalized, out var sha256)
-                    || !string.Equals(sha256, observed, StringComparison.OrdinalIgnoreCase)))
-            {
-                return relativePath;
-            }
-        }
-
-        return null;
     }
 
     private PendingEdit GetPending(SessionId sessionId, MutationSetId mutationSetId, bool readingReview = false)

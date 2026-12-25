@@ -515,6 +515,19 @@ public sealed record ModelHttpTransportOptions
     }
 }
 
+/// <summary>Provides the catalog files used for presence checks and bounded layer reads.</summary>
+public interface IModelProviderCatalogFiles
+{
+    /// <summary>Checks whether the optional catalog exists.</summary>
+    bool Exists(string path);
+
+    /// <summary>Reports the file size before allocating the catalog payload.</summary>
+    long GetLength(string path);
+
+    /// <summary>Reads the UTF-8 catalog payload.</summary>
+    byte[] ReadAllBytes(string path);
+}
+
 /// <summary>Loads and deterministically merges bounded user and repository provider catalogs.</summary>
 public static class ModelProviderConfigurationLoader
 {
@@ -529,6 +542,9 @@ public static class ModelProviderConfigurationLoader
         "secret",
         "token",
     };
+
+    /// <summary>Reads catalogs from the local filesystem.</summary>
+    public static IModelProviderCatalogFiles LocalFiles { get; } = new LocalCatalogFiles();
 
     /// <summary>Loads optional normalized catalog paths into one immutable effective catalog.</summary>
     public static EffectiveModelProviderCatalog Load(
@@ -569,6 +585,17 @@ public static class ModelProviderConfigurationLoader
         ModelProviderRegistry registry,
         ModelProviderCatalogLimits? limits = null,
         bool includeRepository = true,
+        Action<ModelProviderCatalogDiagnostic>? observeDiagnostic = null) =>
+        LoadDescriptor(LocalFiles, userCatalogPath, repositoryCatalogPath, registry, limits, includeRepository, observeDiagnostic);
+
+    /// <summary>Loads the requested layers from the supplied file source before provider hydration.</summary>
+    public static ModelProviderCatalogConfiguration LoadDescriptor(
+        IModelProviderCatalogFiles files,
+        string userCatalogPath,
+        string repositoryCatalogPath,
+        ModelProviderRegistry registry,
+        ModelProviderCatalogLimits? limits = null,
+        bool includeRepository = true,
         Action<ModelProviderCatalogDiagnostic>? observeDiagnostic = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userCatalogPath);
@@ -582,9 +609,10 @@ public static class ModelProviderConfigurationLoader
 
         limits ??= new ModelProviderCatalogLimits();
         limits.Validate();
-        var user = File.Exists(userCatalogPath) ? ParseLayer(userCatalogPath, limits, "user") : null;
-        var repository = includeRepository && File.Exists(repositoryCatalogPath)
-            ? ParseLayer(repositoryCatalogPath, limits, "repository")
+        ArgumentNullException.ThrowIfNull(files);
+        var user = files.Exists(userCatalogPath) ? ParseLayer(files, userCatalogPath, limits, "user") : null;
+        var repository = includeRepository && files.Exists(repositoryCatalogPath)
+            ? ParseLayer(files, repositoryCatalogPath, limits, "repository")
             : null;
         observeDiagnostic?.Invoke(new ModelProviderCatalogDiagnostic(
             "layers",
@@ -620,6 +648,15 @@ public static class ModelProviderConfigurationLoader
         ModelProviderCatalogConfiguration trusted,
         string repositoryCatalogPath,
         ModelProviderRegistry registry,
+        ModelProviderCatalogLimits? limits = null) =>
+        ApplyRepositoryOverrides(LocalFiles, trusted, repositoryCatalogPath, registry, limits);
+
+    /// <summary>Applies repository policy from the supplied file source after trusted hydration.</summary>
+    public static ModelProviderCatalogConfiguration ApplyRepositoryOverrides(
+        IModelProviderCatalogFiles files,
+        ModelProviderCatalogConfiguration trusted,
+        string repositoryCatalogPath,
+        ModelProviderRegistry registry,
         ModelProviderCatalogLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(trusted);
@@ -632,7 +669,8 @@ public static class ModelProviderConfigurationLoader
 
         limits ??= new ModelProviderCatalogLimits();
         limits.Validate();
-        if (!File.Exists(repositoryCatalogPath))
+        ArgumentNullException.ThrowIfNull(files);
+        if (!files.Exists(repositoryCatalogPath))
         {
             return trusted;
         }
@@ -641,7 +679,7 @@ public static class ModelProviderConfigurationLoader
         options.IgnoreReadOnlyProperties = true;
         var inherited = JsonSerializer.SerializeToNode(trusted, options)?.AsObject()
             ?? throw new InvalidOperationException("Trusted catalog serialization failed.");
-        var overrides = ParseLayer(repositoryCatalogPath, limits, "repository");
+        var overrides = ParseLayer(files, repositoryCatalogPath, limits, "repository");
         var effective = MergeObjects(inherited, overrides, "$", limits, registry);
         ValidateTree(effective, limits, "effective");
         try
@@ -686,18 +724,18 @@ public static class ModelProviderConfigurationLoader
     }
 
     private static JsonObject ParseLayer(
+        IModelProviderCatalogFiles files,
         string path,
         ModelProviderCatalogLimits limits,
         string layerName)
     {
-        var file = new FileInfo(path);
-        if (file.Length > limits.MaximumFileBytes)
+        if (files.GetLength(path) > limits.MaximumFileBytes)
         {
             throw new InvalidOperationException(
                 $"The {layerName} model provider catalog exceeds the configured byte limit.");
         }
 
-        var bytes = File.ReadAllBytes(path);
+        var bytes = files.ReadAllBytes(path);
         try
         {
             var node = JsonNode.Parse(bytes, documentOptions: new JsonDocumentOptions
@@ -1080,5 +1118,14 @@ public static class ModelProviderConfigurationLoader
         {
             writer.WriteStringValue(value.Value);
         }
+    }
+
+    private sealed class LocalCatalogFiles : IModelProviderCatalogFiles
+    {
+        public bool Exists(string path) => File.Exists(path);
+
+        public long GetLength(string path) => new FileInfo(path).Length;
+
+        public byte[] ReadAllBytes(string path) => File.ReadAllBytes(path);
     }
 }

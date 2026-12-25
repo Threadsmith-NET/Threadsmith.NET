@@ -200,7 +200,7 @@ public sealed partial class SessionApplication
             }
 
             var activeGoal = registration.RoundGoal;
-            if (!outcome.ToolInvoked || outcome.PolicyBlocked)
+            if (!outcome.ToolInvoked)
             {
                 // Reconcile edit feedback completed during this response before allowing a final exit.
                 var finalFeedbackDelivery = _sourceEdits is null ? null
@@ -221,7 +221,7 @@ public sealed partial class SessionApplication
                     {
                         _sourceEdits.ReleaseFeedbackReview(registration.SessionId, runId, finalFeedback);
                     }
-                    else if (!outcome.PolicyBlocked && (activeGoal is null || outcome.FinishReason == ModelFinishReason.Stop)
+                    else if ((activeGoal is null || outcome.FinishReason == ModelFinishReason.Stop)
                         && (maximumModelRounds <= 0 || modelRound < maximumModelRounds))
                     {
                         // Evidence completed during this response must reach the model before it finishes.
@@ -1245,7 +1245,6 @@ public sealed partial class SessionApplication
             preToolSteering,
             textRetainedInToolGroup,
             streamState.FinishReason,
-            streamState.PolicyBlocked,
             goalSupersededBeforeTools,
             !streamState.CorrectiveTurnRequested && streamState.FinishReason is ModelFinishReason.Stop or ModelFinishReason.ToolCalls);
     }
@@ -1749,12 +1748,13 @@ public sealed partial class SessionApplication
             if (round.Registration.RoundGoal is not null)
             {
                 var failure = result.ActionFailure != default ? result.ActionFailure : result.ErrorClassification;
-                streamState.PolicyBlocked |= failure == ToolErrorClassification.PolicyDenied;
+
+                // Denials reach the model through normal tool results so it can choose permitted alternatives.
+                // Preserve interruption handling, distinguishing unstarted scripts from unknown effects.
                 pauseReason ??= failure switch
                 {
                     ToolErrorClassification.Timeout or ToolErrorClassification.Cancelled when result.ToolId == "csharp_script" && !result.ScriptDispatched => $"Goal paused: {result.ToolId} ({result.ToolInvocationId.Value}) did not start; no script was dispatched. The goal remains active.",
                     ToolErrorClassification.Timeout or ToolErrorClassification.Cancelled when completedDefinition.SideEffect != ToolSideEffect.ReadOnly => $"Goal paused: the outcome of {result.ToolId} ({result.ToolInvocationId.Value}) is unknown. Inspect its effects before resuming.",
-                    ToolErrorClassification.ApprovalDenied or ToolErrorClassification.DirectAuthorizationRequired => $"Goal paused: {result.ToolId} was not authorized. The goal remains active.",
                     _ => null,
                 };
             }
@@ -3107,7 +3107,6 @@ public sealed partial class SessionApplication
         IReadOnlyList<RunSteeringMessage> PreToolSteering,
         bool TextRetainedInToolGroup,
         ModelFinishReason? FinishReason,
-        bool PolicyBlocked,
         bool GoalSupersededBeforeTools,
         bool AcceptedWorkReply);
 
@@ -4230,8 +4229,6 @@ public sealed partial class SessionApplication
         public int ToolCallOrdinal { get; set; }
 
         public bool ToolInvoked { get; set; }
-
-        public bool PolicyBlocked { get; set; }
 
         public bool HasResponseEnvelope { get; set; }
 

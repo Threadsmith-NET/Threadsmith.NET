@@ -499,6 +499,15 @@ public static class PromptFileNames
     /// <summary>Gets the stable filename for edit_source rejection after a target file changed since it was read.</summary>
     public const string ToolSourceEditStaleRead = "Tool-edit_source-StaleRead.md";
 
+    /// <summary>Gets the label for a source-edit conflict without a safe target path.</summary>
+    public const string ToolSourceEditTargetFallback = "Tool-edit_source-TargetFallback.md";
+
+    /// <summary>Gets the stable filename for shared-child rejection when an existing edit source was not observed.</summary>
+    public const string ToolSourceEditMissingRead = "Tool-edit_source-MissingRead.md";
+
+    /// <summary>Gets the stable filename for a compact named source-edit recovery instruction.</summary>
+    public const string ToolSourceEditCompactRecovery = "Tool-edit_source-CompactRecovery.md";
+
     /// <summary>Gets the stable filename for the delegation tool guidance.</summary>
     public const string ToolDelegateAgentsDescription = "Tool-delegate_agents-Description.md";
 
@@ -1193,6 +1202,9 @@ public static class PromptFileNames
         ToolSourceEditDescription,
         ToolSourceEditReceiptTruncated,
         ToolSourceEditStaleRead,
+        ToolSourceEditTargetFallback,
+        ToolSourceEditMissingRead,
+        ToolSourceEditCompactRecovery,
         ToolDelegateAgentsDescription,
         AdapterMcpExplicitReadPolicyDescription,
         AdapterMcpImportedToolFallbackDescription,
@@ -1442,6 +1454,9 @@ public static class PromptAssetCatalog
             PromptFileNames.ToolSourceEditDescription,
             PromptFileNames.ToolSourceEditReceiptTruncated,
             PromptFileNames.ToolSourceEditStaleRead,
+            PromptFileNames.ToolSourceEditTargetFallback,
+            PromptFileNames.ToolSourceEditMissingRead,
+            PromptFileNames.ToolSourceEditCompactRecovery,
             PromptFileNames.ToolDelegateAgentsDescription,
             PromptFileNames.CorrectionProviderInvocationInvalid,
             PromptFileNames.CorrectionEmptyResponse,
@@ -1744,6 +1759,8 @@ public static class PromptAssetCatalog
                     [PromptFileNames.ToolWriteFileDescription] = Set("MaximumContentBytes"),
                     [PromptFileNames.ToolWriteFileStaleRead] = Set("DestinationPath"),
                     [PromptFileNames.ToolSourceEditStaleRead] = Set("RelativePath"),
+                    [PromptFileNames.ToolSourceEditMissingRead] = Set("RelativePath"),
+                    [PromptFileNames.ToolSourceEditCompactRecovery] = Set("RelativePath"),
                     [PromptFileNames.ToolMemoriesDescription] = Set("MaximumTextCharacters"),
                     [PromptFileNames.ToolWebSearchDescription] = Set("MaximumQueryCharacters", "MaximumFreshnessDays"),
                     [PromptFileNames.ToolPrFetchDescription] = Set("Providers"),

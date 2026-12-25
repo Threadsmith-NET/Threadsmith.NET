@@ -18,8 +18,10 @@ public sealed partial class SourceEditApplicationTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
+        await using var scope = new ToolOperationScope(ct);
         var tool = new SourceEditTool(fixture.Application, TestPromptLoader.Instance);
-        var registry = new ToolRegistry([tool]);
+        var read = new ReadFileTool(TestPromptLoader.Instance, new SecretOutputSanitizer());
+        var registry = new ToolRegistry([tool, read]);
         var pipeline = new ToolInvocationPipeline(
             registry,
             new DefaultPolicyEngine(),
@@ -54,12 +56,28 @@ public sealed partial class SourceEditApplicationTests
                 RequestedBy = "agent:fixture",
                 IsChildAgent = true,
                 ChildAssignmentMode = AgentRunMode.SharedWorkspace,
-                ChildDeclaredToolIds = ["edit_source"],
+                ChildDeclaredToolIds = ["edit_source", "read_file"],
                 ChildMutationRoots = ["Example.cs"],
-                AllowedToolIds = ["edit_source"],
+                AllowedToolIds = ["edit_source", "read_file"],
                 RequireApprovalToolIds = ["edit_source"],
+                OperationScope = scope,
             },
         };
+
+        // Reading outside a later restricted mutation scope establishes freshness, not edit authority.
+        var readResult = await pipeline.InvokeAsync(
+            new ToolInvocationRequest
+            {
+                SessionId = fixture.SessionId,
+                RunId = fixture.RunId,
+                ToolId = "read_file",
+                InvocationKey = "child-read",
+                ExpectedRegistration = registry.GetRegistration("read_file"),
+                ArgumentsJson = """{"path":"Example.cs"}""",
+                Context = request.Context,
+            },
+            ct);
+        Assert.True(readResult.Succeeded, readResult.Error);
 
         // Policy denials must terminate before review or mutation, even with the exact caller registration.
         foreach (var restricted in new[]

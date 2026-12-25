@@ -40,12 +40,15 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
         }
     }
 
-    /// <summary>Resolves only an explicitly supplied privileged secret boundary and hydrates a complete startup snapshot.</summary>
+    /// <summary>
+    /// Resolves only an explicitly supplied privileged secret boundary and hydrates a complete startup snapshot.
+    /// A null cache directory disables persistent metadata reads and writes.
+    /// </summary>
     public static async Task<AnthropicProviderConfiguration> HydrateStartupAsync(
         AnthropicProviderConfiguration provider,
         Func<string, CancellationToken, Task<string?>> resolveSecret,
         HttpClient httpClient,
-        string cacheDirectory,
+        string? cacheDirectory,
         TimeProvider? timeProvider = null,
         CancellationToken cancellationToken = default)
     {
@@ -77,8 +80,11 @@ public sealed class AnthropicCatalogMaintenance : IModelCatalogMaintenance
         AnthropicModelCatalogCacheEntry? cached = null;
         try
         {
-            cache = AnthropicModelCatalogCache.ForProvider(cacheDirectory, provider.Id, provider.ResourceLimits, timeProvider);
-            cached = await cache.LoadAsync(provider.Id, reference, cancellationToken).ConfigureAwait(false);
+            if (cacheDirectory is not null)
+            {
+                cache = AnthropicModelCatalogCache.ForProvider(cacheDirectory, provider.Id, provider.ResourceLimits, timeProvider);
+                cached = await cache.LoadAsync(provider.Id, reference, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

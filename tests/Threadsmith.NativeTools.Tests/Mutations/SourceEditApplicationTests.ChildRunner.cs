@@ -23,9 +23,11 @@ public sealed partial class SourceEditApplicationTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
+        await using var scope = new ToolOperationScope(ct);
         var handler = new RecordingChildEditHandler(fixture.Application);
         var tool = new SourceEditTool(handler, TestPromptLoader.Instance);
-        var registry = new ToolRegistry([tool]);
+        var read = new ReadFileTool(TestPromptLoader.Instance, new SecretOutputSanitizer());
+        var registry = new ToolRegistry([tool, read]);
         var sanitizer = new SecretOutputSanitizer();
         var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new UnexpectedApproval(), fixture.Events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider());
         var evidence = new EvidenceStore(fixture.Events, sanitizer);
@@ -36,7 +38,7 @@ public sealed partial class SourceEditApplicationTests
             Provenance = new() { Scope = SkillScope.User, Source = "fixture", PackageRoot = fixture.Repository, DiscoveredAt = DateTimeOffset.UnixEpoch },
             Description = "Edit the scoped fixture.",
             Persona = "Perform the requested edit.",
-            Requirements = new() { MinimumHostVersion = "1.0.0", MaximumHostVersion = "1.999.999", OptionalTools = ["edit_source"], InheritAvailableTools = true },
+            Requirements = new() { MinimumHostVersion = "1.0.0", MaximumHostVersion = "1.999.999", OptionalTools = ["edit_source", "read_file"], InheritAvailableTools = true },
         };
         using var shippedCatalog = new AgentCatalog([new(SkillScope.Maintained, Path.Combine(AppContext.BaseDirectory, "agents"), "application:agents", IsMaintained: true)], Path.Combine(fixture.Repository, "agent-policy.json"));
         IAgentCatalog catalog = agentId == "implementer" ? shippedCatalog : new ChildEditCatalog(package);
@@ -57,7 +59,7 @@ public sealed partial class SourceEditApplicationTests
             Deadline = DateTimeOffset.MaxValue, Scope = new() { Files = ["Example.cs"], IsOwnershipProven = true },
             Policy = new()
             {
-                AllowedToolIds = ["edit_source"], DeniedToolIds = ["delegate_agents"], TrustCeiling = RepositoryTrustLevel.TrustedMutation,
+                AllowedToolIds = ["edit_source", "read_file"], DeniedToolIds = ["delegate_agents"], TrustCeiling = RepositoryTrustLevel.TrustedMutation,
                 ModelProfileId = profile.Id, ReasoningLevel = nameof(ReasoningLevel.None), ModelSelectionRationale = "fixture",
                 ContextPolicyVersion = "agent-context/2", ToolPolicyVersion = "fixture",
             },
@@ -71,7 +73,8 @@ public sealed partial class SourceEditApplicationTests
         var parent = new ToolExecutionContext(ToolInvocationId.New(), fixture.SessionId, fixture.RunId, new()
         {
             RepositoryPath = fixture.Repository, WorkspaceId = fixture.WorkspaceId, TrustLevel = RepositoryTrustLevel.TrustedMutation,
-            ApprovedRoots = ["."], AllowedToolIds = ["edit_source"], RequireApprovalToolIds = ["edit_source"], RequestedBy = "model:parent",
+            ApprovedRoots = ["."], AllowedToolIds = ["edit_source", "read_file"], RequireApprovalToolIds = ["edit_source"], RequestedBy = "model:parent",
+            OperationScope = scope,
         });
         var runner = new ModelExplorerAssignmentRunner(
             new AgentContextAssembler(evidence),
@@ -126,8 +129,9 @@ public sealed partial class SourceEditApplicationTests
             Assert.Equal(approve ? SourceEditStatus.Applied : SourceEditStatus.Denied, Assert.IsType<SourceEditReceipt>(handler.Receipt).Status);
             Assert.Equal(approve ? 1 : 0, fixture.Commits.Count);
             Assert.Equal(approve ? "class Changed { }" : "class Example { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
-            Assert.Equal(2, provider.Requests.Count);
+            Assert.Equal(3, provider.Requests.Count);
             Assert.Contains(provider.Requests[0].Tools, definition => definition.Name == "edit_source");
+            Assert.Contains(provider.Requests[0].Tools, definition => definition.Name == "read_file");
             Assert.Contains(evidence.Snapshot(fixture.SessionId), item => item.RunId == assignment.ChildRunId && item.Content.Contains("MutationSetId", StringComparison.Ordinal));
         }
         finally
@@ -176,13 +180,17 @@ public sealed partial class SourceEditApplicationTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request);
-            Assert.True(Requests.Count <= 2, "The fixture allows one tool call and one final response.");
+            Assert.True(Requests.Count <= 3, "The fixture allows a read, one edit, and one final response.");
             await Task.Yield();
+            ModelOutput output = Requests.Count switch
+            {
+                1 => new ToolRequestModelOutput("read_file", """{"path":"Example.cs"}"""),
+                2 => new ToolRequestModelOutput("edit_source", """{"rationale":"Change the type name","mutations":[{"relativePath":"Example.cs","type":"ReplaceText","expectedText":"Example","replacementText":"Changed"}]}"""),
+                _ => new TextModelOutput("Reviewed edit receipt."),
+            };
             yield return new()
             {
-                Output = Requests.Count == 1
-                    ? new ToolRequestModelOutput("edit_source", """{"rationale":"Change the type name","mutations":[{"relativePath":"Example.cs","type":"ReplaceText","expectedText":"Example","replacementText":"Changed"}]}""")
-                    : new TextModelOutput("Reviewed edit receipt."),
+                Output = output,
                 Usage = new ModelUsage(20, 10),
             };
         }

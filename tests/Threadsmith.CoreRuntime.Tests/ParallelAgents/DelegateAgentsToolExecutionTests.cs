@@ -1024,6 +1024,46 @@ public sealed partial class DelegateAgentsToolExecutionTests
         Assert.Equal(eventCountAtTerminal, observed.Count);
     }
 
+    /// <summary>A child observation cannot grant scope; an authorized unread source rejects the batch.</summary>
+    [Fact]
+    public async Task SharedEdit_ScopePrecedesObservationAndCapture()
+    {
+        // Arrange: the child has read a file outside its mutation scope.
+        var ct = TestContext.Current.CancellationToken;
+        var repository = Environment.CurrentDirectory;
+        var baseline = new WorkspaceBaseline(WorkspaceId.New(), repository, DateTimeOffset.UnixEpoch, [new("Example.cs", "current", 12)]);
+        var resolver = new StubWorkspaceResolver(baseline);
+        await using var workspace = resolver.GetWorkspace(baseline.WorkspaceId);
+        var command = new ApplySourceEditCommand(SessionId.New(), RunId.New(), baseline.WorkspaceId, Guid.NewGuid(), new()
+        {
+            Rationale = "Create and update together",
+            Mutations =
+            [
+                new CreateFileMutationProposal { RelativePath = "New.cs", Content = new() { Text = "new" } },
+                new ReplaceTextMutationProposal { RelativePath = "./Example.cs", ExpectedText = "old", ReplacementText = "new" },
+            ],
+        })
+        {
+            MutationScope = new(repository, ["New.cs"]),
+            RequireCurrentFileObservation = true,
+            ObservedFileHashes = new Dictionary<string, string> { ["Example.cs"] = "current" },
+        };
+
+        // Authority must reject the observed path before any baseline promotion.
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SourceEditApplication.CheckProposalAsync(
+            command, workspace, resolver, TestPromptLoader.Instance, ct));
+        Assert.Empty(resolver.CapturedPaths);
+
+        // Within scope, capture both endpoints and reject the unread existing source, not the creation.
+        var unread = command with { MutationScope = new(repository, ["."]), ObservedFileHashes = null };
+        var (_, rejection) = await SourceEditApplication.CheckProposalAsync(unread, workspace, resolver, TestPromptLoader.Instance, ct);
+        Assert.Equal(["New.cs", "Example.cs"], resolver.CapturedPaths);
+        Assert.Equal(SourceEditStatus.NotApplied, rejection?.Status);
+        Assert.Equal("Example.cs", rejection?.RecoveryPath);
+    }
+
+    internal static ITransactionalWorkspaceResolver CreateEditResolver(WorkspaceBaseline baseline) => new StubWorkspaceResolver(baseline);
+
     internal static IDelegationCheckpointStore CreateRecordingCheckpoints() => new RecordingCheckpointStore();
 
     internal static AgentRunScheduler CreateScheduler()
@@ -1974,12 +2014,16 @@ public sealed partial class DelegateAgentsToolExecutionTests
             throw new NotSupportedException();
         }
 
+        public IReadOnlyList<string> CapturedPaths { get; private set; } = [];
+
         public Task<WorkspaceBaseline> PromoteBaselineAsync(
             WorkspaceId workspaceId,
             IReadOnlyList<string> changedFiles,
             CancellationToken cancellationToken = default)
         {
-            throw new NotSupportedException();
+            cancellationToken.ThrowIfCancellationRequested();
+            CapturedPaths = changedFiles;
+            return Task.FromResult(GetWorkspace(workspaceId).Baseline);
         }
     }
 
@@ -1997,6 +2041,11 @@ public sealed partial class DelegateAgentsToolExecutionTests
         public WorkspaceBaseline Baseline { get; }
 
         public WorkspaceIsolation Isolation { get; }
+
+        public void ValidateEditPaths(IEnumerable<string> relativePaths)
+        {
+            Assert.All(relativePaths, path => Assert.False(Path.IsPathRooted(path)));
+        }
 
         public Task VerifyBaselineAsync(IReadOnlyList<string> additionalPaths, CancellationToken cancellationToken = default)
         {

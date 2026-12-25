@@ -32,7 +32,7 @@ public sealed partial class SourceEditApplicationTests
         // Assert: the stale plan is rejected without writing.
         Assert.Equal(SourceEditStatus.Applied, winner.Value.Status);
         Assert.Equal(SourceEditStatus.Conflict, stale.Value.Status);
-        Assert.Contains("'Example.cs' changed or was removed after you last read it", stale.Value.Detail, StringComparison.Ordinal);
+        Assert.Contains("'Example.cs' changed or was removed before the edit could be completed", stale.Value.Detail, StringComparison.Ordinal);
         Assert.Equal("class Changed { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
 
         // A fresh read admits the retry, and the agent's own edit keeps its observation current.
@@ -91,7 +91,7 @@ public sealed partial class SourceEditApplicationTests
 
         // Assert: the matching anchor does not permit a stale follow-up write.
         Assert.Equal(SourceEditStatus.Conflict, stale.Value.Status);
-        Assert.Contains("'Example.cs' changed or was removed after you last read it", stale.Value.Detail, StringComparison.Ordinal);
+        Assert.Contains("'Example.cs' changed or was removed before the edit could be completed", stale.Value.Detail, StringComparison.Ordinal);
         Assert.Equal("class Authored { int External; }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
         Assert.Equal(1, fixture.Commits.Count);
     }
@@ -143,7 +143,7 @@ public sealed partial class SourceEditApplicationTests
         Assert.Equal(1, semantic.RenameCount);
         Assert.Equal(Hash("Example Value; // changed"), semantic.ReferenceBaselineSha256, ignoreCase: true);
         Assert.Equal(SourceEditStatus.Conflict, stale.Value.Status);
-        Assert.Contains("'Reference.cs' changed or was removed after you last read it", stale.Value.Detail, StringComparison.Ordinal);
+        Assert.Contains("'Reference.cs' changed or was removed before the edit could be completed", stale.Value.Detail, StringComparison.Ordinal);
         Assert.Equal("class Example { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
         Assert.Equal("Example Value; // changed", await File.ReadAllTextAsync(Path.Combine(fixture.Repository, "Reference.cs"), ct));
         Assert.Equal(2, fixture.Commits.Count);

@@ -22,22 +22,19 @@ public sealed class AnthropicCompositionTests
     {
         using var fixture = new Fixture();
         var id = AnthropicProfileIdentifiers.Create("primary", "claude-opus-5");
-        await fixture.WriteUserAsync(new ModelProviderCatalogConfiguration
+        fixture.WriteUser(new ModelProviderCatalogConfiguration
         {
             Providers = [Provider("primary")],
             DefaultProviderId = "primary",
             DefaultModelId = id,
         });
-        await File.WriteAllTextAsync(
-            fixture.Paths.RepositoryProviderCatalog,
-            $$"""{"providers":[{"id":"primary","models":[{"id":"{{id.Value:D}}","name":"Repository Claude","defaultReasoningLevel":"low"}]}]}""",
-            TestContext.Current.CancellationToken);
+        fixture.WriteRepository(
+            $$"""{"providers":[{"id":"primary","models":[{"id":"{{id.Value:D}}","name":"Repository Claude","defaultReasoningLevel":"low"}]}]}""");
 
         // Materialize both policy views from the same trusted discovery.
         var (ordinary, trusted) = await fixture.LoadAsync();
         Assert.Equal(1, fixture.Handler.Calls);
-        Assert.Single(fixture.Secrets.Requests);
-        Assert.Equal(SecretProviderTrust.UserOwned, fixture.Secrets.Requests[0].MinimumTrust);
+        Assert.Equal(SecretProviderTrust.UserOwned, Assert.Single(fixture.Secrets.Requests).MinimumTrust);
         Assert.Equal(id, ordinary?.DefaultModelId);
         Assert.Equal(id, trusted?.DefaultModelId);
         Assert.Equal("Repository Claude", Assert.Single(ordinary?.ModelCatalog.Profiles ?? []).Name);
@@ -53,7 +50,7 @@ public sealed class AnthropicCompositionTests
     {
         using var fixture = new Fixture();
         var json = JsonSerializer.Serialize(new ModelProviderCatalogConfiguration { Providers = [Provider("repository")] }, fixture.Registry.CreateSerializerOptions());
-        await File.WriteAllTextAsync(fixture.Paths.RepositoryProviderCatalog, json, TestContext.Current.CancellationToken);
+        fixture.WriteRepository(json);
         await Assert.ThrowsAsync<InvalidOperationException>(fixture.LoadAsync);
         Assert.Empty(fixture.Secrets.Requests);
         Assert.Equal(0, fixture.Handler.Calls);
@@ -81,7 +78,7 @@ public sealed class AnthropicCompositionTests
             }
             ],
         };
-        await fixture.WriteUserAsync(new ModelProviderCatalogConfiguration { Providers = [Provider("primary"), other] });
+        fixture.WriteUser(new ModelProviderCatalogConfiguration { Providers = [Provider("primary"), other] });
         var (ordinary, trusted) = await fixture.LoadAsync();
         Assert.Equal("Existing model", Assert.Single(ordinary?.ModelCatalog.Profiles ?? []).Name);
         Assert.Equal("Existing model", Assert.Single(trusted?.ModelCatalog.Profiles ?? []).Name);
@@ -93,7 +90,7 @@ public sealed class AnthropicCompositionTests
     public async Task DisabledSetupDescriptorDoesNotDiscover()
     {
         using var fixture = new Fixture();
-        await fixture.WriteUserAsync(new ModelProviderCatalogConfiguration { Providers = [Provider("primary") with { Enabled = false }] });
+        fixture.WriteUser(new ModelProviderCatalogConfiguration { Providers = [Provider("primary") with { Enabled = false }] });
         var (ordinary, trusted) = await fixture.LoadAsync();
         Assert.Empty(ordinary?.ModelCatalog.Profiles ?? []);
         Assert.Empty(trusted?.ModelCatalog.Profiles ?? []);
@@ -110,8 +107,8 @@ public sealed class AnthropicCompositionTests
     public async Task RepositoryProviderPolicyIsRejected(string property)
     {
         using var fixture = new Fixture();
-        await fixture.WriteUserAsync(new ModelProviderCatalogConfiguration { Providers = [Provider("primary")] });
-        await File.WriteAllTextAsync(fixture.Paths.RepositoryProviderCatalog, "{\"providers\":[{\"id\":\"primary\"," + property + "}]}", TestContext.Current.CancellationToken);
+        fixture.WriteUser(new ModelProviderCatalogConfiguration { Providers = [Provider("primary")] });
+        fixture.WriteRepository("{\"providers\":[{\"id\":\"primary\"," + property + "}]}");
         await Assert.ThrowsAsync<InvalidOperationException>(fixture.LoadAsync);
     }
 
@@ -120,33 +117,31 @@ public sealed class AnthropicCompositionTests
         return new AnthropicProviderConfiguration { Id = id, Name = "Anthropic " + id, SecretKeyReference = "secrets:models:" + id, Models = [] };
     }
 
-    private sealed class Fixture : IDisposable
+    private sealed class Fixture : IDisposable, IModelProviderCatalogFiles
     {
+        private readonly Dictionary<string, byte[]> _files = [];
         private readonly HttpClient _http;
         private readonly IConfigurationRoot _configuration = new ConfigurationBuilder().Build();
 
         internal Fixture()
         {
-            // macOS temporary directories can traverse /var, an intentional symlink rejected by the cache.
-            Directory = Path.Combine(AppContext.BaseDirectory, "threadsmith-anthropic-composition-" + Guid.NewGuid().ToString("N"));
-            System.IO.Directory.CreateDirectory(Directory);
+            // Only the path identities are needed; each fixture owns its catalog bytes.
+            var directory = AppContext.BaseDirectory;
             Paths = new ConfigurationPaths
             {
-                RepositoryRoot = Directory,
-                MachineConfiguration = Path.Combine(Directory, "machine.json"),
-                UserConfiguration = Path.Combine(Directory, "user-config.json"),
-                RepositoryConfigurationDirectory = Directory,
+                RepositoryRoot = directory,
+                MachineConfiguration = Path.Combine(directory, "machine.json"),
+                UserConfiguration = Path.Combine(directory, "user-config.json"),
+                RepositoryConfigurationDirectory = directory,
                 RepositoryConfigurationDirectoryExistedAtStartup = true,
-                RepositoryConfiguration = Path.Combine(Directory, "repo-config.json"),
-                UserProviderCatalog = Path.Combine(Directory, "user-providers.json"),
-                RepositoryProviderCatalog = Path.Combine(Directory, "repo-providers.json"),
-                SessionConfiguration = Path.Combine(Directory, "session.json"),
-                SecretsConfiguration = Path.Combine(Directory, "secrets.json"),
+                RepositoryConfiguration = Path.Combine(directory, "repo-config.json"),
+                UserProviderCatalog = Path.Combine(directory, "user-providers.json"),
+                RepositoryProviderCatalog = Path.Combine(directory, "repo-providers.json"),
+                SessionConfiguration = Path.Combine(directory, "session.json"),
+                SecretsConfiguration = Path.Combine(directory, "secrets.json"),
             };
             _http = new HttpClient(Handler) { Timeout = Timeout.InfiniteTimeSpan };
         }
-
-        internal string Directory { get; }
 
         internal ConfigurationPaths Paths { get; }
 
@@ -160,17 +155,23 @@ public sealed class AnthropicCompositionTests
         {
             _http.Dispose();
             (_configuration as IDisposable)?.Dispose();
-            System.IO.Directory.Delete(Directory, true);
         }
 
-        internal Task WriteUserAsync(ModelProviderCatalogConfiguration descriptor)
-        {
-            return File.WriteAllTextAsync(Paths.UserProviderCatalog, JsonSerializer.Serialize(descriptor, Registry.CreateSerializerOptions()), TestContext.Current.CancellationToken);
-        }
+        public bool Exists(string path) => _files.ContainsKey(path);
+
+        public long GetLength(string path) => _files[path].Length;
+
+        public byte[] ReadAllBytes(string path) => _files[path];
+
+        internal void WriteUser(ModelProviderCatalogConfiguration descriptor) =>
+            _files[Paths.UserProviderCatalog] = JsonSerializer.SerializeToUtf8Bytes(descriptor, Registry.CreateSerializerOptions());
+
+        internal void WriteRepository(string json) => _files[Paths.RepositoryProviderCatalog] = Encoding.UTF8.GetBytes(json);
 
         internal Task<(EffectiveModelProviderCatalog? Ordinary, EffectiveModelProviderCatalog? Trusted)> LoadAsync()
         {
-            return ModelComposition.LoadCatalogsAsync(_configuration, _configuration, Paths, new OpenAiCompatibleProviderRegistration(), Registry, NullLoggerFactory.Instance, Secrets, _http, null, TestContext.Current.CancellationToken);
+            var storage = new ModelComposition.CatalogStorage(this, null, new FakeTimeProvider());
+            return ModelComposition.LoadCatalogsAsync(_configuration, _configuration, Paths, new OpenAiCompatibleProviderRegistration(), Registry, NullLoggerFactory.Instance, Secrets, _http, null, storage, TestContext.Current.CancellationToken);
         }
     }
 

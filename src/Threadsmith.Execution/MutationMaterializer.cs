@@ -158,6 +158,25 @@ internal sealed class MutationMaterializer
         return path.Replace('\\', '/');
     }
 
+    /// <summary>Uses one endpoint key for authority checks, baseline capture, and materialization.</summary>
+    public static string NormalizeEndpoint(string repositoryPath, string path, bool allowExternalPaths)
+    {
+        var normalized = NormalizePath(path);
+        if (allowExternalPaths)
+        {
+            return NormalizePath(Path.GetRelativePath(repositoryPath, Path.GetFullPath(normalized, repositoryPath)));
+        }
+
+        // Remove redundant separators and dot aliases without resolving prohibited parent or rooted paths.
+        if ((!normalized.Contains("./", StringComparison.Ordinal) && !normalized.Contains("//", StringComparison.Ordinal))
+            || IsMutationPathPolicyViolation(normalized) || normalized.EndsWith('/') || normalized.EndsWith("/.", StringComparison.Ordinal))
+        {
+            return normalized;
+        }
+
+        return string.Join('/', normalized.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(segment => segment != "."));
+    }
+
     /// <summary>Resolves unique exact anchors against the captured source in operation order.</summary>
     public async Task<MutationSet> ResolveTextRangesAsync(
         MutationSet proposal,
@@ -530,21 +549,16 @@ internal sealed class MutationMaterializer
         var mutations = new List<Mutation>(proposal.Mutations.Count);
         foreach (var change in proposal.Mutations)
         {
-            var requestedSource = allowExternalPaths
-                ? NormalizePath(Path.GetRelativePath(baseline.RepositoryPath, Path.GetFullPath(change.RelativePath.Replace('\\', '/'), baseline.RepositoryPath)))
-                : NormalizePath(change.RelativePath);
+            var requestedSource = NormalizeEndpoint(baseline.RepositoryPath, change.RelativePath, allowExternalPaths);
             var mutation = CreateHostOwnedMutation(change with { RelativePath = requestedSource }, baselineFiles);
-            if (allowExternalPaths)
+            if (mutation.DestinationRelativePath is { } destinationPath)
             {
-                mutation = mutation with
-                {
-                    DestinationRelativePath = mutation.DestinationRelativePath is { } destinationPath
-                        ? NormalizePath(Path.GetRelativePath(baseline.RepositoryPath, Path.GetFullPath(destinationPath.Replace('\\', '/'), baseline.RepositoryPath)))
-                        : null,
-                    ProjectFilePath = mutation.ProjectFilePath is { } projectPath
-                        ? NormalizePath(Path.GetRelativePath(baseline.RepositoryPath, Path.GetFullPath(projectPath.Replace('\\', '/'), baseline.RepositoryPath)))
-                        : null,
-                };
+                mutation = mutation with { DestinationRelativePath = NormalizeEndpoint(baseline.RepositoryPath, destinationPath, allowExternalPaths) };
+            }
+
+            if (allowExternalPaths && mutation.ProjectFilePath is { } projectPath)
+            {
+                mutation = mutation with { ProjectFilePath = NormalizeEndpoint(baseline.RepositoryPath, projectPath, allowExternalPaths) };
             }
 
             if (mutation.Type != MutationType.CreateFile

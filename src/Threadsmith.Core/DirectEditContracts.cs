@@ -21,6 +21,10 @@ public sealed record ApplySourceEditCommand(
     /// </summary>
     [JsonIgnore]
     public IReadOnlyDictionary<string, string>? ObservedFileHashes { get; init; }
+
+    /// <summary>Whether a shared-workspace child must have observed each existing explicitly named edit source.</summary>
+    [JsonIgnore]
+    public bool RequireCurrentFileObservation { get; init; }
 }
 
 /// <summary>Immutable host-owned repository mutation ceiling; an empty root set denies every endpoint.</summary>
@@ -82,6 +86,10 @@ public sealed record SourceEditReceipt(
 
     /// <summary>Original changed-file count when transport omits paths.</summary>
     public int? OriginalChangedFileCount { get; init; }
+
+    /// <summary>Safe repository-relative path used to compact a verified non-write recovery instruction; omitted from model JSON.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryPath { get; init; }
 
     /// <summary>Host-only verified endpoint identities of an applied edit, without candidate bytes; never model-visible or persisted.</summary>
     [JsonIgnore]

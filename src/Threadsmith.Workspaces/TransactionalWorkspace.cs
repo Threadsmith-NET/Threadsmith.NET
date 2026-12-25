@@ -604,7 +604,9 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         MutationTransactionPoint.BeforeBaselineRemoval,
                         file.RelativePath,
                         cancellationToken);
-                    await VerifyCurrentIdentityAsync(file.RelativePath, file.Original?.Sha256, cancellationToken);
+
+                    // A mismatch is a proven rejection only until the first target has been modified.
+                    await VerifyCurrentIdentityAsync(file.RelativePath, file.Original?.Sha256, ownedEndpoints.Count == 0 ? mutationSetId : null, cancellationToken);
                     _mutationApprovalPolicy.ValidatePolicyGeneration(state.SecurityPolicy);
                     File.Delete(ResolveConfinedPath(file.RelativePath, mustExist: false));
                     ownedEndpoints[file.RelativePath] = null;
@@ -661,6 +663,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         cancellationToken);
                 }
             }
+            catch (WorkspaceConflictException exception) when (ownedEndpoints.Count == 0)
+            {
+                // No target changed. Allow ordinary abandoned-stage cleanup after temporary files are removed.
+                state.CommitAttempted = false;
+                _conflicts.Add(exception.Report.Conflicts.Count);
+                throw;
+            }
             catch (Exception exception)
             {
                 _logger.LogError(
@@ -677,7 +686,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                             MutationTransactionPoint.BeforeCompensationRemoval,
                             file.RelativePath,
                             CancellationToken.None);
-                        await VerifyCurrentIdentityAsync(file.RelativePath, ownedEndpoints[file.RelativePath], CancellationToken.None);
+                        await VerifyCurrentIdentityAsync(file.RelativePath, ownedEndpoints[file.RelativePath], null, CancellationToken.None);
                         File.Delete(ResolveConfinedPath(file.RelativePath, mustExist: false));
                         await _transactionObserver.ObserveAsync(
                             MutationTransactionPoint.AfterCompensationRemoval,
@@ -704,7 +713,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                             MutationTransactionPoint.BeforeCompensationRestore,
                             file.RelativePath,
                             CancellationToken.None);
-                        await VerifyCurrentIdentityAsync(file.RelativePath, ownedEndpoints[file.RelativePath], CancellationToken.None);
+                        await VerifyCurrentIdentityAsync(file.RelativePath, ownedEndpoints[file.RelativePath], null, CancellationToken.None);
                         await File.WriteAllBytesAsync(
                             fullPath,
                             file.Original?.Bytes ?? [],
@@ -947,7 +956,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 foreach (var file in state.Files.Values.Where(item => item.Original is null && item.FinalText is not null))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    await VerifyCurrentIdentityAsync(file.RelativePath, file.FinalSha256, cancellationToken);
+                    await VerifyCurrentIdentityAsync(file.RelativePath, file.FinalSha256, null, cancellationToken);
                     File.Delete(ResolveConfinedPath(file.RelativePath, mustExist: false));
                     removedEndpoints.Add(file.RelativePath);
                     restored.Add(file.RelativePath);
@@ -963,6 +972,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     await VerifyCurrentIdentityAsync(
                         file.RelativePath,
                         removedEndpoints.Contains(file.RelativePath) ? null : file.FinalSha256,
+                        null,
                         cancellationToken);
                     await File.WriteAllBytesAsync(
                         fullPath,
@@ -1265,6 +1275,23 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 },
                 cancellationToken);
         }
+    }
+
+    /// <summary>Only a mismatch before any target modification proves the edit was not applied.</summary>
+    internal static void VerifyTargetIdentity(string relativePath, string? expectedHash, string? actualHash, MutationSetId? untouchedCommit)
+    {
+        if (HashesEqual(actualHash, expectedHash))
+        {
+            return;
+        }
+
+        var reason = $"Mutation target '{relativePath}' changed outside this transaction; its current bytes were preserved.";
+        if (untouchedCommit is { } id)
+        {
+            throw new WorkspaceConflictException(new ConflictReport(id, [new(null, relativePath, reason)]));
+        }
+
+        throw new IOException(reason);
     }
 
     /// <summary>Limits concurrent recovery capture to the measured large-batch workload.</summary>
@@ -2304,14 +2331,11 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         return FileExistsAsSpecified(fullPath) ? await HashFileAsync(fullPath, cancellationToken) : null;
     }
 
-    private async Task VerifyCurrentIdentityAsync(string relativePath, string? expectedHash, CancellationToken cancellationToken)
+    private async Task VerifyCurrentIdentityAsync(string relativePath, string? expectedHash, MutationSetId? untouchedCommit, CancellationToken cancellationToken)
     {
         var fullPath = ResolveConfinedPath(relativePath, mustExist: false);
         var actualHash = File.Exists(fullPath) ? await HashFileAsync(fullPath, cancellationToken) : null;
-        if (!HashesEqual(actualHash, expectedHash))
-        {
-            throw new IOException($"Mutation target '{relativePath}' changed outside this transaction; its current bytes were preserved.");
-        }
+        VerifyTargetIdentity(relativePath, expectedHash, actualHash, untouchedCommit);
     }
 
     private static bool HashesEqual(string? left, string? right)

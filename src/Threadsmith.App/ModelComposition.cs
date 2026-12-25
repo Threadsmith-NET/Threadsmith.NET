@@ -96,7 +96,10 @@ internal static class ModelComposition
             var codexRegistration = new OpenAiCodexProviderRegistration { RequestPriorityTier = requestPriorityTier };
             var anthropicRegistration = new AnthropicProviderRegistration();
             var registry = new ModelProviderRegistry([openAiRegistration, codexRegistration, anthropicRegistration, new OpenRouterProviderRegistration()]);
-            var (effectiveCatalog, trustedCatalog) = await progress.RunAsync("models.catalogs", "Model configuration and catalogs", token => LoadCatalogsAsync(configuration, trustedConfiguration, paths, openAiRegistration, registry, loggerFactory, secretResolver, httpClient, progress, token), cancellationToken).ConfigureAwait(false);
+            var userDirectory = Path.GetDirectoryName(paths.UserConfiguration)
+                ?? throw new InvalidOperationException("The user configuration path has no parent directory.");
+            var storage = new CatalogStorage(ModelProviderConfigurationLoader.LocalFiles, userDirectory, TimeProvider.System);
+            var (effectiveCatalog, trustedCatalog) = await progress.RunAsync("models.catalogs", "Model configuration and catalogs", token => LoadCatalogsAsync(configuration, trustedConfiguration, paths, openAiRegistration, registry, loggerFactory, secretResolver, httpClient, progress, storage, token), cancellationToken).ConfigureAwait(false);
             if (effectiveCatalog?.Configuration.Providers.Any(
                 provider => provider is OpenAiCodexProviderConfiguration) == true)
             {
@@ -105,8 +108,6 @@ internal static class ModelComposition
             }
 
             // Bound optional Codex credential acquisition and read its user-owned catalog cache.
-            var userDirectory = Path.GetDirectoryName(paths.UserConfiguration)
-                ?? throw new InvalidOperationException("The user configuration path has no parent directory.");
             codexOAuth = new OpenAiCodexOAuthManager(
                 httpClient,
                 Path.Combine(userDirectory, "credentials", "openai-codex.json"));
@@ -564,12 +565,13 @@ internal static class ModelComposition
         ISecretResolver secrets,
         HttpClient httpClient,
         SemanticStartupProgress? startupProgress,
+        CatalogStorage storage,
         CancellationToken cancellationToken)
     {
         // Validate trusted catalog limits and preserve the legacy path when no catalog files exist.
         var catalogLimits = trustedConfiguration.GetSection("model:catalogLimits").Get<ModelProviderCatalogLimits>(options => options.ErrorOnUnknownConfiguration = true) ?? new();
         catalogLimits.Validate();
-        var hasCatalog = File.Exists(paths.UserProviderCatalog) || File.Exists(paths.RepositoryProviderCatalog);
+        var hasCatalog = storage.Files.Exists(paths.UserProviderCatalog) || storage.Files.Exists(paths.RepositoryProviderCatalog);
         if (!hasCatalog)
         {
             return (LoadEffectiveCatalog(configuration, trustedConfiguration, paths, openAiRegistration, registry, loggerFactory),
@@ -580,13 +582,12 @@ internal static class ModelComposition
         OpenAiCompatibleProviderRegistration.EnsureConfigurationIsUnambiguous(
             hasCatalog, configuration.GetSection("model:profiles").GetChildren().Any());
         var descriptor = ModelProviderConfigurationLoader.LoadDescriptor(
+            storage.Files,
             Path.GetFullPath(paths.UserProviderCatalog),
             Path.GetFullPath(paths.RepositoryProviderCatalog),
             registry,
             limits: catalogLimits,
             includeRepository: false);
-        var directory = Path.GetDirectoryName(paths.UserConfiguration)
-            ?? throw new InvalidOperationException("User configuration directory is missing.");
 
         // Hydrate user-owned Anthropic discovery while retaining other provider definitions unchanged.
         var providers = new List<ModelProviderConfiguration>(descriptor.Providers.Count);
@@ -604,8 +605,9 @@ internal static class ModelComposition
                 anthropic,
                 (reference, token) => ResolveModelSecretAsync(secrets, reference, SecretProviderTrust.UserOwned, token),
                 httpClient,
-                directory,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                storage.CacheDirectory,
+                storage.TimeProvider,
+                cancellationToken).ConfigureAwait(false);
             if (!anthropic.Enabled)
             {
                 providerProgress?.Skip();
@@ -634,7 +636,7 @@ internal static class ModelComposition
         // Apply repository narrowing only after trusted discovery definitions are fully hydrated.
         var trustedDescriptor = descriptor with { Providers = providers.AsReadOnly() };
         var ordinaryDescriptor = ModelProviderConfigurationLoader.ApplyRepositoryOverrides(
-            trustedDescriptor, Path.GetFullPath(paths.RepositoryProviderCatalog), registry, catalogLimits);
+            storage.Files, trustedDescriptor, Path.GetFullPath(paths.RepositoryProviderCatalog), registry, catalogLimits);
         var trustedAnthropic = providers.OfType<AnthropicProviderConfiguration>()
             .ToDictionary(provider => provider.Id, StringComparer.OrdinalIgnoreCase);
         var ordinaryProviders = new List<ModelProviderConfiguration>(ordinaryDescriptor.Providers.Count);
@@ -667,6 +669,9 @@ internal static class ModelComposition
             limits: catalogLimits);
         return (ordinary, trusted);
     }
+
+    /// <summary>Supplies the catalog file source, optional metadata cache location and discovery clock.</summary>
+    internal sealed record CatalogStorage(IModelProviderCatalogFiles Files, string? CacheDirectory, TimeProvider TimeProvider);
 
     /// <summary>Reads the trusted opt-in to priority processing for native Codex requests.</summary>
     internal static bool LoadCodexPriorityTier(IConfiguration trustedConfiguration)

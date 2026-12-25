@@ -82,6 +82,9 @@ internal static class SemanticLoadMetrics
     /// <summary>Gets exact candidate solutions reused by authoritative source publication.</summary>
     internal static Counter<long> EditCandidatePromotions { get; } = _meter.CreateCounter<long>("threadsmith.semantic.edit.candidate_promotions");
 
+    /// <summary>Gets semantic exploration duration by fixed phase, excluding host and model overhead.</summary>
+    internal static Histogram<double> ExplorationDuration { get; } = _meter.CreateHistogram<double>("threadsmith.semantic.explore.duration", "ms");
+
     /// <summary>Records one terminal semantic load without repository-specific tags.</summary>
     public static void Record(
         string mode,

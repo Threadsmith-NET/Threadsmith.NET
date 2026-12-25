@@ -56,6 +56,26 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
         _cancellationBackstop = cancellationBackstop;
     }
 
+    /// <summary>Initializes a new instance of the <see cref="SemanticEngineRegistry"/> class with an immutable in-memory snapshot.</summary>
+    internal SemanticEngineRegistry(
+        IDomainEventStream events,
+        ILoggerFactory loggerFactory,
+        IPromptLoader prompts,
+        WorkspaceId workspaceId,
+        Microsoft.CodeAnalysis.Solution solution,
+        TimeProvider timeProvider)
+        : this(events, loggerFactory, prompts, timeProvider: timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(solution);
+        _engines[workspaceId] = new SemanticEngine(
+            events,
+            loggerFactory.CreateLogger<SemanticEngine>(),
+            prompts,
+            new SemanticPreparationLimits(),
+            timeProvider: timeProvider,
+            initialSolution: solution);
+    }
+
     /// <summary>Loads semantic state into the engine owned by the request workspace.</summary>
     public Task<SemanticLoadResult> LoadAsync(
         SemanticLoadRequest request,

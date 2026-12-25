@@ -165,6 +165,9 @@ public sealed record CodeExploreOptions
     /// <summary>Operational MaximumEmbeddedQueryCharacters allowance; zero disables this cap.</summary>
     public int MaximumEmbeddedQueryCharacters { get; init; } = 240;
 
+    /// <summary>Unseen lines allowed between exact continuation ranges. Zero joins only adjacent or overlapping ranges.</summary>
+    public int ContinuationMergeGapLines { get; init; } = 2;
+
     /// <summary>Operational MaximumMetadataReservationCharacters allowance; zero disables this cap.</summary>
     public int MaximumMetadataReservationCharacters { get; init; } = 4096;
 
@@ -284,6 +287,7 @@ public sealed record CodeExploreOptions
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumCursorCharacters);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumCursorPayloadBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumEmbeddedQueryCharacters);
+        ArgumentOutOfRangeException.ThrowIfNegative(ContinuationMergeGapLines);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumMetadataReservationCharacters);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumPrefixKeysPerTerm);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumFuzzyNames);

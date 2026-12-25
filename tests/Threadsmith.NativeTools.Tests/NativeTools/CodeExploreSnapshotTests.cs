@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Threadsmith.Core;
 using Threadsmith.DotNet;
 using Threadsmith.Execution;
+using Threadsmith.Tools;
 using Xunit;
 
 public sealed class CodeExploreSnapshotTests
@@ -19,6 +20,255 @@ public sealed class CodeExploreSnapshotTests
     public CodeExploreSnapshotTests(ITestOutputHelper output)
     {
         _output = output;
+    }
+
+    [Theory]
+    [InlineData("How does code_explore handle a query from the tool entry point to C# exploration and result assembly?", "CodeExplore")]
+    [InlineData("How does code explore handle a query from the tool entry point to C# exploration and result assembly?", "CodeExplore")]
+    [InlineData("How does invoice lookup process a query from the service entry point to result assembly?", "InvoiceLookup")]
+    public async Task BehavioralFlowReservesSameFileExecutableSource(string query, string subject)
+    {
+        // Arrange: either operation alone can exhaust the file allowance. Helpers share the vocabulary.
+        var padding = string.Join('\n', Enumerable.Repeat("        // " + new string('x', 90), 24));
+        var text = $$"""
+            namespace Example;
+            public static class {{subject}}Tool
+            {
+                public static void ExecuteAsync() => ExecuteAsync(1);
+                public static void ExecuteAsync(int query) => Service.Query{{subject}}Async();
+            }
+            public static class Service
+            {
+                public const string ToolGeneratedCodeQueryResultHeader = "not an operation";
+                private static void RenderEntry() { }
+                private static void Create{{subject}}CatalogEntry() { }
+                public static void Query{{subject}}Async()
+                {
+                    Query{{subject}}SnapshotAsync();
+            {{padding}}
+                }
+                private static void Query{{subject}}SnapshotAsync()
+                {
+                    AssembleResult();
+            {{padding}}
+                }
+                private static void AssembleResult() { }
+            }
+            """;
+        await using var fixture = new SnapshotFixture(text);
+        var request = new CodeExploreRequest
+        {
+            Query = query,
+            AssociatedArtifacts = CodeExploreAssociatedArtifactsMode.Disabled,
+            Limits = new CodeExploreLimits { MaximumFiles = 3, MaximumPerFileSourceCharacters = 1_600 },
+        };
+
+        // Act: no supplied anchors or precomputed candidates.
+        var result = await fixture.QueryAsync(request);
+        var source = string.Join('\n', result.FileSections.SelectMany(section => section.Source.NumberedLines));
+
+        // Assert: the actual methods, not merely a call site or a candidate summary, must be visible.
+        Assert.Equal(CodeExploreMode.Flow, result.RequestedMode);
+        Assert.NotNull(result.Flow);
+        Assert.Contains(result.Flow.Edges, edge => edge.CallerSymbolId.Contains($"Query{subject}Async", StringComparison.Ordinal)
+            && edge.CalleeSymbolId.Contains($"Query{subject}SnapshotAsync", StringComparison.Ordinal));
+        Assert.Contains("public static void ExecuteAsync", source, StringComparison.Ordinal);
+        Assert.Contains($"public static void Query{subject}Async", source, StringComparison.Ordinal);
+        Assert.Contains($"private static void Query{subject}SnapshotAsync", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("ToolGeneratedCodeQueryResultHeader", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("RenderEntry", source, StringComparison.Ordinal);
+        Assert.NotNull(result.Allocation);
+        Assert.InRange(result.Allocation.SpentSourceCharacters, 1, request.Limits.MaximumPerFileSourceCharacters);
+        Assert.True(result.ContinuationTargets.Count >= 2);
+        Assert.Equal(1, fixture.Reader.Reads);
+    }
+
+    [Theory]
+    [InlineData("How does code_explore handle a query from the tool entry point to C# exploration and result assembly?")]
+    [InlineData("How does code_explore process a query?")]
+    [InlineData("How does code explore process a query?")]
+    public async Task BehavioralQuestionShowsOperationsAcrossInterfaceBoundary(string query)
+    {
+        // Arrange: dispatch through an interface alongside related wrappers and unrelated vocabulary.
+        const string tool = """
+            namespace Example;
+            public interface IQueryService { void QueryCodeExploreAsync(); }
+            public sealed class CodeExploreTool
+            {
+                public void ExecuteAsync(IQueryService service) => ExecuteAsync(service, 1);
+                public void ExecuteAsync(IQueryService service, int count) => service.QueryCodeExploreAsync();
+            }
+            """;
+        var padding = string.Join('\n', Enumerable.Repeat("        // " + new string('x', 90), 80));
+        var service = $$"""
+            namespace Example;
+            public sealed class QueryService : IQueryService
+            {
+                private static void CreateCodeExploreCatalogEntry() { }
+                public void QueryCodeExploreAsync()
+                {
+                    QueryCodeExploreSnapshotAsync();
+            {{padding}}
+                }
+                internal void QueryCodeExploreSnapshotAsync()
+                {
+                    var found = DiscoverNaturalLanguageCodeExploreAsync();
+                    if (!found) { CreateUnanchoredCodeExploreResult(); }
+            {{padding}}
+                }
+                private void CreateUnanchoredCodeExploreResult()
+                {
+                    var reason = "no matches";
+            {{padding}}
+                }
+                private bool DiscoverNaturalLanguageCodeExploreAsync()
+                {
+                    var candidates = new[] { "executable evidence" };
+                    return candidates.Length != 0;
+            {{padding}}
+                }
+            }
+            """;
+        const string formatting = """
+            namespace Example;
+            public sealed class CodeExploreOutputFormattingTool
+            {
+                public void ExecuteAsync(CodeExploreTool tool, IQueryService service) => tool.ExecuteAsync(service);
+            }
+            public sealed class CodeExploreOutputOptions
+            {
+                public void HandleQueryResult() { }
+            }
+            """;
+        const string noise = """
+            namespace Example;
+            public static class QueryResultAssembly
+            {
+                public const string ToolGeneratedCodeQueryResultHeader = "unrelated";
+                public static void RenderEntry() { }
+                public static void AddStandingPreference() { }
+            }
+            """;
+        await using var fixture = new SnapshotFixture(tool, new Dictionary<string, string>
+        {
+            ["QueryService.cs"] = service,
+            ["CodeExploreOutputFormattingTool.cs"] = formatting,
+            ["PromptNames.cs"] = noise,
+        });
+        var input = new CodeExploreInput { Query = query, MaxFiles = 3, Concepts = ["roslyn", "retrieval"] };
+        var adapter = new CodeExploreOutputFormattingTool(
+            new CodeExploreTool(fixture, TestPromptLoader.Instance),
+            new CodeExploreOutputOptions(),
+            TestPromptLoader.Instance);
+
+        // Act: use public request derivation, adaptive limits, confinement and the actual output decorator.
+        var execution = await adapter.ExecuteAsync(input, fixture.CreateContext(), TestContext.Current.CancellationToken);
+        var result = Assert.IsType<CodeExploreResult>(execution.Value);
+        var markdown = Assert.IsType<string>(execution.ModelResultContent);
+
+        // Assert: actual dispatch, orchestration and the downstream implementation survive the display budget.
+        Assert.Contains("=> service.QueryCodeExploreAsync();", markdown, StringComparison.Ordinal);
+        Assert.Contains("public void QueryCodeExploreAsync()", markdown, StringComparison.Ordinal);
+        Assert.Contains("internal void QueryCodeExploreSnapshotAsync()", markdown, StringComparison.Ordinal);
+        Assert.Contains("var found = DiscoverNaturalLanguageCodeExploreAsync();", markdown, StringComparison.Ordinal);
+        Assert.Contains("var candidates = new[] { \"executable evidence\" };", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("ToolGeneratedCodeQueryResultHeader", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("RenderEntry", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("AddStandingPreference", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("Omitted; shown range", markdown, StringComparison.Ordinal);
+        Assert.NotNull(result.EffectiveMaximumMarkdownBytes);
+        Assert.InRange(Encoding.UTF8.GetByteCount(markdown), 1, Math.Min(25_000, result.EffectiveMaximumMarkdownBytes.Value));
+    }
+
+    [Fact]
+    public async Task SmallSourceBudgetPreservesExecutableLinesBeforeMetadata()
+    {
+        // Arrange: the ordinary metadata estimate alone exceeds this entire source budget.
+        const string text = """
+            namespace Example;
+            public static class InvoiceLookupTool
+            {
+                public static int ExecuteAsync() => QueryInvoiceLookupAsync();
+                private static int QueryInvoiceLookupAsync() => 42;
+            }
+            """;
+        await using var fixture = new SnapshotFixture(text);
+        var request = new CodeExploreRequest
+        {
+            Query = "How does invoice lookup process a query from the service entry point to result assembly?",
+            AssociatedArtifacts = CodeExploreAssociatedArtifactsMode.Disabled,
+            Limits = new CodeExploreLimits { MaximumSourceCharacters = 400 },
+        };
+
+        // Act
+        var result = await fixture.QueryAsync(request);
+
+        // Assert: both operations fit without increasing the effective envelope.
+        var source = string.Join('\n', result.FileSections.SelectMany(section => section.Source.NumberedLines));
+        Assert.Contains("public static int ExecuteAsync()", source, StringComparison.Ordinal);
+        Assert.Contains("private static int QueryInvoiceLookupAsync()", source, StringComparison.Ordinal);
+        Assert.NotNull(result.Allocation);
+        Assert.InRange(result.Allocation.SpentSourceCharacters, 1, request.Limits.MaximumSourceCharacters - result.Allocation.ReservedCharacters);
+    }
+
+    [Theory]
+    [InlineData("code_explore", "CodeExplore", "result assembly", false)]
+    [InlineData("invoice lookup", "InvoiceLookup", "result assembly", true)]
+    [InlineData("invoice lookup", "InvoiceLookup", "ResultAssembly", false)]
+    public async Task PartialProjectSelectionProtectsAllowedEntryPoint(string querySubject, string typeName, string destination, bool disableSummaryCap)
+    {
+        // Arrange: the already prepared project matches more incidental words than the entry point.
+        using var workspace = new AdhocWorkspace();
+        await using var events = new DomainEventStream();
+        await using var registry = new SemanticEngineRegistry(events, NullLoggerFactory.Instance, TestPromptLoader.Instance);
+        var options = disableSummaryCap ? new CodeExploreOptions { MaximumNaturalLanguageCandidateSummaries = 0 } : null;
+        var service = new AdvancedSemanticQueryService(registry, TestPromptLoader.Instance, options);
+        var repository = Path.Combine(Path.GetTempPath(), "threadsmith-code-explore-projects");
+        var solution = workspace.CurrentSolution;
+        var noise = AddProject("Noise", $"class {typeName}ToolEntryPointQueryResultAssembly {{ public void HandleQuery() {{ }} }}");
+
+        // A disabled cap must not overflow the scan calculation and hide projects after document 64.
+        if (disableSummaryCap)
+        {
+            for (var index = 0; index < 64; index++)
+            {
+                var name = $"Noise{index}.cs";
+                solution = solution.AddDocument(DocumentId.CreateNewId(noise), name, SourceText.From(string.Empty), filePath: Path.Combine(repository, name));
+            }
+        }
+
+        // Both targets match the subject but only one is authorized.
+        _ = AddProject("Denied", $"class {typeName}Tool {{ public void ExecuteAsync() {{ }} }}");
+        var entry = AddProject("Entry", $"class {typeName}Tool {{ public void ExecuteAsync() {{ }} }}");
+        var readiness = new CodeExploreReadinessSnapshot(
+            solution,
+            new HashSet<ProjectId> { noise },
+            SemanticConfidenceLevel.PartialCompilation,
+            repository,
+            Path.Combine(repository, "Example.sln"),
+            1,
+            1);
+        var reader = new CountingReader(string.Empty) { PathDecision = path => Path.GetFileName(path) != "Denied.cs" };
+        var request = new CodeExploreRequest
+        {
+            Query = $"How does {querySubject} handle a query from the tool entry point to {destination}?",
+            Limits = new CodeExploreLimits { MaximumAnchors = 1 },
+        };
+
+        // Act: exercise the same syntax-only admission that precedes catalog construction.
+        var projects = await service.DiscoverCodeExploreCandidatesAsync(readiness, request, reader, TestContext.Current.CancellationToken);
+
+        // Assert: no extra preparations or source captures are needed.
+        Assert.Equal(entry, Assert.Single(projects));
+        Assert.Equal(0, reader.Reads);
+
+        ProjectId AddProject(string name, string text)
+        {
+            var id = ProjectId.CreateNewId();
+            solution = solution.AddProject(id, name, name, LanguageNames.CSharp)
+                .AddDocument(DocumentId.CreateNewId(id), name + ".cs", SourceText.From(text), filePath: Path.Combine(repository, name + ".cs"));
+            return id;
+        }
     }
 
     [Fact]
@@ -569,7 +819,7 @@ public sealed class CodeExploreSnapshotTests
         public string Render(string promptFileName, IReadOnlyDictionary<string, string> tokens) => string.Join(' ', tokens.Values);
     }
 
-    private sealed class SnapshotFixture : IAsyncDisposable
+    private sealed class SnapshotFixture : IAsyncDisposable, ICodeExploreService
     {
         private readonly AdhocWorkspace _workspace = new();
         private readonly DomainEventStream _events = new();
@@ -583,11 +833,21 @@ public sealed class CodeExploreSnapshotTests
         private readonly IPromptLoader _prompts;
 
         public SnapshotFixture(string text, params string[] dependentProjectNames)
-            : this(text, TestPromptLoader.Instance, [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)], dependentProjectNames)
+            : this(text, TestPromptLoader.Instance, [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)], null, dependentProjectNames)
         {
         }
 
-        public SnapshotFixture(string text, IPromptLoader prompts, MetadataReference[] references, params string[] dependentProjectNames)
+        public SnapshotFixture(string text, IReadOnlyDictionary<string, string> additionalSources)
+            : this(text, TestPromptLoader.Instance, [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)], additionalSources)
+        {
+        }
+
+        public SnapshotFixture(
+            string text,
+            IPromptLoader prompts,
+            MetadataReference[] references,
+            IReadOnlyDictionary<string, string>? additionalSources = null,
+            params string[] dependentProjectNames)
         {
             _prompts = prompts;
 
@@ -612,6 +872,16 @@ public sealed class CodeExploreSnapshotTests
                 filePath: Path.Combine(_repository, "Source.cs"));
             _compiledProjects = [projectId];
 
+            // Supply the same additional documents to Roslyn and the current-source reader.
+            if (additionalSources is not null)
+            {
+                foreach (var (name, content) in additionalSources)
+                {
+                    solution = solution.AddDocument(DocumentId.CreateNewId(projectId), name, SourceText.From(content), filePath: Path.Combine(_repository, name));
+                    Reader.AdditionalSources.Add(name, content);
+                }
+            }
+
             // Add only project-reference metadata; dependent projects need no source fixture.
             foreach (var name in dependentProjectNames)
             {
@@ -632,7 +902,7 @@ public sealed class CodeExploreSnapshotTests
 
             // A frozen clock prevents nested service defaults from becoming runner-speed limits.
             var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
-            _registry = new SemanticEngineRegistry(_events, NullLoggerFactory.Instance, prompts, timeProvider: clock);
+            _registry = new SemanticEngineRegistry(_events, NullLoggerFactory.Instance, prompts, _workspaceId, _solution, clock);
             _service = new AdvancedSemanticQueryService(_registry, prompts, timeProvider: clock);
         }
 
@@ -641,6 +911,32 @@ public sealed class CodeExploreSnapshotTests
         public CountingReader Reader { get; }
 
         public Task? AbandonedCompletion { get; private set; }
+
+        public ToolExecutionContext CreateContext()
+        {
+            return new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), new ToolInvocationContext
+            {
+                RepositoryPath = _repository,
+                WorkspaceId = _workspaceId,
+                TrustLevel = RepositoryTrustLevel.TrustedBuild,
+                ApprovedRoots = ["."],
+                RequestedBy = nameof(CodeExploreSnapshotTests),
+            });
+        }
+
+        public Task<CodeExploreResult> QueryCodeExploreAsync(
+            Threadsmith.Core.WorkspaceId workspaceId,
+            CodeExploreRequest request,
+            ICodeExploreSourceReader sourceReader,
+            ModelVisibleSourceFrontier? visibleSourceFrontier = null,
+            CancellationToken cancellationToken = default)
+        {
+            // Substitute only the prepared in-memory workspace and its matching current-source reader.
+            Assert.Equal(_workspaceId, workspaceId);
+            Assert.Equal(3, request.Limits.MaximumFiles);
+            Assert.True(request.UseAdaptiveDefaults);
+            return QueryAsync(request, visibleSourceFrontier, cancellationToken: cancellationToken);
+        }
 
         public SemanticEngine CreateEngine(BackstopClock clock)
         {
@@ -684,21 +980,24 @@ public sealed class CodeExploreSnapshotTests
             // Bypass only engine admission; execute the production snapshot query unchanged.
             var owner = cancellationToken == default ? TestContext.Current.CancellationToken : cancellationToken;
             var projectPath = Path.Combine(_repository, "Example.csproj");
+
+            // Catalog discovery runs on the in-memory engine's initial generation; frontier fixtures model generation one.
+            var generation = request.PathAnchors.Count + request.ExactSymbolAnchors.Count + request.SymbolIds.Count == 0 ? 0L : 1L;
             var readiness = new CodeExploreReadinessSnapshot(
                 _solution,
                 _compiledProjects,
                 SemanticConfidenceLevel.FullSemantic,
                 _repository,
                 projectPath,
-                1,
-                1);
+                generation,
+                generation);
             var snapshot = new AdvancedSemanticSnapshot(
                 _solution,
                 _compiledProjects,
                 SemanticConfidenceLevel.FullSemantic,
                 _repository,
                 projectPath,
-                1);
+                generation);
             return _service.QueryCodeExploreSnapshotAsync(
                 _workspaceId,
                 request,
@@ -706,9 +1005,8 @@ public sealed class CodeExploreSnapshotTests
                 frontier,
                 readiness,
                 snapshot,
-                new CodeExploreQueryInterpretation([], [], [], [], [], [], []),
                 engine is null ? RunQueryAsync : RunEngineQueryAsync,
-                generation => Assert.Equal(1, generation),
+                actual => Assert.Equal(generation, actual),
                 deadline,
                 owner);
 
@@ -776,9 +1074,11 @@ public sealed class CodeExploreSnapshotTests
 
         public Dictionary<string, int> PolicyCallsByPath { get; } = new(StringComparer.Ordinal);
 
-        public string Digest => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Text))).ToLowerInvariant();
+        public Dictionary<string, string> AdditionalSources { get; } = new(StringComparer.Ordinal);
 
-        public bool IsCaptureCurrent(CodeExploreSourceText capture) => capture.Text == Text;
+        public string Digest => GetDigest(Text);
+
+        public bool IsCaptureCurrent(CodeExploreSourceText capture) => capture.Text == AdditionalSources.GetValueOrDefault(Path.GetFileName(capture.Path), Text);
 
         public bool IsPathAllowed(string path)
         {
@@ -803,11 +1103,17 @@ public sealed class CodeExploreSnapshotTests
                 throw new UnauthorizedAccessException();
             }
 
-            var bytes = Encoding.UTF8.GetByteCount(Text);
+            var text = AdditionalSources.GetValueOrDefault(Path.GetFileName(path), Text);
+            var bytes = Encoding.UTF8.GetByteCount(text);
             Assert.True(bytes <= maximumBytes);
             Reads++;
             ReadBytes += bytes;
-            return Task.FromResult(new CodeExploreSourceText(path, Text, Digest));
+            return Task.FromResult(new CodeExploreSourceText(path, text, GetDigest(text)));
+        }
+
+        private static string GetDigest(string text)
+        {
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
         }
     }
 }

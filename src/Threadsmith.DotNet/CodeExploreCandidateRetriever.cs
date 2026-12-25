@@ -461,6 +461,9 @@ internal sealed record CodeExploreDeclarationCatalogEntry(
     IReadOnlyList<string> ReferencedTypeNames,
     IReadOnlyList<string> QualifiedNames)
 {
+    /// <summary>Gets whether the declaration supplies executable method source rather than a signature alone.</summary>
+    public bool HasMethodBody { get; init; }
+
     /// <summary>Gets structural evidence for the agent-facing tool capability this declaration belongs to.</summary>
     public CodeExploreToolCapabilityEvidence ToolCapability { get; init; } =
         CodeExploreToolCapabilityEvidence.None;

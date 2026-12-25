@@ -1,1 +1,1 @@
-L{{StartLine}}-L{{EndLine}} omitted because the first line exceeds the source-character budget. If needed to resolve the question, use a targeted read_file range at this anchor; report any remaining read limit.
+L{{StartLine}}-L{{EndLine}} omitted: the remaining source-character budget could not fit a complete line. If needed, use read_file for this range; report any read limit.

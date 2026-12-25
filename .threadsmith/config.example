@@ -532,6 +532,7 @@
       "markdownMaximumContinuationCursors": 3,
       "markdownMaximumNextActions": 8,
       "markdownMaximumOmissions": 12,
+      // Accepted legacy no-op: the duplicate selected-evidence list is no longer rendered.
       "markdownMaximumSelectedEvidenceItems": 8,
       "markdownMaximumSemanticIdentities": 8,
       "maximumMarkdownBytes": 25000,
@@ -546,6 +547,9 @@
       "maximumCursorCharacters": 960,
       "maximumCursorPayloadBytes": 4096,
       "maximumEmbeddedQueryCharacters": 240,
+      // Merge threshold, not a cap. Zero joins only adjacent/overlapping exact ranges.
+      // This value still applies when enforceOperationalLimits is false.
+      "continuationMergeGapLines": 2,
       "maximumMetadataReservationCharacters": 4096,
       "maximumPrefixKeysPerTerm": 32,
       "maximumFuzzyNames": 8,

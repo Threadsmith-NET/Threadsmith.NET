@@ -32,7 +32,9 @@ The child task asset distinguishes its workspace fingerprint from a Git revision
 
 The repository-inspection tool descriptions, semantic-first correction assets, and shared `System-RepositoryInspection.md` direct agents to use the narrowest sufficient operation: direct `read_file` for a known file, relationship-specific semantic tools for known C# declarations and direct relationships, and scoped search or syntax-pattern inspection for local variables and parameters. File inventory, shell execution, delegation, and broad semantic traversal are not substitutes for one known narrow lookup. Parent and child agents receive the same tool-selection, batching, evidence reuse, and completion guidance. Focused `code_explore` is reserved for unfamiliar or cross-cutting C# behavior, unknown discovery, and multi-hop relationships that one targeted semantic operation cannot establish; its returned source ranges count as already read. Re-reading needs a concrete reason. Semantic evidence must match the reviewed revision; another revision requires ref-based evidence. This is retrieval guidance, not an expansion of tool permissions.
 
-The `Tool-code_explore-OmissionsSection.md` `Items` value also includes unresolved requested filenames and permitted ambiguity alternatives, so missing file coverage is visible in the default Markdown output.
+The `Tool-code_explore-OmissionsSection.md` `Items` value also includes unresolved requested filenames and permitted ambiguity alternatives. Sections with no emitted source appear here as compact file/range locations with bounded symbol labels, completeness, and omission reasons. They do not create empty source blocks or claim shown source. Normal source blocks use file/range headings without a duplicate selected-evidence list.
+
+`Tool-code_explore-FileRelevanceSection.md`, `Tool-code_explore-HiddenSelectedEvidenceItems.md`, and `Tool-code_explore-SourceEmpty.md` remain shipped catalog entries with unchanged tokens, but the current Markdown renderer does not use them. Overrides cannot restore these removed renderer calls. Catalog counts remain unchanged. `Tool-code_explore-Guidance-FirstLineBudgetOmission.md` retains `StartLine` and `EndLine`; it describes an allowance that cannot fit a complete line and gives conditional `read_file` recovery guidance.
 
 `Tool-code_explore-ActionFollowContinuation-PartialSource.md`, `Tool-code_explore-Guidance-SourceLineRangeRetry.md`, and `Tool-code_explore-ContinuationRetryQuery.md` describe optional follow-up when omitted evidence is needed to resolve an outstanding question. The tool description and repository-inspection guidance use the same condition. The `Cursor` token remains the exact host-issued replay query, including available file digest and workspace generation.
 
@@ -397,7 +399,7 @@ Built-in tool descriptions plus model-visible tool results, guidance, omissions,
 | `Tool-code_explore-ContinuationRetryQuery.md` | `code_explore` continuation retry-query line. | [`Cursor`](#placeholder-cursor) |
 | `Tool-code_explore-ContinuationsSection.md` | `code_explore` result block for `ContinuationsSection`. | [`Items`](#placeholder-items) |
 | `Tool-code_explore-Description.md` | Advertised description for `code_explore`. | `None` |
-| `Tool-code_explore-FileRelevanceSection.md` | `code_explore` result block for `FileRelevanceSection`. | [`Items`](#placeholder-items) |
+| `Tool-code_explore-FileRelevanceSection.md` | Retained legacy selected-evidence block; unused by the current Markdown renderer. | [`Items`](#placeholder-items) |
 | `Tool-code_explore-FlowBoundary.md` | `code_explore` flow-boundary result line. | [`BoundaryKind`](#placeholder-boundarykind), [`Symbol`](#placeholder-symbol), [`Reason`](#placeholder-reason) |
 | `Tool-code_explore-FlowEdge.md` | `code_explore` flow-edge result line without a call site. | [`Caller`](#placeholder-caller), [`Callee`](#placeholder-callee), [`DispatchKind`](#placeholder-dispatchkind), [`Proof`](#placeholder-proof) |
 | `Tool-code_explore-FlowEdgeWithCallSite.md` | `code_explore` flow-edge result line with a call site. | [`Caller`](#placeholder-caller), [`Callee`](#placeholder-callee), [`DispatchKind`](#placeholder-dispatchkind), [`CallSiteFile`](#placeholder-callsitefile), [`CallSiteRange`](#placeholder-callsiterange), [`Proof`](#placeholder-proof) |
@@ -438,7 +440,7 @@ Built-in tool descriptions plus model-visible tool results, guidance, omissions,
 | `Tool-code_explore-HiddenImpactItems.md` | `code_explore` hidden-impact count line. | [`Count`](#placeholder-count), [`PluralSuffix`](#placeholder-pluralsuffix) |
 | `Tool-code_explore-HiddenNextActions.md` | `code_explore` hidden-next-action count line. | [`Count`](#placeholder-count), [`PluralSuffix`](#placeholder-pluralsuffix) |
 | `Tool-code_explore-HiddenOmissions.md` | `code_explore` hidden-omission count line. | [`Count`](#placeholder-count), [`PluralSuffix`](#placeholder-pluralsuffix) |
-| `Tool-code_explore-HiddenSelectedEvidenceItems.md` | `code_explore` hidden-selected-evidence count line. | [`Count`](#placeholder-count), [`PluralSuffix`](#placeholder-pluralsuffix) |
+| `Tool-code_explore-HiddenSelectedEvidenceItems.md` | Retained legacy selected-evidence count; unused by the current Markdown renderer. | [`Count`](#placeholder-count), [`PluralSuffix`](#placeholder-pluralsuffix) |
 | `Tool-code_explore-MarkdownArtifactContinuationReason.md` | `code_explore` Markdown artifact-continuation reason. | `None` |
 | `Tool-code_explore-MarkdownAssociatedArtifactOmission.md` | `code_explore` Markdown artifact-omission reason. | `None` |
 | `Tool-code_explore-MarkdownSourceOmissionReason.md` | `code_explore` Markdown source-omission reason. | `None` |
@@ -451,7 +453,7 @@ Built-in tool descriptions plus model-visible tool results, guidance, omissions,
 | `Tool-code_explore-SourceBudgetNotShownReason.md` | `code_explore` model-budget not-shown guidance. | `None` |
 | `Tool-code_explore-SourceBudgetRelevanceSuffix.md` | `code_explore` model-budget file-relevance guidance suffix. | `None` |
 | `Tool-code_explore-SourceClassification.md` | `code_explore` source-classification result line. | [`Classifications`](#placeholder-classifications) |
-| `Tool-code_explore-SourceEmpty.md` | `code_explore` empty-source result line. | `None` |
+| `Tool-code_explore-SourceEmpty.md` | Retained legacy empty-source line; unused by the current Markdown renderer. | `None` |
 | `Tool-code_explore-SourceGuaranteeBackReference.md` | `code_explore` source-guarantee guidance for `BackReference`. | [`FilePath`](#placeholder-filepath), [`SourceRange`](#placeholder-sourcerange), [`HolderId`](#placeholder-holderid), [`ToolCallId`](#placeholder-toolcallid) |
 | `Tool-code_explore-SourceGuaranteeDrifted.md` | `code_explore` source-guarantee guidance for `Drifted`. | [`FilePath`](#placeholder-filepath), [`SourceRange`](#placeholder-sourcerange) |
 | `Tool-code_explore-SourceGuaranteeOmitted.md` | `code_explore` source-guarantee guidance for `Omitted`. | [`FilePath`](#placeholder-filepath), [`SourceRange`](#placeholder-sourcerange) |

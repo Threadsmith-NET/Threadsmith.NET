@@ -11,6 +11,23 @@ public static class CodeExploreQueryIntentPolicy
         ["call", "called", "calls", "delegate", "delegated", "delegates", "dispatch", "dispatched", "dispatches", "invoke", "invoked", "invokes"],
         StringComparer.Ordinal);
 
+    private static readonly HashSet<string> _behavioralFlowTerms = new(
+        [
+            "handle", "handled", "handles", "handling", "process", "processed", "processes", "processing",
+            "reach", "reached", "reaches", "reaching", "propagate", "propagated", "propagates", "propagating",
+            "pass", "passed", "passes", "passing", "travel", "traveled", "travelled", "traveling", "travelling", "travels",
+        ],
+        StringComparer.Ordinal);
+
+    private static readonly HashSet<string> _behavioralFlowExclusionTerms = new(
+        [
+            "can", "could", "capable", "capability", "capabilities",
+            "convert", "converted", "converts", "converting", "conversion", "conversions",
+            "migrate", "migrated", "migrates", "migrating", "migration", "migrations",
+            "translate", "translated", "translates", "translating", "translation", "translations",
+        ],
+        StringComparer.Ordinal);
+
     private static readonly HashSet<string> CapabilityComparisonTerms = new(
         ["choose", "choosing", "comparison", "difference", "differences", "should", "versus", "vs", "when"],
         StringComparer.Ordinal);
@@ -64,7 +81,8 @@ public static class CodeExploreQueryIntentPolicy
         {
             detectedIntent = CodeExploreRelationshipIntent.Impact;
         }
-        else if (TryMatchInvocationFlow(terms, consumedTerms))
+        else if (TryMatchDirectionalBehaviorFlow(terms, consumedTerms)
+            || TryMatchInvocationFlow(terms, consumedTerms))
         {
             detectedIntent = CodeExploreRelationshipIntent.Flow;
         }
@@ -197,19 +215,62 @@ public static class CodeExploreQueryIntentPolicy
         return true;
     }
 
+    private static bool TryMatchDirectionalBehaviorFlow(
+        IReadOnlyList<string> terms,
+        HashSet<string> consumedTerms)
+    {
+        // Require a behavior question, not a conversion, migration, capability, or tool-choice request.
+        var hasBehaviorQuestion = terms.Contains("how", StringComparer.Ordinal)
+            || ContainsSequence(terms, "what", "happens");
+        if (!hasBehaviorQuestion
+            || terms.Any(_behavioralFlowExclusionTerms.Contains)
+            || HasCapabilityOrToolChoiceSyntax(terms))
+        {
+            return false;
+        }
+
+        // Find a behavior verb followed by an ordered route with a nonempty source and destination.
+        var behaviorIndex = -1;
+        var routeStartIndex = -1;
+        for (var index = 0; index < terms.Count - 1; index++)
+        {
+            if (behaviorIndex < 0 && _behavioralFlowTerms.Contains(terms[index]))
+            {
+                behaviorIndex = index;
+                continue;
+            }
+
+            if (behaviorIndex < 0 || terms[index + 1] is "from" or "through" or "to")
+            {
+                continue;
+            }
+
+            if (routeStartIndex >= 0 && index > routeStartIndex + 1 && terms[index] is "to" or "through")
+            {
+                consumedTerms.Add(terms[behaviorIndex]);
+                consumedTerms.Add(terms[routeStartIndex]);
+                consumedTerms.Add(terms[index]);
+                return true;
+            }
+
+            if (terms[index] is "from" or "through")
+            {
+                routeStartIndex = index;
+            }
+        }
+
+        return false;
+    }
+
     private static bool TryMatchInvocationFlow(
         IReadOnlyList<string> terms,
         HashSet<string> consumedTerms)
     {
         var hasInvocationTerm = terms.Any(InvocationTerms.Contains);
-        var hasComparisonTerm = terms.Any(CapabilityComparisonTerms.Contains);
-        var hasFirstPersonSubject = terms.Any(term => term is "i" or "me" or "my" or "our" or "us" or "we");
         var hasRelationshipSyntax = terms.Any(term => term is "where" or "what" or "which" or "who" or "do" or "does");
         if (!hasInvocationTerm
             || !hasRelationshipSyntax
-            || hasComparisonTerm
-            || hasFirstPersonSubject
-            || HasToolChoiceSyntax(terms))
+            || HasCapabilityOrToolChoiceSyntax(terms))
         {
             return false;
         }
@@ -243,6 +304,13 @@ public static class CodeExploreQueryIntentPolicy
         {
             AddPresentTerms(terms, DependencyScopeTerms, consumedTerms);
         }
+    }
+
+    private static bool HasCapabilityOrToolChoiceSyntax(IReadOnlyList<string> terms)
+    {
+        return terms.Any(CapabilityComparisonTerms.Contains)
+            || terms.Any(term => term is "i" or "me" or "my" or "our" or "us" or "we")
+            || HasToolChoiceSyntax(terms);
     }
 
     private static bool HasToolChoiceSyntax(IReadOnlyList<string> terms)

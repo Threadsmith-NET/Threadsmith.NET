@@ -279,8 +279,7 @@ internal sealed class CodeExploreMarkdownRenderer
         if (Encoding.UTF8.GetByteCount(markdown) > contentMaximumBytes
             && projected.FileSections.Count > 0)
         {
-            projected = FitSourceSections(projected, query, contentMaximumBytes);
-            markdown = RenderWithCompactContinuationFooter(projected, query);
+            (projected, markdown) = FitSourceSections(projected, query, contentMaximumBytes);
         }
 
         var boundedContent = Encoding.UTF8.GetByteCount(markdown) > contentMaximumBytes
@@ -313,32 +312,38 @@ internal sealed class CodeExploreMarkdownRenderer
         return modelMaximumBytes is > 0 ? Math.Min(maximumBytes, modelMaximumBytes.Value) : maximumBytes;
     }
 
-    private CodeExploreResult FitSourceSections(
+    private (CodeExploreResult Result, string Markdown) FitSourceSections(
         CodeExploreResult result,
         string? query,
         int maximumBytes)
     {
-        var sections = result.FileSections.ToArray();
+        // Drop empty location metadata before reducing the ranked source prefix.
+        var sections = result.FileSections.OrderByDescending(section => section.Source.NumberedLines.Count > 0).ToArray();
+        var separator = Environment.NewLine + Environment.NewLine;
+        var separatorBytes = Encoding.UTF8.GetByteCount(separator);
         for (var retainedCount = sections.Length; retainedCount >= 1; retainedCount--)
         {
             var candidate = retainedCount == sections.Length
                 ? result
                 : ProjectSourceSectionPrefix(result, sections, retainedCount);
-            if (FitsWithCompactContinuationFooter(candidate, query, maximumBytes))
+            var body = RenderUnbounded(RemoveContinuationTargets(candidate), query).TrimEnd();
+            var remaining = maximumBytes - Encoding.UTF8.GetByteCount(body);
+            if (remaining < 0)
             {
-                return candidate;
+                continue;
+            }
+
+            // Shorten the follow-up list before dropping useful source. Keep a detailed retry if one is needed.
+            var footer = CreateBoundedContinuationMarkdown(candidate, query, remaining - separatorBytes, requireDetails: true);
+            if (footer is not null)
+            {
+                return (candidate, CombineMarkdownBodyAndContinuations(body, footer, separator));
             }
         }
 
-        return ProjectSourceSectionPrefix(result, sections, 0);
-    }
-
-    private bool FitsWithCompactContinuationFooter(
-        CodeExploreResult result,
-        string? query,
-        int maximumBytes)
-    {
-        return Encoding.UTF8.GetByteCount(RenderWithCompactContinuationFooter(result, query)) <= maximumBytes;
+        // No complete section fits with recovery. Leave the final requested-evidence fallback intact.
+        var withoutSource = ProjectSourceSectionPrefix(result, sections, 0);
+        return (withoutSource, RenderUnbounded(withoutSource, query));
     }
 
     private CodeExploreResult ProjectSourceSectionPrefix(
@@ -347,21 +352,13 @@ internal sealed class CodeExploreMarkdownRenderer
         int retainedCount)
     {
         var retained = sections.Take(retainedCount).ToArray();
-        var removedSectionContinuations = sections.Skip(retainedCount).Select(section => new CodeExploreContinuationTarget(
-                CodeExploreAnchorKind.Path,
-                section.FilePath,
-                section.FilePath,
-                section.Source.Range.StartLine,
-                section.Source.Range.EndLine,
-                false,
-                CodeExplorePathSelectionMode.ExactLineRange,
-                section.Source.FileSha256,
-                result.WorkspaceGeneration,
-                RenderPrompt(PromptFileNames.ToolCodeExploreMarkdownSourceOmissionReason)));
-        var continuations = removedSectionContinuations
-            .Concat(result.ContinuationTargets)
-            .DistinctBy(ContinuationIdentity, StringComparer.Ordinal)
-            .ToArray();
+
+        // Reuse structured final-fit recovery; visible source and existing exact replay remain disjoint.
+        var continuations = CodeExploreTool.AddTrimmedSectionContinuations(
+            result,
+            retained,
+            sections.Skip(retainedCount).ToArray(),
+            RenderPrompt(PromptFileNames.ToolCodeExploreMarkdownSourceOmissionReason));
         return result with
         {
             FileSections = retained,
@@ -405,7 +402,7 @@ internal sealed class CodeExploreMarkdownRenderer
                         .OrderBy(item => Encoding.UTF8.GetByteCount(FormatImpactItem(item))).Take(1).ToArray()
                     : [],
                 ContinuationTargets = blastRadius.ContinuationTargets.Concat(targets)
-                    .DistinctBy(ContinuationIdentity, StringComparer.Ordinal).ToArray(),
+                    .DistinctBy(ContinuationIdentity).ToArray(),
             };
         }
 
@@ -573,7 +570,7 @@ internal sealed class CodeExploreMarkdownRenderer
             AssociatedArtifacts = RequestsArtifacts(result) ? [] : result.AssociatedArtifacts,
         };
         var remainingBytes = maximumBytes - requestedBytes - (requestedBytes > 0 ? separatorBytes : 0);
-        var continuationMarkdown = CreateBoundedContinuationMarkdown(result, query, remainingBytes);
+        var continuationMarkdown = CreateBoundedContinuationMarkdown(result, query, remainingBytes, requireDetails: false) ?? string.Empty;
         var continuationBytes = Encoding.UTF8.GetByteCount(continuationMarkdown);
         var bodyBudget = remainingBytes - continuationBytes - (continuationBytes > 0 ? separatorBytes : 0);
         var body = bodyBudget <= 0
@@ -581,21 +578,6 @@ internal sealed class CodeExploreMarkdownRenderer
             : BoundMarkdownContentToUtf8Bytes(RenderUnbounded(RemoveContinuationTargets(bodyResult), query), bodyBudget);
         var content = CombineMarkdownBodyAndContinuations(body, continuationMarkdown, separator);
         return CombineMarkdownBodyAndContinuations(requestedMarkdown, content, separator);
-    }
-
-    private string RenderWithCompactContinuationFooter(
-        CodeExploreResult result,
-        string? query)
-    {
-        var continuationMarkdown = CreateBoundedContinuationMarkdown(result, query, int.MaxValue);
-        if (continuationMarkdown.Length == 0)
-        {
-            return RenderUnbounded(result, query);
-        }
-
-        var body = RenderUnbounded(RemoveContinuationTargets(result), query);
-        var separator = Environment.NewLine + Environment.NewLine;
-        return CombineMarkdownBodyAndContinuations(body, continuationMarkdown, separator);
     }
 
     private static string CombineMarkdownBodyAndContinuations(
@@ -628,10 +610,11 @@ internal sealed class CodeExploreMarkdownRenderer
         };
     }
 
-    private string CreateBoundedContinuationMarkdown(
+    private string? CreateBoundedContinuationMarkdown(
         CodeExploreResult result,
         string? query,
-        int maximumBytes)
+        int maximumBytes,
+        bool requireDetails)
     {
         var continuations = CreateMarkdownContinuations(result, query);
         if (continuations.Count == 0 && result.OmittedSourceContinuationCount == 0)
@@ -648,8 +631,7 @@ internal sealed class CodeExploreMarkdownRenderer
                 continuations,
                 selected.Take(retainedCount).ToArray(),
                 result.OmittedSourceContinuationCount,
-                includeCursorDetails: true,
-                compact: true);
+                includeCursorDetails: true);
             var markdown = builder.ToString();
             if (Encoding.UTF8.GetByteCount(markdown) <= maximumBytes)
             {
@@ -657,7 +639,12 @@ internal sealed class CodeExploreMarkdownRenderer
             }
         }
 
-        // Drop cursor detail only after no detailed continuation prefix fits.
+        // Only the last-resort projection may replace available retry details with pointers.
+        if (requireDetails && selected.Count > 0)
+        {
+            return null;
+        }
+
         for (var retainedCount = selected.Count; retainedCount >= 0; retainedCount--)
         {
             var builder = new StringBuilder();
@@ -666,8 +653,7 @@ internal sealed class CodeExploreMarkdownRenderer
                 continuations,
                 selected.Take(retainedCount).ToArray(),
                 result.OmittedSourceContinuationCount,
-                includeCursorDetails: false,
-                compact: true);
+                includeCursorDetails: false);
             var markdown = builder.ToString();
             if (Encoding.UTF8.GetByteCount(markdown) <= maximumBytes)
             {
@@ -675,12 +661,13 @@ internal sealed class CodeExploreMarkdownRenderer
             }
         }
 
-        return string.Empty;
+        return null;
     }
 
-    private static string ContinuationIdentity(CodeExploreContinuationTarget target)
+    private static CodeExploreContinuationTarget ContinuationIdentity(CodeExploreContinuationTarget target)
     {
-        return $"{target.Kind}:{target.Anchor}:{target.FilePath}:{target.StartLine}:{target.EndLine}:{target.ExpectedFileSha256}";
+        // Replay identity includes the selection mode, start behavior, and generation fence.
+        return target with { Reason = string.Empty };
     }
 
     private static string ArtifactContinuationIdentity(CodeExploreArtifactContinuationTarget target)
@@ -759,11 +746,6 @@ internal sealed class CodeExploreMarkdownRenderer
         var builder = new StringBuilder();
         AppendHeader(builder, result, query);
         AppendAvailability(builder, result);
-        if (!result.IsSourceContinuation)
-        {
-            AppendSelectedEvidence(builder, result);
-        }
-
         AppendSourceCode(builder, result.FileSections);
         AppendBlastRadius(builder, result.BlastRadius);
         AppendFlow(builder, result.Flow);
@@ -1001,38 +983,26 @@ internal sealed class CodeExploreMarkdownRenderer
         StringBuilder builder,
         IReadOnlyList<CodeExploreFileSection> sections)
     {
-        if (sections.Count == 0)
+        // Only source-bearing sections belong under the source heading.
+        var sourceSections = sections.Where(section => section.Source.NumberedLines.Count > 0).ToArray();
+        if (sourceSections.Length == 0)
         {
             return;
         }
 
+        // The numbered source contains the declaration; do not repeat its signature or selection reason.
         var items = new StringBuilder();
-        foreach (var section in sections)
+        foreach (var section in sourceSections)
         {
-            var symbols = section.SemanticIdentities
-                .Take(_operationalOptions.MarkdownMaximumSemanticIdentities)
-                .Select(symbol => FormatCodeSpan(symbol.DisplayName))
-                .ToArray();
-            var symbolSummary = symbols.Length == 0
-                ? string.Empty
-                : " — " + string.Join(", ", symbols);
-            items.AppendLine($"**{FormatCodeSpan(section.FilePath)}**{symbolSummary}");
-
-            if (section.Source.NumberedLines.Count > 0)
+            items.AppendLine($"**{FormatCodeSpan(section.FilePath)}:{FormatRange(section.Source.Range)}**");
+            var fence = CreateFence(section.Source.NumberedLines);
+            items.AppendLine(fence + "csharp");
+            foreach (var line in section.Source.NumberedLines)
             {
-                var fence = CreateFence(section.Source.NumberedLines);
-                items.AppendLine(fence + "csharp");
-                foreach (var line in section.Source.NumberedLines)
-                {
-                    items.AppendLine(line);
-                }
+                items.AppendLine(line);
+            }
 
-                items.AppendLine(fence);
-            }
-            else
-            {
-                items.AppendLine(RenderPrompt(PromptFileNames.ToolCodeExploreSourceEmpty));
-            }
+            items.AppendLine(fence);
 
             if (section.Source.Completeness != CodeExploreSourceCompleteness.Complete)
             {
@@ -1068,83 +1038,6 @@ internal sealed class CodeExploreMarkdownRenderer
             builder,
             PromptFileNames.ToolCodeExploreSourceSection,
             Tokens(("Items", items.ToString().TrimEnd())));
-    }
-
-    private void AppendSelectedEvidence(StringBuilder builder, CodeExploreResult result)
-    {
-        var items = CreateSelectedEvidenceItems(result);
-        if (items.Count == 0)
-        {
-            return;
-        }
-
-        var renderedItems = new StringBuilder();
-        foreach (var item in items.Take(_operationalOptions.MarkdownMaximumSelectedEvidenceItems))
-        {
-            var location = string.IsNullOrWhiteSpace(item.FilePath)
-                ? string.Empty
-                : $" — {FormatCodeSpan(item.FilePath)}{FormatNullableRange(item.Range)}";
-            renderedItems.AppendLine(
-                $"- {FormatCodeSpan(item.Label)}{location} — {BoundInline(item.Reason, _operationalOptions.MarkdownMaximumDetailCharacters)}");
-        }
-
-        AppendHiddenCount(
-            renderedItems,
-            items.Count,
-            _operationalOptions.MarkdownMaximumSelectedEvidenceItems,
-            PromptFileNames.ToolCodeExploreHiddenSelectedEvidenceItems);
-        AppendPromptBlock(
-            builder,
-            PromptFileNames.ToolCodeExploreFileRelevanceSection,
-            Tokens(("Items", renderedItems.ToString().TrimEnd())));
-    }
-
-    private static IReadOnlyList<MarkdownEvidenceItem> CreateSelectedEvidenceItems(CodeExploreResult result)
-    {
-        var items = new List<MarkdownEvidenceItem>();
-        var selectedCandidates = (result.CandidateSummaries ?? [])
-            .Where(candidate => candidate.Selected)
-            .ToArray();
-        var candidatesBySymbolId = selectedCandidates
-            .Where(candidate => candidate.Symbol is not null)
-            .GroupBy(candidate => candidate.Symbol?.Id ?? string.Empty, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var section in result.FileSections)
-        {
-            var matchedSectionCandidate = false;
-            foreach (var symbol in section.SemanticIdentities)
-            {
-                if (!candidatesBySymbolId.TryGetValue(symbol.Id, out var candidate)
-                    || !seenKeys.Add("symbol:" + symbol.Id))
-                {
-                    continue;
-                }
-
-                matchedSectionCandidate = true;
-                items.Add(new MarkdownEvidenceItem(
-                    candidate.Symbol?.DisplayName ?? section.FilePath,
-                    section.FilePath,
-                    section.Source.Range,
-                    candidate.Reason));
-            }
-
-            if (!matchedSectionCandidate && seenKeys.Add($"section:{section.FilePath}:{section.Source.Range}"))
-            {
-                var label = section.SemanticIdentities.Count > 0
-                    ? section.SemanticIdentities[0].DisplayName
-                    : section.FilePath;
-                items.Add(new MarkdownEvidenceItem(
-                    label,
-                    section.FilePath,
-                    section.Source.Range,
-                    section.SelectionReason));
-            }
-        }
-
-        return items
-            .Where(static item => !string.IsNullOrWhiteSpace(item.Reason))
-            .ToArray();
     }
 
     private int GetFlowMarkdownByteCount(CodeExploreFlow flow)
@@ -1406,8 +1299,7 @@ internal sealed class CodeExploreMarkdownRenderer
             continuations,
             visibleContinuations,
             result.OmittedSourceContinuationCount,
-            includeCursorDetails: true,
-            compact: false);
+            includeCursorDetails: true);
     }
 
     private void AppendContinuationSection(
@@ -1415,8 +1307,7 @@ internal sealed class CodeExploreMarkdownRenderer
         IReadOnlyList<MarkdownContinuationTarget> continuations,
         IReadOnlyList<MarkdownContinuationTarget> visibleContinuations,
         int omittedSourceContinuationCount,
-        bool includeCursorDetails,
-        bool compact)
+        bool includeCursorDetails)
     {
         var cursorSlots = includeCursorDetails
             ? SelectContinuationCursorSlots(visibleContinuations)
@@ -1426,7 +1317,7 @@ internal sealed class CodeExploreMarkdownRenderer
         for (var index = 0; index < visibleContinuations.Count; index++)
         {
             var continuation = visibleContinuations[index];
-            AppendContinuationPointer(items, continuation, compact);
+            AppendContinuationPointer(items, continuation);
             if (!includeCursorDetails)
             {
                 continue;
@@ -1471,8 +1362,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private void AppendContinuationPointer(
         StringBuilder builder,
-        MarkdownContinuationTarget continuation,
-        bool compact)
+        MarkdownContinuationTarget continuation)
     {
         if (IsSourceContinuation(continuation))
         {
@@ -1484,7 +1374,7 @@ internal sealed class CodeExploreMarkdownRenderer
             builder.Append(":** ");
             builder.Append(FormatCodeSpan(sourcePath));
             builder.Append(FormatOptionalRange(continuation.StartLine, continuation.EndLine));
-            if (!compact && !string.IsNullOrWhiteSpace(continuation.Reason))
+            if (continuation.Cursor is null && !string.IsNullOrWhiteSpace(continuation.Reason))
             {
                 builder.Append(" — ");
                 builder.Append(BoundInline(continuation.Reason, _operationalOptions.MarkdownMaximumRequiredContinuationReasonCharacters));
@@ -1502,7 +1392,7 @@ internal sealed class CodeExploreMarkdownRenderer
         builder.Append(":** ");
         builder.Append(FormatCodeSpan(continuation.Anchor));
         builder.Append(location);
-        if (!compact && !string.IsNullOrWhiteSpace(continuation.Reason))
+        if (continuation.Cursor is null && !string.IsNullOrWhiteSpace(continuation.Reason))
         {
             builder.Append(" — ");
             builder.Append(BoundInline(continuation.Reason, _operationalOptions.MarkdownMaximumDetailCharacters));
@@ -1681,20 +1571,34 @@ internal sealed class CodeExploreMarkdownRenderer
                 && (resolution.Kind == CodeExploreAnchorKind.Path
                     || resolution.Input.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
             .ToArray();
+
+        // Empty declarations are locations, not source sections or shown ranges.
+        var omittedSections = result.FileSections
+            .Where(section => section.Source.NumberedLines.Count == 0)
+            .DistinctBy(section => (section.FilePath, section.Source.Range, section.Source.Completeness))
+            .ToArray();
+        var sectionsByReason = omittedSections
+            .SelectMany(section => section.Source.OmittedRanges
+                .Where(reason => !string.IsNullOrWhiteSpace(reason))
+                .Select(reason => new { Reason = reason, Section = section }))
+            .GroupBy(item => item.Reason, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First().Section, StringComparer.Ordinal);
         var omissions = result.Omissions
             .Concat(result.Coverage.Omissions)
+            .Concat(result.FileSections.SelectMany(section => section.Source.OmittedRanges))
             .Concat(result.BlastRadius?.Omissions ?? [])
             .Concat(result.Flow?.Traversal.Omissions ?? [])
             .Concat(result.ArtifactCoverage?.Omissions ?? [])
-            .Where(omission => !string.IsNullOrWhiteSpace(omission))
-            .Where(omission => !unresolvedFiles.Any(resolution => resolution.Reason == omission))
+            .Where(omission => !string.IsNullOrWhiteSpace(omission)
+                && !unresolvedFiles.Any(resolution => resolution.Reason == omission))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        if (omissions.Length == 0 && unresolvedFiles.Length == 0)
+        if (omissions.Length == 0 && unresolvedFiles.Length == 0 && omittedSections.Length == 0)
         {
             return;
         }
 
+        // Keep existing coverage and recovery notes ahead of compact declaration locations.
         var items = new StringBuilder();
         foreach (var resolution in unresolvedFiles)
         {
@@ -1708,14 +1612,56 @@ internal sealed class CodeExploreMarkdownRenderer
             }
         }
 
-        foreach (var omission in omissions.Take(_operationalOptions.MarkdownMaximumOmissions))
+        // Put a located row at its first coverage reason, not after all other notes.
+        List<(string? Reason, CodeExploreFileSection? Section)> rows = [];
+        var locatedSections = new HashSet<CodeExploreFileSection>();
+        foreach (var omission in omissions)
         {
-            items.AppendLine("- " + BoundInline(omission, _operationalOptions.MarkdownMaximumDetailCharacters));
+            if (sectionsByReason.TryGetValue(omission, out var section))
+            {
+                if (locatedSections.Add(section))
+                {
+                    rows.Add((null, section));
+                }
+            }
+            else
+            {
+                rows.Add((omission, null));
+            }
+        }
+
+        foreach (var section in omittedSections.Where(locatedSections.Add))
+        {
+            rows.Add((null, section));
+        }
+
+        // Apply one display cap after grouping reasons with their locations.
+        var shownReasons = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows.Take(_operationalOptions.MarkdownMaximumOmissions))
+        {
+            if (row.Section is not { } section)
+            {
+                items.AppendLine("- " + BoundInline(row.Reason ?? string.Empty, _operationalOptions.MarkdownMaximumDetailCharacters));
+                continue;
+            }
+
+            var symbols = string.Join(", ", section.SemanticIdentities
+                .Take(_operationalOptions.MarkdownMaximumSemanticIdentities)
+                .Select(symbol => symbol.DisplayName));
+            var label = string.IsNullOrWhiteSpace(symbols)
+                ? string.Empty
+                : " — " + FormatCodeSpan(BoundInline(symbols, _operationalOptions.MarkdownMaximumDetailCharacters));
+            var reasons = string.Join(" ", section.Source.OmittedRanges
+                .Where(reason => !string.IsNullOrWhiteSpace(reason) && shownReasons.Add(reason)));
+            var detail = string.IsNullOrWhiteSpace(reasons)
+                ? string.Empty
+                : " " + BoundInline(reasons, _operationalOptions.MarkdownMaximumDetailCharacters);
+            items.AppendLine($"- {FormatCodeSpan(section.FilePath)}:{FormatRange(section.Source.Range)} — {section.Source.Completeness}.{label}{detail}");
         }
 
         AppendHiddenCount(
             items,
-            omissions.Length,
+            rows.Count,
             _operationalOptions.MarkdownMaximumOmissions,
             PromptFileNames.ToolCodeExploreHiddenOmissions);
         AppendPromptBlock(
@@ -1734,13 +1680,6 @@ internal sealed class CodeExploreMarkdownRenderer
         return endLine is null || endLine == startLine
             ? $":L{startLine.Value.ToString(CultureInfo.InvariantCulture)}"
             : $":L{startLine.Value.ToString(CultureInfo.InvariantCulture)}-L{endLine.Value.ToString(CultureInfo.InvariantCulture)}";
-    }
-
-    private static string FormatNullableRange(SourceRange? range)
-    {
-        return range is { } sourceRange
-            ? ":" + FormatRange(sourceRange)
-            : string.Empty;
     }
 
     private static string FormatRange(SourceRange range)
@@ -1940,12 +1879,6 @@ internal sealed class CodeExploreMarkdownRenderer
         Impact,
         Artifact,
     }
-
-    private sealed record MarkdownEvidenceItem(
-        string Label,
-        string? FilePath,
-        SourceRange? Range,
-        string Reason);
 
     private static StringComparer PathComparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase

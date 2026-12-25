@@ -29,7 +29,9 @@ The query can contain:
 
 `HostFoundation` binds one immutable `CodeExploreOptions` snapshot from `tools:codeExplore` through ordinary configuration precedence and passes it to the shared semantic service, tool, and formatter. Main and child registrations use this same snapshot; visibility, path permission, and actual model capacity remain invocation-specific. Restart to apply changed settings.
 
-Every numeric operational cap accepts a positive value or zero (disabled); negatives fail startup, including when `enforceOperationalLimits=false`. Disabled count/size caps resolve to the integer representation limit for existing count APIs; disabled timers use the existing infinite/linked-cancellation convention. `enforceOperationalLimits=false` disables all caps in this inventory. It does not change model capacity, cancellation, source identity, permissions, provider behavior, or process authority.
+Every numeric operational cap accepts a positive value or zero (disabled); negatives fail startup, including when `enforceOperationalLimits=false`. Disabled count/size caps resolve to the integer representation limit for existing count APIs; disabled timers use the existing infinite/linked-cancellation convention. `enforceOperationalLimits=false` disables the operational caps in this inventory. It does not change model capacity, cancellation, source identity, permissions, provider behavior, or process authority.
+
+`continuationMergeGapLines` is a merge-policy threshold, not an operational cap. It defaults to `2` unseen lines between exact continuation ranges. Zero permits only adjacent or overlapping joins; it does not disable merging or allow unlimited gaps. Negative values fail startup. The configured threshold still applies when `enforceOperationalLimits=false`.
 
 | Configuration family under `tools:codeExplore` | Consumers |
 |---|---|
@@ -42,10 +44,12 @@ Every numeric operational cap accepts a positive value or zero (disabled); negat
 | `maximumResultBytes`, `maximumMarkdownBytes` | Tool definition, structured fit, Markdown rendering and post-sanitization fitting, intersected with actual model capacity |
 | `maximumNaturalLanguageCandidateSummaries`, `maximumPresentation*`, `maximumFileRelevanceSummaries`, `maximumAmbiguityGroups`, `maximumMetadataReservationCharacters`, `markdownMaximum*` | Structured presentation details, source metadata reservation and Markdown category/detail/omission/cursor counts |
 | `maximumCursorCharacters`, `maximumCursorPayloadBytes`, `maximumEmbeddedQueryCharacters` | Both continuation creation and replay decoding |
+| `continuationMergeGapLines` | Service-side exact source continuation planning; a merge threshold independent of operational cap disabling |
+| `markdownMaximumSelectedEvidenceItems` | Accepted legacy no-op; the duplicate selected-evidence list is no longer rendered |
 | `outerTimeoutMilliseconds` | Central tool pipeline lifetime; defaults to 135,000 ms, allowing 15 seconds beyond the default 120,000 ms semantic query budget; zero disables the local timer only |
 | `adaptiveSizingEnabled`, `tiny`, `small`, `medium`, `large`, `veryLarge` | Repository-tier default file/source/per-file/Markdown allowances plus advisory follow-up count and verbosity |
 
-The complete field/default inventory is in `.threadsmith/config.example`; each field is constructor-owned immutable data, not a model argument. Provider transport timeouts and the selected profile's capacity remain owned by their existing shared configuration. Ranking weights, edit-distance relevance, declaration clustering, source-visibility proof, protocol versions, digest structure, and the thresholds used to classify repository size are not operational output caps.
+The complete field/default inventory is in `.threadsmith/config.example`; each field is constructor-owned immutable data, not a model argument. `markdownMaximumSelectedEvidenceItems` remains accepted and validated for compatibility, but changing it has no output effect. `markdownMaximumSemanticIdentities` still limits symbol labels for omitted declarations. Provider transport timeouts and the selected profile's capacity remain owned by their existing shared configuration. Ranking weights, edit-distance relevance, declaration clustering, source-visibility proof, protocol versions, digest structure, and the thresholds used to classify repository size are not operational output caps.
 
 An omitted or nonpositive model `maxFiles` hint uses configured defaults. A positive hint narrows the effective file allowance. It does not opt source limits out of adaptation. This corrects the previous numeric-default check, which accidentally skipped source adaptation when the file hint differed from eight; disabling `adaptiveSizingEnabled` retains the configured base source allowances. `CodeExploreRequest.UseAdaptiveDefaults` records default origin explicitly, so an explicit host limit numerically equal to a historical default does not activate adaptation. Tier limits can narrow defaults but never restore a disabled controlling cap; unknown scale retains the explicit settings. `CodeExploreAdaptiveBudget.AdaptiveDefaultsApplied` carries this decision to rendering without interpreting prose. `CodeExploreResult.EffectiveMaximumMarkdownBytes` preserves the resolved display cap when structured fitting removes verbose adaptive metadata. Follow-up counts are advisory only.
 
@@ -89,6 +93,8 @@ return evidence, omissions, and exact continuation targets
 
 Every phase observes cancellation and the captured workspace generation. A newer generation invalidates unfinished cold catalog or graph work before it can be published as current evidence.
 
+The `threadsmith.semantic.explore.duration` histogram measures elapsed milliseconds inside the semantic service using the host's monotonic clock. Its fixed `phase` tags are `total`, `preparation`, `discovery`, `anchors`, `relationships`, `source`, `artifacts` and `assembly`. Only entered phases record a measurement. `total` includes the other phases, but not downstream tool rendering, host round trips or model latency.
+
 ## Workspace snapshot and readiness
 
 `AdvancedSemanticQueryService` obtains one `AdvancedSemanticSnapshot` from `SemanticEngineRegistry`. The snapshot carries the loaded solution, compiled-project coverage, repository root, semantic confidence, and monotonic workspace generation.
@@ -130,6 +136,14 @@ The query interpreter extracts bounded, inert evidence:
 Normalization creates weighted literal, stem, alias, and prefix-compatible forms. Literal forms carry the strongest evidence, stems are weaker, and aliases are weaker still. Prose terms never become synthetic exact identifiers.
 
 Declaration names are segmented across PascalCase, camelCase, underscores, punctuation, and acronym boundaries. Segment matching tracks concept co-occurrence, rarity, declaration coverage, and primary query subjects. For flow and impact questions, relationship words such as caller, reference, or dependency select the traversal but do not become required subject-name concepts. Exact symbol and ordinary ranking evidence remain unchanged, and a unique literal declaration-name match is sufficient to keep a project-scoped relationship query from falling back as missing. A complete compound name match can seed graph expansion without being treated as an exact symbol.
+
+### Relationship intent selection
+
+The model adapter and C# service use `CodeExploreQueryIntentPolicy`. Explicit flow wording has priority over impact wording. Impact wording has priority over inferred behavioral or invocation flow. A host-selected relationship intent overrides the detected intent.
+
+A behavioral flow question must contain `how` or `what happens`, a supported behavior verb, and an ordered route with nonempty endpoints. Supported verbs include forms of `handle`, `process`, `reach`, `propagate`, `pass`, and `travel`. Routes include `from … to`, `through … to`, and `from … through`. For example, “How does cancellation propagate from RequestHandler to Worker?” can select flow without the word `flow`.
+
+This behavioral rule excludes conversion, migration, translation, capability, and tool-choice questions. Comparison and first-person request wording also exclude inferred flow. These exclusions do not override explicit flow wording. The parser consumes matched relationship terms, plus common instruction terms, for subject-name matching. Subject and endpoint names remain available as evidence. Selecting flow does not prove a path or resolve endpoints: flow assembly still needs at least two resolved source-bearing symbol anchors.
 
 ## Candidate retrieval
 
@@ -189,13 +203,15 @@ Selection produces the semantic spine used by later source and relationship phas
 - focused compound-name matches
 - relevant files and containing types
 
+For behavioral questions, ordered compound subjects can match a method name or the owner of a dispatch method. When partial preparation requires a shortlist, the existing bounded syntax scan favors permitted projects with executable matches over incidental word counts. Once prepared, semantic ranking distinguishes method bodies from signatures and support declarations. Flow selection and graph seeding prefer distinct operations before extra overloads, without displacing exact matches. Within an admitted file, the strongest subject-matched helper directly connected to an operation seed can share the primary source allocation behind the anchors. A method ending in the compound subject (ignoring `Async`), such as `LoadOrderHistoryAsync`, ranks ahead of helpers for related objects such as `CreateOrderHistoryResult`. This uses existing graph edges, not additional traversal. This is a relevance signal, not proof of dispatch.
+
 Per-file and per-type diversity caps prevent one implementation cluster from consuming every anchor. Exact declarations bypass those diversity caps. Already selected identities do not consume another candidate slot or diversity count.
 
 Relative score floors remove weak tail candidates after ranking while protecting exact roots and directly supported structural context. Candidate summaries retain selected anchors even when diagnostic summary counts are reduced.
 
 ## Source planning
 
-The source planner allocates the host-owned source envelope across selected files. It uses effective relevance weight, exact and graph-spine protection, and these general rules:
+The source planner allocates the host-owned source envelope across selected files. The metadata estimate may use only the portion above one initial source share, so even a small allowance remains available for whole lines. The planner uses effective relevance weight, exact and graph-spine protection, and these general rules:
 
 - protect exact targets, required flow evidence, and existing relevance order
 - inspect source demand and visible-range back-references before assigning output reservations
@@ -203,6 +219,8 @@ The source planner allocates the host-owned source envelope across selected file
 - distribute unused capacity among eligible files and complete nearby declarations or small files when they fit
 - reconsider whole-line fitting slack and unused slots without displacing stronger retained source
 - retain short exact targets and useful partial ranges without a minimum-character admission gate
+
+When several primary ranges in one file exceed its allowance, the same demand-capped planner reserves space for those ranges within the file budget before expanding supporting sections. Whole-line fitting can reuse leftover space. These reservations do not increase the total or per-file allowance.
 
 Selected declarations in the same file can be clustered when their source ranges are close. The planner allocates whole declaration or clustered ranges and never emits a partial source line. Projection can return the complete lines that fit from an allocated range, mark that section partial, and issue a continuation for the remainder.
 
@@ -253,14 +271,32 @@ Both projections respect actual model capacity plus their separately configured 
 
 1. retain whole primary source sections and exact anchors
 2. compact secondary evidence and diagnostics, protecting a small item for the host-selected relationship or artifact intent when it fits, otherwise favoring its replay cursor or an explicit omission
-3. create continuations for removed whole sections
+3. create recovery targets for removed source sections; Markdown fitting skips sections with no emitted lines
 4. remove oversized continuation text before reducing to the minimal availability/coverage result
 
 The final Markdown includes only sections relevant to the question. Internal scores, generation values, allocation diagnostics, and digests remain structured audit data while they fit instead of dominating model context.
 
+Source blocks use file-and-range headings and numbered source lines. They do not repeat long symbol signatures or selection reasons in a separate “Selected evidence” list. Only sections with emitted lines appear under the source heading. Partial-source and generated/linked classification notes apply to those emitted sections.
+
+Sections with no emitted lines appear as compact locations under “Not shown,” with completeness, bounded symbol labels, and omission reasons. They are not shown-source ranges and do not create empty code blocks. Source omission reasons join the existing coverage notes. A located row stays at its first coverage reason, and repeated located reasons are shown once. These rows share `markdownMaximumOmissions`; a hidden-row count reports further omissions. Removing an empty or drifted section during Markdown fitting does not create a new source retry cursor.
+
+Normal follow-up targets use compact file/range pointers and exact replay cursors. A target without a usable cursor keeps a bounded recovery reason. Follow-up is needed only when the omitted evidence matters to an outstanding question. If the remaining source allowance cannot fit one complete line, the omission can suggest a targeted `read_file` range and requires any remaining read limit to be reported.
+
 ## Continuations
 
 Source, artifact, and impact continuations are opaque host-issued cursors rendered as `code_explore:continue:...` retry queries. The cursor encodes the exact continuation kind and host-owned identity needed for replay.
+
+### Service-side source range planning
+
+`CodeExploreContinuationPlanner` replaces broad same-file aggregation for valid exact-line source targets. It groups targets by path, start behavior, and compatible digest/generation identity, subtracts matching emitted ranges and current-context back-references, and keeps the remaining intervals disjoint within each group. It does not join across visible source. If one verified digest is available for a path, a target without a digest can receive that identity for the current generation. Ambiguous visible digests do not supply an identity.
+
+Nearby intervals can join within `continuationMergeGapLines` (default `2`). A new merged span is limited to 1,000 lines. One larger original omission can remain recoverable without widening it. A large configured gap does not remove this span limit. Zero allows only adjacent or overlapping joins and remains unchanged when operational caps are disabled.
+
+The planner preserves input evidence priority and the first contributing target's reason, rather than sorting the final targets by source line. The service supplies projected-source continuations before skipped-candidate continuations. This order is not a claim of a final combined candidate rank. Whole-file, tail-window, invalid-range, and other selection modes keep their recovery semantics; the planner does not infer missing exact bounds.
+
+Structured and Markdown fitting can add exact recovery targets after service planning. Those paths deduplicate replay identities but do not run this interval planner again. Markdown deduplication retains different selection modes, start behavior, digests, and generations; reason text alone does not distinguish a replay target. Display and byte limits can still remove targets.
+
+### Replay validation
 
 On replay, the host validates the cursor version and kind. Source and artifact cursors also carry the path, range, workspace generation, and optional digest needed for current-source checks; invocation path policy confines every replay to the active repository. Symbol and impact cursors carry their semantic anchor. A decoded cursor that is stale, drifted, or policy-denied fails closed. Text that is not a valid cursor is interpreted as an ordinary query, and there is no separate model-facing cursor argument.
 
@@ -282,6 +318,7 @@ The service rechecks workspace generation before publishing cached or final evid
 - `src/Threadsmith.DotNet/CodeExploreTermNormalizer.cs`: weighted morphology and aliases
 - `src/Threadsmith.DotNet/CodeExploreRelevancePolicy.cs`: shared relevance and classification policy
 - `src/Threadsmith.DotNet/CodeExploreSourceAllocationPlanner.cs`: score-proportional source planning
+- `src/Threadsmith.DotNet/CodeExploreContinuationPlanner.cs`: identity-aware missing-range planning, visible-source barriers, and bounded nearby joins
 - `src/Threadsmith.DotNet/CodeExploreGeneratedSourceClassifier.cs`: generated path/header classification
 - `src/Threadsmith.DotNet/CodeExploreToolCapabilityClassifier.cs`: compiler-derived tool identities, roles, contracts, and families
 - `src/Threadsmith.Tools/CodeExploreTool.cs`: minimal model-facing adapter and structured result bounding

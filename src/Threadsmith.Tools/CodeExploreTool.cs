@@ -145,6 +145,77 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         };
     }
 
+    /// <summary>Recovers only removed emitted source that is not visible or already covered by exact replay.</summary>
+    internal static IReadOnlyList<CodeExploreContinuationTarget> AddTrimmedSectionContinuations(
+        CodeExploreResult result,
+        IReadOnlyList<CodeExploreFileSection> retainedSections,
+        IReadOnlyList<CodeExploreFileSection> removedSections,
+        string reason)
+    {
+        // Keep producer recovery intact. New recovery keeps removed-section priority without widening ranges.
+        var existingTargets = result.ContinuationTargets;
+        var targets = new List<CodeExploreContinuationTarget>();
+        foreach (var section in removedSections.Where(HasRecoverableSource))
+        {
+            var target = CreateTrimmedSectionContinuation(section, result.WorkspaceGeneration, reason);
+            var covered = existingTargets.Concat(targets)
+                .Where(existing => HasSameContinuationReplayIdentity(existing, target)
+                    && existing.StartLine is > 0 && existing.EndLine >= existing.StartLine)
+                .Select(existing => (Start: existing.StartLine.GetValueOrDefault(), End: existing.EndLine.GetValueOrDefault()));
+
+            // Only matching verified bytes can suppress recovery. Old emission records include removed source.
+            if (target.ExpectedFileSha256 is not null)
+            {
+                covered = covered.Concat(retainedSections.Where(visible => HasRecoverableSource(visible)
+                        && SourcePathComparer.Equals(visible.FilePath, target.FilePath)
+                        && StringComparer.OrdinalIgnoreCase.Equals(visible.Source.FileSha256, target.ExpectedFileSha256))
+                    .Select(visible => (visible.Source.Range.StartLine, visible.Source.Range.EndLine)))
+                    .Concat((result.BackReferences ?? []).Where(visible =>
+                            SourcePathComparer.Equals(visible.FilePath, target.FilePath)
+                            && StringComparer.OrdinalIgnoreCase.Equals(visible.FileSha256, target.ExpectedFileSha256))
+                        .Select(visible => (visible.Range.StartLine, visible.Range.EndLine)));
+            }
+
+            // Visit interval boundaries, not source lines. Long arithmetic protects the final-line sentinel.
+            var nextLine = (long)section.Source.Range.StartLine;
+            var endLine = section.Source.Range.EndLine;
+            foreach (var interval in covered.Where(interval => interval.Start > 0 && interval.End >= interval.Start)
+                .OrderBy(interval => interval.Start).ThenBy(interval => interval.End).ToArray())
+            {
+                if (interval.End < nextLine)
+                {
+                    continue;
+                }
+
+                if (interval.Start > endLine)
+                {
+                    break;
+                }
+
+                if (interval.Start > nextLine)
+                {
+                    targets.Add(target with { StartLine = (int)nextLine, EndLine = interval.Start - 1 });
+                }
+
+                nextLine = Math.Max(nextLine, (long)interval.End + 1);
+                if (nextLine > endLine)
+                {
+                    break;
+                }
+            }
+
+            if (nextLine <= endLine)
+            {
+                targets.Add(target with { StartLine = (int)nextLine });
+            }
+        }
+
+        // Reason text is not replay identity. Modes, start behavior, digests, and generations remain distinct.
+        targets.AddRange(existingTargets.Where(target => !targets.Any(existing => IsSameContinuationTarget(existing, target))));
+
+        return targets;
+    }
+
     /// <inheritdoc />
     protected override string DescribeActivity(CodeExploreInput input)
     {
@@ -682,7 +753,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     .Min(),
                 FileRank = fileRanks.GetValueOrDefault(section.FilePath, int.MaxValue),
             })
-            .OrderBy(item => item.SelectedRank)
+            .OrderByDescending(item => item.Section.Source.NumberedLines.Count > 0)
+            .ThenBy(item => item.SelectedRank)
             .ThenBy(item => item.FileRank)
             .ThenBy(item => item.Index)
             .Select(item => item.Section)
@@ -1503,10 +1575,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         var removedSections = sections.Skip(retainedCount).ToArray();
         var sectionIndexMap = CreateProjectedSectionIndexMap(result.FileSections, fileSections);
         var continuationTargets = AddTrimmedSectionContinuations(
-            result.ContinuationTargets,
+            result,
+            fileSections,
             removedSections,
-            result.WorkspaceGeneration,
-            prompts);
+            prompts.Get(PromptFileNames.ToolCodeExploreSourceBudgetContinuationReason));
         return result with
         {
             FileSections = fileSections,
@@ -1577,42 +1649,22 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         };
     }
 
-    private static IReadOnlyList<CodeExploreContinuationTarget> AddTrimmedSectionContinuations(
-        IReadOnlyList<CodeExploreContinuationTarget> existingTargets,
-        IReadOnlyList<CodeExploreFileSection> removedSections,
-        long workspaceGeneration,
-        IPromptLoader prompts)
+    private static StringComparer SourcePathComparer => OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+
+    private static bool HasRecoverableSource(CodeExploreFileSection section)
     {
-        if (removedSections.Count == 0)
-        {
-            return existingTargets;
-        }
-
-        var targets = new List<CodeExploreContinuationTarget>();
-        foreach (var section in removedSections)
-        {
-            var target = CreateTrimmedSectionContinuation(section, workspaceGeneration, prompts);
-            if (!targets.Any(existing => IsSameContinuationTarget(existing, target)))
-            {
-                targets.Add(target);
-            }
-        }
-
-        foreach (var target in existingTargets)
-        {
-            if (!targets.Any(existing => IsSameContinuationTarget(existing, target)))
-            {
-                targets.Add(target);
-            }
-        }
-
-        return targets;
+        return section.Source.NumberedLines.Count > 0
+            && section.Source.Completeness is CodeExploreSourceCompleteness.Complete or CodeExploreSourceCompleteness.Partial
+            && section.Source.Range.StartLine > 0
+            && section.Source.Range.EndLine >= section.Source.Range.StartLine;
     }
 
     private static CodeExploreContinuationTarget CreateTrimmedSectionContinuation(
         CodeExploreFileSection section,
         long workspaceGeneration,
-        IPromptLoader prompts)
+        string reason)
     {
         return new CodeExploreContinuationTarget(
             CodeExploreAnchorKind.Path,
@@ -1624,18 +1676,25 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             CodeExplorePathSelectionMode.ExactLineRange,
             section.Source.FileSha256,
             workspaceGeneration,
-            prompts.Get(PromptFileNames.ToolCodeExploreSourceBudgetContinuationReason));
+            reason);
     }
 
     private static bool IsSameContinuationTarget(
         CodeExploreContinuationTarget left,
         CodeExploreContinuationTarget right)
     {
+        return left.StartLine == right.StartLine
+            && left.EndLine == right.EndLine
+            && HasSameContinuationReplayIdentity(left, right);
+    }
+
+    private static bool HasSameContinuationReplayIdentity(
+        CodeExploreContinuationTarget left,
+        CodeExploreContinuationTarget right)
+    {
         return left.Kind == right.Kind
             && string.Equals(left.Anchor, right.Anchor, StringComparison.Ordinal)
-            && string.Equals(left.FilePath, right.FilePath, StringComparison.OrdinalIgnoreCase)
-            && left.StartLine == right.StartLine
-            && left.EndLine == right.EndLine
+            && SourcePathComparer.Equals(left.FilePath, right.FilePath)
             && left.StartAtLine == right.StartAtLine
             && left.SelectionMode == right.SelectionMode
             && string.Equals(left.ExpectedFileSha256, right.ExpectedFileSha256, StringComparison.OrdinalIgnoreCase)
@@ -1680,7 +1739,9 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             .Select(section => section.FilePath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var notShownTargets = presentation.NotShownTargets.ToList();
-        foreach (var section in removedSections)
+
+        // Empty or stale locations must not become new budget-recovery anchors.
+        foreach (var section in removedSections.Where(HasRecoverableSource))
         {
             var target = new CodeExploreNotShownTarget(
                 CodeExploreNotShownTargetKind.Source,

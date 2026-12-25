@@ -98,7 +98,6 @@ public static partial class PromptAssetArchitectureTests
             ["AdvancedSemanticMarkdownRenderer.Render"] = ["host default"],
             ["CodeExploreMarkdownRenderer.AppendAssociatedArtifacts"] = ["artifact", "text"],
             ["CodeExploreMarkdownRenderer.AppendSourceCode"] = ["csharp", "generated", "linked"],
-            ["CodeExploreMarkdownRenderer.CreateSelectedEvidenceItems"] = ["section:", "symbol:"],
             ["CodeExploreMarkdownRenderer.AppendHeader"] = ["C# code"],
             ["CodeExploreMarkdownRenderer.FormatOptionalRange"] = [":L", "-L"],
             ["CodeExploreMarkdownRenderer.FormatRange"] = ["L", "-L"],

@@ -13,6 +13,127 @@ public sealed class CodeExploreStructuredEvidenceTests
     private static readonly SemanticSymbolIdentity _symbol = new("M:App.Worker.Run", "App.Worker.Run", "Method");
     private static readonly CodeExploreLocation _location = new("App", "net11.0", "src/Worker.cs", _range, false, false);
 
+    [Fact]
+    public void FinalFitRecoversRemovedSourceButNotEmptyOrDriftedSections()
+    {
+        // Arrange: the large second section and empty metadata cannot fit with the first source section.
+        var retained = CreateSmallSourceSection();
+        var removed = CreateSourceSection() with { FilePath = "src/Removed.cs" };
+        var empty = CreateSmallSourceSection() with
+        {
+            FilePath = "src/Empty.cs",
+            SelectionReason = new string('x', 10_000),
+        };
+        empty = empty with { Source = empty.Source with { NumberedLines = [], Completeness = CodeExploreSourceCompleteness.Omitted } };
+        var drifted = empty with { FilePath = "src/Drifted.cs", Source = empty.Source with { Completeness = CodeExploreSourceCompleteness.Drifted } };
+        var requested = CreateResult() with { FileSections = [empty, retained, removed, drifted] };
+
+        // Act: use the production byte fitter, not a synthetic size predicate.
+        const int maximumBytes = 3_000;
+        var result = CodeExploreTool.BoundResultToMaximumBytes(requested, maximumBytes, _prompts);
+
+        // Assert: exact replay keeps the original digest and generation, without new stale retries.
+        Assert.Equal(retained, Assert.Single(result.FileSections));
+        var target = Assert.Single(result.ContinuationTargets);
+        Assert.Equal(removed.FilePath, target.FilePath);
+        Assert.Equal(CodeExplorePathSelectionMode.ExactLineRange, target.SelectionMode);
+        Assert.Equal(removed.Source.Range.StartLine, target.StartLine);
+        Assert.Equal(removed.Source.Range.EndLine, target.EndLine);
+        Assert.Equal(_digest, target.ExpectedFileSha256);
+        Assert.Equal(7, target.WorkspaceGeneration);
+        Assert.False(result.Coverage.SourceComplete);
+        Assert.False(result.Coverage.OutputComplete);
+        Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(result).Length, 1, maximumBytes);
+    }
+
+    [Fact]
+    public void FinalFitRecoverySubtractsVisibleAndExistingExactRangesWithoutMerging()
+    {
+        // Arrange: overlapping removals include a retained section, a back-reference, and producer recovery.
+        var removed = CreateSmallSourceSection();
+        removed = removed with { Source = removed.Source with { Range = new SourceRange(10, 1, 40, 1) } };
+        var overlapping = removed with { Source = removed.Source with { Range = new SourceRange(15, 1, 50, 1) } };
+        var retained = removed with { Source = removed.Source with { Range = new SourceRange(20, 1, 24, 1) } };
+        var existing = new CodeExploreContinuationTarget(CodeExploreAnchorKind.Path, removed.FilePath, removed.FilePath, 37, 45, false, CodeExplorePathSelectionMode.ExactLineRange, _digest, 7, "Producer recovery.");
+        var result = CreateResult() with
+        {
+            ContinuationTargets = [existing],
+            BackReferences = [new CodeExploreBackReference("holder", "call", removed.FilePath, new SourceRange(30, 1, 34, 1), _digest, null, [], "Visible source.")],
+            Emissions = [new CodeExploreEmissionRecord(removed.FilePath, removed.Source.Range, _digest, null, 100)],
+        };
+
+        // Act: removed emission records must not be used as proof of delivered source.
+        var targets = CodeExploreTool.AddTrimmedSectionContinuations(result, [retained], [removed, overlapping], "Final fit.");
+
+        // Assert: evidence order is stable, no interval crosses visible source, and no range is repeated.
+        Assert.Equal(new (int?, int?)[] { (10, 19), (25, 29), (35, 36), (46, 50), (37, 45) }, targets.Select(target => (target.StartLine, target.EndLine)));
+        Assert.Equal(existing, targets[^1]);
+        Assert.All(targets, target =>
+        {
+            Assert.Equal(CodeExplorePathSelectionMode.ExactLineRange, target.SelectionMode);
+            Assert.False(target.StartAtLine);
+            Assert.Equal(_digest, target.ExpectedFileSha256);
+            Assert.Equal(7, target.WorkspaceGeneration);
+        });
+        Assert.Equal(new SourceRange(10, 1, 40, 1), removed.Source.Range);
+    }
+
+    [Fact]
+    public void FinalFitRecoveryKeepsDifferentReplayIdentitiesAndDoesNotTrustOtherBytes()
+    {
+        // Arrange: mode, start behavior, digest, generation, and path are independent replay fences.
+        var removed = CreateSmallSourceSection();
+        removed = removed with { Source = removed.Source with { Range = new SourceRange(10, 1, 20, 1) } };
+        var target = new CodeExploreContinuationTarget(CodeExploreAnchorKind.Path, removed.FilePath, removed.FilePath, 10, 20, false, CodeExplorePathSelectionMode.ExactLineRange, _digest, 7, "Producer recovery.");
+        CodeExploreContinuationTarget[] distinct =
+        [
+            target with { SelectionMode = CodeExplorePathSelectionMode.TailWindow, StartAtLine = true },
+            target with { StartAtLine = true },
+            target with { ExpectedFileSha256 = new string('b', 64) },
+            target with { WorkspaceGeneration = 6 },
+            target with { Anchor = "src/Other.cs", FilePath = "src/Other.cs" },
+        ];
+        var otherBytes = removed with { Source = removed.Source with { FileSha256 = new string('b', 64) } };
+        var result = CreateResult() with { ContinuationTargets = [.. distinct, distinct[0] with { Reason = "Same replay." }] };
+
+        // Act.
+        var targets = CodeExploreTool.AddTrimmedSectionContinuations(result, [otherBytes], [removed], "Final fit.");
+
+        // Assert: only the reason-only duplicate is removed; different snapshots do not suppress new recovery.
+        Assert.Equal(distinct.Length + 1, targets.Count);
+        Assert.Equal(target with { Reason = "Final fit." }, targets[0]);
+        Assert.Equal(distinct, targets.Skip(1));
+        Assert.All(targets, replay =>
+        {
+            var cursor = CodeExploreContinuationCursor.CreateSource(replay);
+            Assert.NotNull(cursor);
+            Assert.True(CodeExploreContinuationCursor.TryCreateRequest(cursor, new CodeExploreLimits(), 1, out var request));
+            var anchor = Assert.Single(request!.PathAnchors);
+            Assert.Equal(replay.SelectionMode, anchor.SelectionMode);
+            Assert.Equal(replay.StartAtLine, anchor.StartAtLine);
+            Assert.Equal(replay.ExpectedFileSha256, anchor.ExpectedFileSha256);
+            Assert.Equal(replay.WorkspaceGeneration, anchor.ExpectedWorkspaceGeneration);
+        });
+    }
+
+    [Fact]
+    public void FinalFitRecoveryKeepsDistantRangesAndMaximumLineWithoutOverflow()
+    {
+        // Arrange: one removed range reaches the last representable line; its last line remains visible.
+        var first = CreateSmallSourceSection();
+        var last = first with { Source = first.Source with { Range = new SourceRange(int.MaxValue - 2, 1, int.MaxValue, 1) } };
+        var result = CreateResult() with
+        {
+            BackReferences = [new CodeExploreBackReference("holder", "call", last.FilePath, new SourceRange(int.MaxValue, 1, int.MaxValue, 1), _digest, null, [], "Visible final line.")],
+        };
+
+        // Act.
+        var targets = CodeExploreTool.AddTrimmedSectionContinuations(result, [], [first, last], "Final fit.");
+
+        // Assert: distant ranges do not become a whole-file or broad exact retry.
+        Assert.Equal(new (int?, int?)[] { (1, 1), (int.MaxValue - 2, int.MaxValue - 1) }, targets.Select(target => (target.StartLine, target.EndLine)));
+    }
+
     [Theory]
     [InlineData(CodeExploreMode.Impact, CodeExploreMode.Flow)]
     [InlineData(CodeExploreMode.Flow, CodeExploreMode.Impact)]

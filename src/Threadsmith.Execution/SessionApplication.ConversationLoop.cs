@@ -2405,7 +2405,7 @@ public sealed partial class SessionApplication
                 _activeTurnCompactionPolicy.MaximumInputTokens)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            deterministicProjection = new ActiveTurnSourceProjector(RequirePrompts()).Propose(
+            deterministicProjection = new ActiveTurnSourceProjector(new SanitizedCodeExplorePrompts(RequirePrompts(), _sanitizer)).Propose(
                 loopState.Groups,
                 invocationContext.RepositoryPath,
                 invocationContext.WorkspaceId,
@@ -2547,7 +2547,7 @@ public sealed partial class SessionApplication
             IReadOnlyList<ActiveTurnContinuationGroup>>();
         if (sourceProjectionForSummary is not null && invocationContext is not null)
         {
-            var summaryProjector = new ActiveTurnSourceProjector(RequirePrompts());
+            var summaryProjector = new ActiveTurnSourceProjector(new SanitizedCodeExplorePrompts(RequirePrompts(), _sanitizer));
             for (var groupCount = 1; groupCount <= eligiblePrefix.Count; groupCount++)
             {
                 cancellationToken.ThrowIfCancellationRequested();

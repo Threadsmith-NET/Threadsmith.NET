@@ -117,7 +117,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         string resultJson,
         string? modelResultContent,
         ToolInvocationContext context,
-        int maximumOutputBytes)
+        int maximumOutputBytes,
+        IOutputSanitizer sanitizer)
     {
         var receipt = JsonSerializer.Deserialize<SourceEditReceipt>(resultJson)
             ?? throw new InvalidOperationException("The sanitized edit receipt could not be deserialized.");

@@ -116,7 +116,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
         string resultJson,
         string? modelResultContent,
         ToolInvocationContext context,
-        int maximumOutputBytes)
+        int maximumOutputBytes,
+        IOutputSanitizer sanitizer)
     {
         ArgumentNullException.ThrowIfNull(context);
         var output = JsonSerializer.Deserialize<JiraReadOutput>(resultJson)

@@ -968,7 +968,17 @@ public sealed record CodeExploreBlastRadius(
     int ReturnedTests,
     int TotalTests,
     IReadOnlyList<string> Omissions,
-    IReadOnlyList<CodeExploreContinuationTarget> ContinuationTargets);
+    IReadOnlyList<CodeExploreContinuationTarget> ContinuationTargets)
+{
+    /// <summary>Distinct caller identities across evaluated anchors, independent of the relationship row cap.</summary>
+    public int? UniqueCallers { get; init; }
+
+    /// <summary>Distinct implementation identities across evaluated anchors, independent of the relationship row cap.</summary>
+    public int? UniqueImplementations { get; init; }
+
+    /// <summary>Whether the relationship search could not evaluate the full requested scope.</summary>
+    public bool SearchIncomplete { get; init; }
+}
 
 /// <summary>One exact source range currently visible in the canonical model request.</summary>
 public sealed record ModelVisibleSourceEntry(
@@ -1047,6 +1057,14 @@ public sealed record CodeExploreResult(
     CodeExploreAdaptiveBudget? AdaptiveBudget = null,
     IReadOnlyList<CodeExploreFileRelevanceSummary>? FileRelevance = null)
 {
+    /// <summary>Host-selected relationship mode retained for output fitting.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public CodeExploreMode RequestedMode { get; init; }
+
+    /// <summary>Whether the request specifically sought associated artifact evidence.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ArtifactsRequested { get; init; }
+
     /// <summary>Whether this result is an exact source page without exploration presentation.</summary>
     public bool IsSourceContinuation { get; init; }
 
@@ -1061,7 +1079,11 @@ public sealed record CodeExploreResult(
 public sealed record CodeExploreSourceText(
     string Path,
     string Text,
-    string FileSha256);
+    string FileSha256)
+{
+    /// <summary>File metadata at capture, for checking freshness without another content read.</summary>
+    public (long Length, DateTime LastWriteTimeUtc)? FileStamp { get; init; }
+}
 
 /// <summary>Bounded current associated artifact text read through the host tool policy boundary.</summary>
 public sealed record CodeExploreArtifactText(
@@ -1093,6 +1115,9 @@ public interface ICodeExploreSourceReader
 {
     /// <summary>Returns whether the path is authorized for source inspection before any content read occurs.</summary>
     bool IsPathAllowed(string path);
+
+    /// <summary>Checks whether a delayed result can still use this capture. Fail closed if unknown.</summary>
+    bool IsCaptureCurrent(CodeExploreSourceText capture) => false;
 
     /// <summary>Reads a bounded current source file after policy, regular-file, and size checks.</summary>
     Task<CodeExploreSourceText> ReadTextAsync(

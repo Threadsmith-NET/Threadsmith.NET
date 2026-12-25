@@ -871,12 +871,13 @@ internal interface IExactMutationAuthorizationTool
 /// <summary>Applies a tool-specific model-output boundary after centralized sanitization.</summary>
 internal interface IPostSanitizationToolOutputBoundary
 {
-    /// <summary>Bounds sanitized structured and alternate model-visible content for one invocation.</summary>
+    /// <summary>Bounds sanitized output, using the invocation sanitizer for any newly rendered content.</summary>
     PostSanitizationToolOutput BoundSanitizedOutput(
         string resultJson,
         string? modelResultContent,
         ToolInvocationContext context,
-        int maximumOutputBytes);
+        int maximumOutputBytes,
+        IOutputSanitizer sanitizer);
 }
 
 /// <summary>Sanitized tool output after applying a tool-specific model boundary.</summary>

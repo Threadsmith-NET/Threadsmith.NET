@@ -372,12 +372,32 @@ public sealed class Plan81CodeExploreToolTests
             }
         }
 
+        public bool IsCaptureCurrent(CodeExploreSourceText capture)
+        {
+            // Recheck the fixture policy and metadata without reading file bytes.
+            try
+            {
+                var info = new FileInfo(NormalizeAndValidate(capture.Path));
+                return info.Exists && capture.FileStamp == (info.Length, info.LastWriteTimeUtc);
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException
+                or IOException
+                or ArgumentException
+                or NotSupportedException
+                or System.Security.SecurityException)
+            {
+                return false;
+            }
+        }
+
         public async Task<CodeExploreSourceText> ReadTextAsync(
             string path,
             int maximumBytes,
             CancellationToken cancellationToken = default)
         {
             var normalized = NormalizeAndValidate(path);
+            var info = new FileInfo(normalized);
+            var stamp = (info.Length, info.LastWriteTimeUtc);
             var bytes = await File.ReadAllBytesAsync(normalized, cancellationToken);
             if (bytes.Length > maximumBytes)
             {
@@ -385,7 +405,7 @@ public sealed class Plan81CodeExploreToolTests
             }
 
             var text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
-            return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes));
+            return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes)) { FileStamp = stamp };
         }
 
         private string NormalizeAndValidate(string path)

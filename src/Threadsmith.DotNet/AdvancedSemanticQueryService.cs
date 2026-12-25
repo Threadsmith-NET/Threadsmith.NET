@@ -914,6 +914,35 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             workspacePath,
             readiness.SourceGeneration)
         { SourceSolution = solution };
+        return await QueryCodeExploreSnapshotAsync(
+            workspaceId,
+            request,
+            sourceReader,
+            visibleSourceFrontier,
+            readiness,
+            snapshot,
+            queryInterpretation,
+            engine.RunSnapshotQueryAsync,
+            generation => EnsureCurrent(engine, generation),
+            timeout.Token,
+            cancellationToken);
+    }
+
+    /// <summary>Runs discovery and projection against the admitted snapshot under its owner's queue and generation fence.</summary>
+    internal async Task<CodeExploreResult> QueryCodeExploreSnapshotAsync(
+        WorkspaceId workspaceId,
+        CodeExploreRequest request,
+        ICodeExploreSourceReader sourceReader,
+        ModelVisibleSourceFrontier? visibleSourceFrontier,
+        CodeExploreReadinessSnapshot readiness,
+        AdvancedSemanticSnapshot snapshot,
+        CodeExploreQueryInterpretation queryInterpretation,
+        Func<Solution, Func<CancellationToken, Task<CodeExploreResult>>, CancellationToken, CancellationToken, Task<CodeExploreResult>> runQueryAsync,
+        Action<long> ensureCurrent,
+        CancellationToken timeout,
+        CancellationToken cancellationToken)
+    {
+        var solution = snapshot.SourceSolution;
         CodeExploreRepositoryScale repositoryScale;
         try
         {
@@ -923,7 +952,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 declarationCatalogEntryCount: null,
                 declarationCatalogComplete: null,
                 associatedArtifactCandidateCount: request.AssociatedArtifactPathAnchors.Count,
-                timeout.Token);
+                timeout);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
         {
@@ -931,7 +960,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 request.AssociatedArtifactPathAnchors.Count);
             request = ApplyCodeExploreAdaptiveDefaults(request, timedOutScale, out var timedOutBudget);
             var timedOutAvailability = CreateInitialTimeoutCodeExploreAvailability(readiness);
-            EnsureCurrent(engine, readiness.Generation);
+            ensureCurrent(readiness.Generation);
             return CreateUnavailableCodeExploreResult(
                 readiness,
                 request,
@@ -944,19 +973,21 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         request = ApplyCodeExploreAdaptiveDefaults(request, repositoryScale, out var adaptiveBudget);
         var fallbackInterpretation = queryInterpretation;
         var fallbackBudget = adaptiveBudget;
+        Func<CodeExploreResult>? relationshipTimeout = null;
         try
         {
             NaturalLanguageCodeExploreDiscovery? preparedDiscovery = null;
             if (BuildCodeExploreAnchors(request, queryInterpretation).Count == 0 && ShouldUseNaturalLanguageDiscovery(queryInterpretation))
             {
                 preparedDiscovery = await DiscoverNaturalLanguageCodeExploreAsync(
-                    workspaceId, snapshot, new SemanticSourceProjection(snapshot.Solution, timeout.Token), sourceReader, request, queryInterpretation, timeout.Token);
+                    workspaceId, snapshot, new SemanticSourceProjection(snapshot.Solution, timeout), sourceReader, request, queryInterpretation, timeout);
             }
 
-            return await engine.RunSnapshotQueryAsync<CodeExploreResult>(
+            return await runQueryAsync(
                 solution,
                 async token =>
                 {
+                    var captures = new CodeExploreSourceCaptures(sourceReader);
                     var operationInterpretation = fallbackInterpretation;
                     var operationBudget = fallbackBudget;
                     var anchors = BuildCodeExploreAnchors(request, operationInterpretation).ToList();
@@ -1010,7 +1041,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
 
                         if (anchors.Count == 0)
                         {
-                            EnsureCurrent(engine, snapshot.Generation);
+                            ensureCurrent(snapshot.Generation);
                             return CreateUnanchoredCodeExploreResult(
                                 snapshot,
                                 request,
@@ -1044,7 +1075,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                                 var pathResult = await ResolveCodeExplorePathAsync(
                                     snapshot,
                                     projection,
-                                    sourceReader,
+                                    captures,
                                     request.Limits.MaximumAlternatives,
                                     anchor,
                                     resolutions,
@@ -1124,10 +1155,51 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                     var remainingSourceCharacters = availableSourceCharacters;
                     var remainingSourceCharactersWithoutSuppression = availableSourceCharacters;
                     var outputBoundReached = false;
+                    var requestedMode = naturalLanguageIntent switch
+                    {
+                        CodeExploreNaturalLanguageIntent.Impact => CodeExploreMode.Impact,
+                        CodeExploreNaturalLanguageIntent.Flow => CodeExploreMode.Flow,
+                        _ => request.Mode,
+                    };
+                    var artifactsRequested = request.AssociatedArtifacts != CodeExploreAssociatedArtifactsMode.Disabled
+                        && (request.AssociatedArtifactPathAnchors.Count > 0 || ShouldIncludeProjectArtifacts(request, operationInterpretation));
+                    var omitUnrequestedTestSource = naturalLanguageIntent is not null && !HasTestFocus(operationInterpretation);
+                    bool IncludeSource(CodeExploreSectionCandidate candidate) => !omitUnrequestedTestSource
+                        || !IsTestSourceCandidate(candidate)
+                        || IsExactSelectedSourceCandidate(candidate, selectedRelevance, operationInterpretation);
+
                     if (!timeReached && projection is not null && !request.IsSourceContinuation)
                     {
                         try
                         {
+                            // Prepare only the primary range. Do not debit or reorder the normal flow-spine allocation.
+                            var primary = candidates.FirstOrDefault(IncludeSource);
+                            if (primary is not null && availableSourceCharacters > 0 && request.Limits.MaximumFiles > 0
+                                && resolutions.Any(resolution => resolution.SelectedSymbol is not null))
+                            {
+                                var allowance = Math.Min(availableSourceCharacters, request.Limits.MaximumPerFileSourceCharacters);
+                                var verified = await ProjectCodeExploreSectionAsync(snapshot, projection, captures, primary, allowance, token);
+                                if (verified.SourceCharacters > 0 && verified.Section.Source.FileSha256 is { } digest)
+                                {
+                                    // Publish only frozen evidence: the queue can abandon non-cooperative relationship work.
+                                    var resolved = resolutions.ToArray();
+                                    var priorOmissions = omissions.ToArray();
+                                    var capture = captures.GetCapture(primary.FilePath);
+                                    Volatile.Write(ref relationshipTimeout, () => CreateRelationshipTimeoutResult(
+                                        snapshot,
+                                        sourceReader,
+                                        capture,
+                                        primary,
+                                        verified,
+                                        digest,
+                                        resolved,
+                                        priorOmissions,
+                                        requestedMode,
+                                        artifactsRequested,
+                                        fallbackBudget));
+                                }
+                            }
+
                             var flowAnchors = await ResolveCodeExploreFlowAnchorsAsync(
                                 snapshot,
                                 projection,
@@ -1164,21 +1236,34 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                                     flowAnchors,
                                     candidates,
                                     token);
+                                blastRadius = blastRadius with
+                                {
+                                    SearchIncomplete = snapshot.Confidence < SemanticConfidenceLevel.FullSemantic
+                                        || snapshot.Solution.ProjectIds.Count < solution.ProjectIds.Count
+                                        || omittedNamedFiles > 0 || flowAnchors.Count < requiredSymbolAnchors.Count
+                                        || resolutions.Any(resolution => resolution.Outcome != CodeExploreResolutionOutcome.Resolved),
+                                };
                                 omissions.AddRange(blastRadius.Omissions);
                             }
+
+                            token.ThrowIfCancellationRequested();
+                            Volatile.Write(ref relationshipTimeout, null);
                         }
                         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
                         {
+                            if (relationshipTimeout is not null)
+                            {
+                                throw;
+                            }
+
                             timeReached = true;
                             omissions.Add(ModelVisibleStructuredFact.Exact(
-                                "The code exploration time limit was reached during flow composition."));
+                                "The code exploration time limit was reached during relationship analysis; results are incomplete."));
                         }
                     }
 
                     if (!timeReached && projection is not null)
                     {
-                        var omitUnrequestedTestSource = naturalLanguageIntent is not null
-                            && !HasTestFocus(operationInterpretation);
                         if (omitUnrequestedTestSource
                             && candidates.Any(candidate => IsTestSourceCandidate(candidate)
                                 && !IsExactSelectedSourceCandidate(candidate, selectedRelevance, operationInterpretation)))
@@ -1187,11 +1272,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                                 "Unrequested test source was omitted; compact test dependencies remain available in blast-radius evidence."));
                         }
 
-                        await ProjectAvailableSourceAsync(
-                            candidate => !omitUnrequestedTestSource
-                                || !IsTestSourceCandidate(candidate)
-                                || IsExactSelectedSourceCandidate(candidate, selectedRelevance, operationInterpretation),
-                            "source projection");
+                        await ProjectAvailableSourceAsync(IncludeSource, "source projection");
                     }
 
                     async Task ProjectAvailableSourceAsync(
@@ -1301,12 +1382,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                                 {
                                     dedupCandidateRanges++;
                                     var priorCovered = await TryCreateCodeExploreBackReferenceAsync(
-                                    workspaceId,
-                                    snapshot,
-                                    sourceReader,
-                                    visibleSourceFrontier,
-                                    candidate,
-                                    token);
+                                        workspaceId, snapshot, captures, visibleSourceFrontier, candidate, token);
                                     if (priorCovered.BackReference is not null)
                                     {
                                         selectedArtifactOrigins.Add(candidate);
@@ -1326,12 +1402,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                                     }
 
                                     prepared[key] = await ProjectCodeExploreSectionAsync(
-                                    snapshot,
-                                    activeProjection,
-                                    sourceReader,
-                                    candidate,
-                                    request.Limits.MaximumPerFileSourceCharacters,
-                                    token);
+                                        snapshot, activeProjection, captures, candidate, request.Limits.MaximumPerFileSourceCharacters, token);
                                 }
                                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
                                 {
@@ -1516,7 +1587,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                     var symbolResolutionComplete = !timeReached && omittedNamedFiles == 0
                         && resolutions.Count == anchors.Count
                         && resolutions.All(resolution => resolution.Outcome == CodeExploreResolutionOutcome.Resolved);
-                    EnsureCurrent(engine, snapshot.Generation);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ensureCurrent(snapshot.Generation);
                     var hasUnloadedSource = selectedSections.Any(section => string.IsNullOrWhiteSpace(section.ProjectName));
                     if (snapshot.Confidence < SemanticConfidenceLevel.FullSemantic || hasUnloadedSource)
                     {
@@ -1653,16 +1725,55 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                         fileRelevance)
                     {
                         IsSourceContinuation = request.IsSourceContinuation,
+                        RequestedMode = requestedMode,
+                        ArtifactsRequested = artifactsRequested,
                     };
                 },
-                timeout.Token,
+                timeout,
                 cancellationToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
         {
-            EnsureCurrent(engine, snapshot.Generation);
-            return CreateUnavailableCodeExploreResult(readiness, request, fallbackInterpretation, CreateInitialTimeoutCodeExploreAvailability(readiness), fallbackBudget);
+            var partial = Volatile.Read(ref relationshipTimeout)?.Invoke();
+            ensureCurrent(snapshot.Generation);
+            cancellationToken.ThrowIfCancellationRequested();
+            return partial ?? CreateUnavailableCodeExploreResult(readiness, request, fallbackInterpretation, CreateInitialTimeoutCodeExploreAvailability(readiness), fallbackBudget);
         }
+    }
+
+    /// <summary>Checks frontier ownership before considering range and digest evidence.</summary>
+    internal static bool MatchesVisibleSource(ModelVisibleSourceEntry entry, WorkspaceId workspaceId, string repositoryPath, long generation, string relativePath, StringComparer comparer)
+    {
+        return entry.WorkspaceGeneration == generation && comparer.Equals(entry.FilePath, relativePath)
+            && (entry.WorkspaceId is null || entry.WorkspaceId == workspaceId)
+            && IsSameRepositoryPath(entry.RepositoryPath, repositoryPath, comparer);
+    }
+
+    /// <summary>Filters declarations in catalog order with policy decisions scoped to this pass.</summary>
+    internal static CodeExploreDeclarationCatalogEntry[] GetAllowedCodeExploreCatalogEntries(
+        IReadOnlyList<CodeExploreDeclarationCatalogEntry> declarations,
+        ICodeExploreSourceReader sourceReader,
+        CancellationToken cancellationToken)
+    {
+        // Reuse both admissions and denials for interleaved declarations.
+        var decisions = new Dictionary<string, bool>(PathComparer);
+        var entries = new List<CodeExploreDeclarationCatalogEntry>();
+        foreach (var entry in declarations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!decisions.TryGetValue(entry.FilePath, out var allowed))
+            {
+                allowed = sourceReader.IsPathAllowed(entry.FilePath);
+                decisions.Add(entry.FilePath, allowed);
+            }
+
+            if (allowed)
+            {
+                entries.Add(entry);
+            }
+        }
+
+        return [.. entries];
     }
 
     /// <summary>Discovers bounded syntax/path ownership without preparing compilations or generated documents.</summary>
@@ -2458,6 +2569,79 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
     {
         var normalized = candidate.FilePath.Replace('\\', '/');
         return OperatingSystem.IsWindows() ? normalized.ToUpperInvariant() : normalized;
+    }
+
+    private CodeExploreResult CreateRelationshipTimeoutResult(
+        AdvancedSemanticSnapshot snapshot,
+        ICodeExploreSourceReader reader,
+        CodeExploreSourceText? capture,
+        CodeExploreSectionCandidate primary,
+        ProjectedCodeExploreSection verified,
+        string digest,
+        CodeExploreAnchorResolution[] resolutions,
+        string[] priorOmissions,
+        CodeExploreMode requestedMode,
+        bool artifactsRequested,
+        CodeExploreAdaptiveBudget budget)
+    {
+        // Only publish the verified range under the same invocation's current authorization.
+        var allowed = verified.IsSourceGenerated || (capture is not null
+            && reader.IsPathAllowed(primary.FilePath) && reader.IsCaptureCurrent(capture));
+        var section = verified.Section;
+        CodeExploreFileSection[] sections = allowed ? [section] : [];
+        var targets = allowed ? verified.ContinuationTargets : [];
+        CodeExploreEmissionRecord[] emissions = allowed
+            ? [new(section.FilePath, section.Source.Range, digest, section.Source.RangeSha256, verified.SourceCharacters)]
+            : [];
+
+        // No partial relationship counts have been committed. Supply a retry for the primary symbol.
+        var omissions = priorOmissions.ToList();
+        omissions.Add(ModelVisibleStructuredFact.Exact("The code exploration time limit was reached during relationship analysis; results are incomplete."));
+        var reason = omissions[^1];
+        if (allowed)
+        {
+            omissions.AddRange(section.Source.OmittedRanges);
+        }
+        else
+        {
+            omissions.Add(ModelVisibleStructuredFact.Exact("The current primary source could not be verified and was omitted."));
+        }
+
+        var coverage = new CodeExploreCoverage(false, snapshot.Confidence == SemanticConfidenceLevel.FullSemantic, false, false, omissions);
+        var retries = new List<CodeExploreContinuationTarget>();
+        if (allowed && primary.Identity is { } identity)
+        {
+            AddBlastContinuation(retries, snapshot, identity.Id);
+        }
+
+        var impact = new CodeExploreBlastRadius([], 0, 0, 0, 0, 0, 0, 0, 0, [reason], retries)
+        {
+            UniqueCallers = 0,
+            UniqueImplementations = 0,
+            SearchIncomplete = true,
+        };
+        var flow = requestedMode == CodeExploreMode.Flow
+            ? new CodeExploreFlow([], [], [], [], [], new SemanticTraversalSummary(0, 0, false, false, false, false, true, [reason]))
+            : null;
+        var availability = CreateCodeExploreAvailability(snapshot, coverage, resolutions, sections, [], targets, timeReached: true);
+        return new CodeExploreResult(
+            snapshot.Generation,
+            snapshot.Confidence,
+            resolutions,
+            sections,
+            coverage,
+            omissions,
+            targets,
+            flow,
+            impact,
+            Emissions: emissions,
+            Availability: availability,
+            Presentation: CreateCodeExplorePresentation(availability, sections, [], targets, omissions, null, budget.PresentationVerbosity),
+            AdaptiveBudget: budget)
+        {
+            RequestedMode = requestedMode,
+            ArtifactsRequested = artifactsRequested,
+        };
     }
 
     private CodeExploreAvailability CreateCodeExploreAvailability(
@@ -5065,6 +5249,47 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         CodeExploreSymbolGroup Group,
         CodeExploreLocation Location);
 
+    /// <summary>Shares only current bytes across one invocation's sequential source projections.</summary>
+    private sealed class CodeExploreSourceCaptures : ICodeExploreSourceReader
+    {
+        private readonly ICodeExploreSourceReader _reader;
+        private readonly Dictionary<string, CodeExploreSourceText> _files = new(PathComparer);
+
+        internal CodeExploreSourceCaptures(ICodeExploreSourceReader reader)
+        {
+            _reader = reader;
+        }
+
+        /// <inheritdoc />
+        public bool IsPathAllowed(string path) => _reader.IsPathAllowed(path);
+
+        /// <inheritdoc />
+        public bool IsCaptureCurrent(CodeExploreSourceText capture) => _reader.IsCaptureCurrent(capture);
+
+        /// <inheritdoc />
+        public async Task<CodeExploreSourceText> ReadTextAsync(string path, int maximumBytes, CancellationToken cancellationToken = default)
+        {
+            // All consumers use the same invocation-wide source byte ceiling.
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_files.TryGetValue(path, out var capture))
+            {
+                capture = await _reader.ReadTextAsync(path, maximumBytes, cancellationToken);
+                _files.Add(path, capture);
+                return capture;
+            }
+
+            // A prior read does not authorize a later range.
+            if (!_reader.IsPathAllowed(path))
+            {
+                throw new UnauthorizedAccessException();
+            }
+
+            return capture;
+        }
+
+        internal CodeExploreSourceText? GetCapture(string path) => _files.GetValueOrDefault(path);
+    }
+
     private sealed record CodeExploreSectionCandidate(
         Document? Document,
         string FilePath,
@@ -5083,7 +5308,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         long? ExpectedWorkspaceGeneration,
         int? AllocationRank,
         SourceText? PreloadedText,
-        string? PreloadedFileSha256,
         CodeExploreSourceImportance Importance = CodeExploreSourceImportance.Supporting,
         bool IsFlowSpine = false,
         bool IsSourceGenerated = false)
@@ -6402,7 +6626,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             null,
             null,
             null,
-            null,
             CodeExploreSourceImportance.FlowSpine,
             true));
     }
@@ -6805,6 +7028,8 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         var countedTestProjectIds = new HashSet<ProjectId>();
         var returnedProjectIds = new HashSet<ProjectId>();
         var returnedTestProjectIds = new HashSet<ProjectId>();
+        var uniqueCallers = new HashSet<string>(StringComparer.Ordinal);
+        var uniqueImplementations = new HashSet<string>(StringComparer.Ordinal);
         var totalCallers = 0;
         var totalImplementations = 0;
         var totalProjects = 0;
@@ -6821,6 +7046,9 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 .Distinct(SymbolEqualityComparer.Default)
                 .OrderBy(symbol => CreateIdentity(symbol).Id, StringComparer.Ordinal)
                 .ToArray();
+
+            // Count discovered identities before applying delivery caps to the per-anchor relationships.
+            uniqueCallers.UnionWith(callers.Select(symbol => CreateIdentity(symbol).Id));
             totalCallers += callers.Length;
             foreach (var caller in callers)
             {
@@ -6851,6 +7079,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 .Distinct(SymbolEqualityComparer.Default)
                 .OrderBy(symbol => CreateIdentity(symbol).Id, StringComparer.Ordinal)
                 .ToArray();
+            uniqueImplementations.UnionWith(implementations.Select(symbol => CreateIdentity(symbol).Id));
             totalImplementations += implementations.Length;
             foreach (var implementation in implementations)
             {
@@ -6948,7 +7177,11 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             items.Count(item => item.Kind == ImpactKind.Test),
             totalTests,
             omissions.Distinct(StringComparer.Ordinal).ToArray(),
-            continuations.DistinctBy(target => $"{target.Kind}:{target.Anchor}:{target.WorkspaceGeneration}:{target.Reason}").ToArray());
+            continuations.DistinctBy(target => $"{target.Kind}:{target.Anchor}:{target.WorkspaceGeneration}:{target.Reason}").ToArray())
+        {
+            UniqueCallers = uniqueCallers.Count,
+            UniqueImplementations = uniqueImplementations.Count,
+        };
     }
 
     private static async Task<bool> TryAddBlastSymbolItemAsync(
@@ -7363,7 +7596,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             snapshot,
             projection,
             cancellationToken);
-        var allowedEntries = GetAllowedCodeExploreCatalogEntries(catalog, sourceReader, cancellationToken);
+        var allowedEntries = GetAllowedCodeExploreCatalogEntries(catalog.Entries, sourceReader, cancellationToken);
         if (allowedEntries.Length != catalog.Entries.Count)
         {
             allowedEntries = [.. LinkCodeExploreToolCapabilities(allowedEntries, cancellationToken)];
@@ -8551,24 +8784,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         }
 
         return names.Order(StringComparer.Ordinal).ToArray();
-    }
-
-    private static CodeExploreDeclarationCatalogEntry[] GetAllowedCodeExploreCatalogEntries(
-        CodeExploreDeclarationCatalog catalog,
-        ICodeExploreSourceReader sourceReader,
-        CancellationToken cancellationToken)
-    {
-        var entries = new List<CodeExploreDeclarationCatalogEntry>();
-        foreach (var entry in catalog.Entries)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (sourceReader.IsPathAllowed(entry.FilePath))
-            {
-                entries.Add(entry);
-            }
-        }
-
-        return [.. entries];
     }
 
     private static CodeExploreQueryInterpretation RemoveRepositoryNameContextTerm(
@@ -12536,7 +12751,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 anchor.ExpectedWorkspaceGeneration,
                 anchor.AllocationRank,
                 SourceText.From(sourceText.Text, Encoding.UTF8),
-                sourceText.FileSha256,
                 CodeExploreSourceImportance.Pinned));
             return new(false);
         }
@@ -12879,7 +13093,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 null,
                 anchor.AllocationRank,
                 null,
-                null,
                 importance,
                 importance == CodeExploreSourceImportance.FlowSpine,
                 locatedDocument.IsSourceGenerated));
@@ -12928,7 +13141,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
                 null,
                 null,
                 anchor.AllocationRank,
-                null,
                 null,
                 importance,
                 importance == CodeExploreSourceImportance.FlowSpine,
@@ -13076,7 +13288,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             anchor.ExpectedWorkspaceGeneration,
             anchor.AllocationRank,
             null,
-            null,
             CodeExploreSourceImportance.Pinned);
     }
 
@@ -13094,7 +13305,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         }
 
         var relativePath = ToRepositoryRelativePath(candidate.FilePath, snapshot.RepositoryPath);
-        if (!IsSameRepositoryPath(visibleSourceFrontier.RepositoryPath, snapshot.RepositoryPath)
+        if (!IsSameRepositoryPath(visibleSourceFrontier.RepositoryPath, snapshot.RepositoryPath, PathComparer)
             || (visibleSourceFrontier.WorkspaceId is not null && visibleSourceFrontier.WorkspaceId != workspaceId))
         {
             return new(null, 0, "Visible source coverage belonged to a different repository or workspace; source was not suppressed.");
@@ -13105,7 +13316,11 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return new(null, 0, "The candidate expected a different workspace generation; source was not suppressed and ordinary continuation checks handled the candidate.");
         }
 
-        if (!Path.IsPathRooted(candidate.FilePath) || !sourceReader.IsPathAllowed(candidate.FilePath))
+        // Exclude unrelated paths before loading even the candidate's semantic text.
+        var eligible = visibleSourceFrontier.Entries.Where(entry =>
+            MatchesVisibleSource(entry, workspaceId, snapshot.RepositoryPath, snapshot.Generation, relativePath, PathComparer));
+        if (candidate.IsSourceGenerated || !eligible.Any()
+            || !Path.IsPathRooted(candidate.FilePath) || !sourceReader.IsPathAllowed(candidate.FilePath))
         {
             return new(null, 0, null);
         }
@@ -13120,18 +13335,6 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return new(null, 0, "The candidate range was too small or uncertain for code_explore source back-reference suppression.");
         }
 
-        var fileIdentity = candidate.Document is null && candidate.PreloadedFileSha256 is not null
-            ? (FileSha256: candidate.PreloadedFileSha256, DriftReason: (string?)null)
-            : await VerifyCurrentFileIdentityAsync(
-                sourceReader,
-                candidate.FilePath,
-                text,
-                cancellationToken);
-        if (fileIdentity.DriftReason is not null || fileIdentity.FileSha256 is null)
-        {
-            return new(null, 0, "Current file identity could not be proven; source was not suppressed and ordinary drift checks handled the candidate.");
-        }
-
         var safeStart = Math.Min(span.Value.Start, text.Length);
         var safeEnd = Math.Min(span.Value.End, text.Length);
         var startLineIndex = text.Lines.GetLineFromPosition(safeStart).LineNumber;
@@ -13143,12 +13346,22 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             endLineIndex + 1,
             text.Lines[endLineIndex].ToString().Length + 1);
 
-        // Suppress source only when visible coverage contains the range under the same generation and digest.
-        var matching = visibleSourceFrontier.Entries
-            .Where(entry => string.Equals(entry.FilePath, relativePath, StringComparison.OrdinalIgnoreCase)
-                && entry.WorkspaceGeneration == snapshot.Generation
-                && string.Equals(entry.FileSha256, fileIdentity.FileSha256, StringComparison.OrdinalIgnoreCase)
-                && ContainsRange(entry.Range, range))
+        // Only a covering entry can justify reading current bytes for suppression.
+        var covering = eligible.Where(entry => ContainsRange(entry.Range, range)).ToArray();
+        if (covering.Length == 0)
+        {
+            return new(null, 0, "No visible source entry covered the candidate range.");
+        }
+
+        var fileIdentity = await VerifyCurrentFileIdentityAsync(sourceReader, candidate.FilePath, text, cancellationToken);
+        if (fileIdentity.DriftReason is not null || fileIdentity.FileSha256 is null
+            || (candidate.ExpectedFileSha256 is { } expected && !string.Equals(expected, fileIdentity.FileSha256, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new(null, 0, "Current file identity could not be proven; source was not suppressed and ordinary drift checks handled the candidate.");
+        }
+
+        var matching = covering
+            .Where(entry => string.Equals(entry.FileSha256, fileIdentity.FileSha256, StringComparison.OrdinalIgnoreCase))
             .OrderBy(entry => entry.HolderId, StringComparer.Ordinal)
             .ThenBy(entry => entry.ToolCallId, StringComparer.Ordinal)
             .FirstOrDefault();
@@ -13183,12 +13396,11 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         return new(backReference, candidateSourceCharacters, null);
     }
 
-    private static bool IsSameRepositoryPath(string left, string right)
+    private static bool IsSameRepositoryPath(string left, string right, StringComparer comparer)
     {
-        return string.Equals(
-            Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            StringComparison.OrdinalIgnoreCase);
+        return comparer.Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)));
     }
 
     private static bool ContainsRange(SourceRange covering, SourceRange requested)
@@ -13290,9 +13502,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             return new(omitted, 0, []);
         }
 
-        if (!isSourceGenerated
-            && candidate.Document is not null
-            && !sourceReader.IsPathAllowed(candidate.FilePath))
+        if (!isSourceGenerated && !sourceReader.IsPathAllowed(candidate.FilePath))
         {
             var source = new CodeExploreSourceRange(
                 candidate.Location?.Range ?? CreateLineRange(candidate.PreferredLine ?? 1),
@@ -13344,13 +13554,11 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
         // Verify captured source identity and any continuation digest before projecting numbered lines.
         var fileIdentity = isSourceGenerated
             ? (FileSha256: ComputeSha256(text.ToString()), DriftReason: (string?)null)
-            : candidate.Document is null && candidate.PreloadedFileSha256 is not null
-                ? (FileSha256: candidate.PreloadedFileSha256, DriftReason: (string?)null)
-                : await VerifyCurrentFileIdentityAsync(
-                    sourceReader,
-                    candidate.FilePath,
-                    text,
-                    cancellationToken);
+            : await VerifyCurrentFileIdentityAsync(
+                sourceReader,
+                candidate.FilePath,
+                text,
+                cancellationToken);
         if (fileIdentity.DriftReason is null
             && candidate.ExpectedFileSha256 is { } expectedFileSha256
             && !string.Equals(fileIdentity.FileSha256, expectedFileSha256, StringComparison.OrdinalIgnoreCase))
@@ -13547,6 +13755,12 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             or DecoderFallbackException)
         {
             return (null, $"The current source file could not be read for identity verification: {exception.GetType().Name}.");
+        }
+
+        // Check capture freshness without reading the same file content again.
+        if (!sourceReader.IsCaptureCurrent(current))
+        {
+            return (current.FileSha256, "The source capture is no longer current; source was omitted to avoid stale evidence.");
         }
 
         return string.Equals(current.Text, semanticContent, StringComparison.Ordinal)
@@ -14079,6 +14293,7 @@ public sealed class AdvancedSemanticQueryService : IAdvancedSemanticQueryService
             CreateSourceAllocationKey(candidate),
             candidate.Location?.ProjectName ?? string.Empty,
             candidate.Location?.TargetFramework ?? string.Empty,
+            candidate.ExpectedFileSha256 ?? string.Empty,
             start,
             end);
     }

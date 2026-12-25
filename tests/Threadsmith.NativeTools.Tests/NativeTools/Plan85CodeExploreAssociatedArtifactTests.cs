@@ -530,15 +530,35 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             return new CodeExploreArtifactPathProbe(true, mediaKind, null);
         }
 
+        public bool IsCaptureCurrent(CodeExploreSourceText capture)
+        {
+            // Recheck the fixture policy and metadata without reading file bytes.
+            try
+            {
+                var info = new FileInfo(Normalize(capture.Path));
+                return info.Exists && capture.FileStamp == (info.Length, info.LastWriteTimeUtc);
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException
+                or IOException
+                or ArgumentException
+                or NotSupportedException
+                or System.Security.SecurityException)
+            {
+                return false;
+            }
+        }
+
         public async Task<CodeExploreSourceText> ReadTextAsync(
             string path,
             int maximumBytes,
             CancellationToken cancellationToken = default)
         {
             var normalized = Normalize(path);
+            var info = new FileInfo(normalized);
+            var stamp = (info.Length, info.LastWriteTimeUtc);
             var bytes = await ReadBoundedBytesAsync(normalized, maximumBytes, cancellationToken);
             var text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
-            return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes));
+            return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes)) { FileStamp = stamp };
         }
 
         public async Task<CodeExploreArtifactText> ReadArtifactTextAsync(

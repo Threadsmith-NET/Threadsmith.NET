@@ -51,9 +51,12 @@ public sealed partial class SemanticEngine
         SemanticPreparationLimits preparationLimits,
         TimeSpan? cancellationBackstop = null,
         SemanticResourceLimits? resourceLimits = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Solution? initialSolution = null)
         : this(events, logger, prompts, cancellationBackstop, preparationLimits.ApplyTo(resourceLimits), timeProvider: timeProvider)
     {
+        // Tests can supply an immutable snapshot without opening MSBuild. Its workspace remains caller-owned.
+        _solution = initialSolution;
     }
 
     /// <summary>Joins terminal warm coverage, used by deterministic verification and complete refresh.</summary>

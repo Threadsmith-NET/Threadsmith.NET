@@ -733,6 +733,12 @@ public static class PromptFileNames
     /// <summary>Gets the stable filename for the ToolCodeExploreBlastRadiusSection prompt asset.</summary>
     public const string ToolCodeExploreBlastRadiusSection = "Tool-code_explore-BlastRadiusSection.md";
 
+    /// <summary>Gets the distinct-symbol unit label for blast-radius counts.</summary>
+    public const string ToolCodeExploreBlastRadiusDistinctCountKind = "Tool-code_explore-BlastRadiusDistinctCountKind.md";
+
+    /// <summary>Gets the legacy-relationship unit label for blast-radius counts.</summary>
+    public const string ToolCodeExploreBlastRadiusLegacyCountKind = "Tool-code_explore-BlastRadiusLegacyCountKind.md";
+
     /// <summary>Gets the stable filename for the ToolCodeExploreModelBudgetOmission prompt asset.</summary>
     public const string ToolCodeExploreModelBudgetOmission = "Tool-code_explore-ModelBudgetOmission.md";
 
@@ -1265,6 +1271,8 @@ public static class PromptFileNames
         ToolCodeExploreResultHeader,
         ToolCodeExploreAvailabilitySection,
         ToolCodeExploreBlastRadiusSection,
+        ToolCodeExploreBlastRadiusDistinctCountKind,
+        ToolCodeExploreBlastRadiusLegacyCountKind,
         ToolCodeExploreModelBudgetOmission,
         ToolCodeExploreSourceSection,
         ToolCodeExploreBackReferencesSection,
@@ -1819,6 +1827,9 @@ public static class PromptAssetCatalog
                     [PromptFileNames.ToolCodeExploreAssociatedArtifactsSection] = Set("Items"),
                     [PromptFileNames.ToolCodeExploreFileRelevanceSection] = Set("Items"),
                     [PromptFileNames.ToolCodeExploreBlastRadiusSection] = Set(
+                        "CallerCountKind",
+                        "ImplementationCountKind",
+                        "SearchIncomplete",
                         "ReturnedCallers",
                         "TotalCallers",
                         "CallerPluralSuffix",

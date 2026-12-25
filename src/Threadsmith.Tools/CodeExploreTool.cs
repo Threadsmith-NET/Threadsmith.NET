@@ -25,6 +25,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     private const string MaxFilesArgumentDescription = "Optional source-bearing file count hint. Omit or use a nonpositive value for the configured host default. A positive value requests a narrower source-bearing file count subject to host limits; it does not set the source-length budget.";
     private const string QueryArgumentDescription = "A C# question, symbol, file, or code term. Name related targets together; for a flow, include both endpoints. Natural-language questions are supported without a preliminary symbol search.";
     private const string ResultBoundOmission = "Code exploration metadata was bounded to fit the effective output budget.";
+    private const string RequestedEvidenceBoundOmission = "Requested evidence was omitted to fit the effective output budget.";
     private readonly CodeExploreOptions _options;
     private readonly IPromptLoader _prompts;
     private readonly ICodeExploreService _service;
@@ -88,7 +89,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         var effectiveInput = ApplyModelBudget(request, context.Invocation, out var budgetSource);
         if (context.Invocation.WorkspaceId is not { } workspaceId)
         {
-            var unavailable = CreateNoWorkspaceResult(effectiveInput);
+            var unavailable = RetainRequestedIntent(CreateNoWorkspaceResult(effectiveInput), effectiveInput);
             unavailable = ApplyBudgetSource(unavailable, budgetSource);
             unavailable = BoundResultForModelBudget(unavailable, context.Invocation);
             return new(unavailable, [new ToolProvenanceSource("repository", context.Invocation.RepositoryPath)], IsTruncated(unavailable));
@@ -103,6 +104,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             cancellationToken);
 
         // Apply invocation confinement and exact output bounds before deriving delivered provenance.
+        result = RetainRequestedIntent(result, effectiveInput);
         result = ApplyBudgetSource(result, budgetSource);
         result = Confine(result, context.Invocation);
         result = BoundResultForModelBudget(result, context.Invocation);
@@ -121,10 +123,26 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     internal static CodeExploreResult BoundResultToMaximumBytes(
         CodeExploreResult result,
         int maximumSerializedBytes,
-        IPromptLoader prompts)
+        IPromptLoader prompts,
+        CodeExploreOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(prompts);
-        return BoundResultToMaximumBytesCore(result, maximumSerializedBytes, prompts);
+        return BoundResultToMaximumBytesCore(result, maximumSerializedBytes, prompts, (options ?? new CodeExploreOptions()).Resolve());
+    }
+
+    /// <summary>Retains explicit request intent when a service result does not carry it.</summary>
+    internal static CodeExploreResult RetainRequestedIntent(CodeExploreResult result, CodeExploreRequest request)
+    {
+        return result with
+        {
+            RequestedMode = (request.Mode is CodeExploreMode.Impact or CodeExploreMode.Flow
+                || result.RequestedMode == CodeExploreMode.Auto)
+                ? request.Mode
+                : result.RequestedMode,
+            ArtifactsRequested = result.ArtifactsRequested
+                || request.AssociatedArtifacts == CodeExploreAssociatedArtifactsMode.Enabled
+                || request.AssociatedArtifactPathAnchors.Count > 0,
+        };
     }
 
     /// <inheritdoc />
@@ -474,13 +492,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return result;
         }
 
-        return BoundResultToMaximumBytes(result, maximumSerializedBytes, _prompts);
+        return BoundResultToMaximumBytes(result, maximumSerializedBytes, _prompts, _options);
     }
 
     private static CodeExploreResult BoundResultToMaximumBytesCore(
         CodeExploreResult result,
         int maximumSerializedBytes,
-        IPromptLoader prompts)
+        IPromptLoader prompts,
+        CodeExploreOptions options)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumSerializedBytes);
@@ -511,13 +530,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         bounded = TrimPresentation(bounded, fits);
         bounded = TrimFileRelevance(bounded, fits);
         bounded = TrimCandidateSummaries(bounded, fits);
-        bounded = TrimBlastRadius(bounded, fits);
+        bounded = TrimBlastRadius(bounded, fits, options);
         bounded = TrimFlow(bounded, fits);
-        bounded = TrimAssociatedArtifacts(bounded, fits, prompts);
+        bounded = TrimAssociatedArtifacts(bounded, fits, prompts, options);
         bounded = TrimBackReferences(bounded, fits);
         bounded = TrimEmissions(bounded, fits);
         bounded = TrimAnchorAlternatives(bounded, fits);
         bounded = TrimNonSourceMetadataForSourceRetention(bounded, fits);
+        var sourceRetentionCandidate = bounded;
         bounded = TrimFileSections(bounded, prioritizedSections, fits, prompts);
         bounded = TrimContinuationTargets(bounded, fits);
         if (fits(bounded))
@@ -525,7 +545,40 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return bounded;
         }
 
-        // Fall back to a minimal incomplete envelope, retaining one source continuation when it fits.
+        // Release the last requested item only after optional metadata and source have been reduced.
+        bounded = TrimBlastRadius(bounded, fits, options, preserveRequestedEvidence: false);
+        bounded = TrimFlow(bounded, fits, preserveRequestedEvidence: false);
+        bounded = TrimAssociatedArtifacts(bounded, fits, prompts, options, preserveRequestedEvidence: false);
+
+        // Reuse the source fit after an oversized requested item has been replaced by recovery.
+        if (HasRequestedIntent(bounded) && sourceRetentionCandidate.FileSections.Count > bounded.FileSections.Count)
+        {
+            var withSource = sourceRetentionCandidate with
+            {
+                BlastRadius = bounded.BlastRadius,
+                Flow = bounded.Flow,
+                AssociatedArtifacts = bounded.AssociatedArtifacts,
+                ArtifactCoverage = bounded.ArtifactCoverage,
+                Omissions = bounded.Omissions,
+            };
+            bounded = TrimFileSections(withSource, prioritizedSections, fits, prompts);
+            bounded = TrimContinuationTargets(bounded, fits);
+        }
+
+        if (HasRequestedIntent(bounded))
+        {
+            bounded = MarkResultBound(bounded with
+            {
+                Omissions = [.. bounded.Omissions.Where(omission => omission != RequestedEvidenceBoundOmission), RequestedEvidenceBoundOmission],
+            });
+        }
+
+        if (fits(bounded))
+        {
+            return bounded;
+        }
+
+        // Fall back to a minimal incomplete envelope, retaining requested recovery when it fits.
         var minimalContinuationTargets = bounded.ContinuationTargets
             .Where(IsSourceContinuationTarget)
             .Take(1)
@@ -579,6 +632,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 Omissions = AddResultBoundOmission(bounded.Coverage.Omissions),
             },
         };
+        minimal = RetainRequestedRecovery(minimal, bounded, options);
         if (GetSerializedByteCount(minimal) <= maximumSerializedBytes)
         {
             return minimal;
@@ -595,7 +649,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return minimalWithoutContinuation;
         }
 
-        return CreateTerminalModelBudgetResult(minimalWithoutContinuation, maximumSerializedBytes);
+        return CreateTerminalModelBudgetResult(minimalWithoutContinuation, maximumSerializedBytes, options);
     }
 
     private static IReadOnlyList<CodeExploreFileSection> PrioritizeFileSectionsForModelBudget(
@@ -639,7 +693,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
-        if (result.FileSections.Count == 0 || fits(result))
+        if ((result.FileSections.Count == 0 && !HasRequestedIntent(result)) || fits(result))
         {
             return result;
         }
@@ -650,7 +704,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             Discovery = null,
             Allocation = null,
             Deduplication = null,
-            ArtifactCoverage = null,
+            ArtifactCoverage = IsArtifactEvidenceRequested(result) ? result.ArtifactCoverage : null,
             AdaptiveBudget = null,
             Availability = result.Availability?.Status == CodeExploreAvailabilityStatus.Available
                 ? null
@@ -665,8 +719,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             result with
             {
                 ResolvedAnchors = [],
-                Flow = null,
-                BlastRadius = null,
+                Flow = result.RequestedMode == CodeExploreMode.Flow ? result.Flow : null,
+                BlastRadius = result.RequestedMode == CodeExploreMode.Impact ? result.BlastRadius : null,
             },
             symbolResolutionComplete: false);
     }
@@ -690,7 +744,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private static CodeExploreResult CreateTerminalModelBudgetResult(
         CodeExploreResult result,
-        int maximumSerializedBytes)
+        int maximumSerializedBytes,
+        CodeExploreOptions options)
     {
         var terminal = new CodeExploreResult(
             result.WorkspaceGeneration,
@@ -703,19 +758,30 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 SourceComplete: false,
                 OutputComplete: false,
                 Omissions: []),
-            [ResultBoundOmission],
+            [HasRequestedIntent(result) ? RequestedEvidenceBoundOmission : ResultBoundOmission],
             [])
         {
+            RequestedMode = result.RequestedMode,
+            ArtifactsRequested = result.ArtifactsRequested,
             EffectiveMaximumMarkdownBytes = result.EffectiveMaximumMarkdownBytes,
             OmittedSourceContinuationCount = result.OmittedSourceContinuationCount
                 + CountSourceContinuationTargets(result.ContinuationTargets),
         };
+        var withRecovery = RetainRequestedRecovery(terminal, result, options);
+        if (GetSerializedByteCount(withRecovery) <= maximumSerializedBytes)
+        {
+            return withRecovery;
+        }
+
         if (GetSerializedByteCount(terminal) <= maximumSerializedBytes)
         {
             return terminal;
         }
 
-        terminal = terminal with { Omissions = [] };
+        terminal = terminal with
+        {
+            Omissions = HasRequestedIntent(result) ? [RequestedEvidenceBoundOmission] : [],
+        };
         if (GetSerializedByteCount(terminal) <= maximumSerializedBytes)
         {
             return terminal;
@@ -819,15 +885,28 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private static CodeExploreResult TrimBlastRadius(
         CodeExploreResult result,
-        Predicate<CodeExploreResult> fits)
+        Predicate<CodeExploreResult> fits,
+        CodeExploreOptions options,
+        bool preserveRequestedEvidence = true)
     {
         var blastRadius = result.BlastRadius;
-        while (blastRadius is { Items.Count: > 0 } && !fits(result))
+        var minimumItems = preserveRequestedEvidence && result.RequestedMode == CodeExploreMode.Impact ? 1 : 0;
+        while (blastRadius is not null && blastRadius.Items.Count > minimumItems && !fits(result))
         {
-            var items = blastRadius.Items.Take(blastRadius.Items.Count / 2).ToArray();
+            // Retain a small requested relationship instead of an oversized first row.
+            CodeExploreBlastRadiusItem[] orderedItems = result.RequestedMode == CodeExploreMode.Impact
+                ? [.. blastRadius.Items.OrderBy(item => JsonSerializer.SerializeToUtf8Bytes(item).Length)]
+                : [.. blastRadius.Items];
+            var retainedCount = Math.Max(minimumItems, orderedItems.Length / 2);
+            var items = orderedItems.Take(retainedCount).ToArray();
+            var targets = result.RequestedMode == CodeExploreMode.Impact
+                ? blastRadius.ContinuationTargets.Concat(orderedItems.Skip(retainedCount)
+                    .Select(item => CreateTrimmedImpactContinuation(item, result.WorkspaceGeneration)))
+                : blastRadius.ContinuationTargets;
             blastRadius = blastRadius with
             {
                 Items = items,
+                ContinuationTargets = targets.DistinctBy(target => (target.Kind, target.Anchor, target.WorkspaceGeneration)).ToArray(),
                 Omissions = AddResultBoundOmission(blastRadius.Omissions),
             };
             result = result with
@@ -842,14 +921,32 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             };
         }
 
+        // Large recovery lists must not displace the retained requested row or primary source.
+        if (result.RequestedMode == CodeExploreMode.Impact
+            && blastRadius is { ContinuationTargets.Count: > 0 } && !fits(result))
+        {
+            var recovery = RetainRequestedRecovery(result, result, options);
+            result = MarkResultBound(result with
+            {
+                BlastRadius = blastRadius with { ContinuationTargets = recovery.BlastRadius?.ContinuationTargets ?? [] },
+            });
+        }
+
         return result;
     }
 
     private static CodeExploreResult TrimFlow(
         CodeExploreResult result,
-        Predicate<CodeExploreResult> fits)
+        Predicate<CodeExploreResult> fits,
+        bool preserveRequestedEvidence = true)
     {
         var flow = result.Flow;
+        if (preserveRequestedEvidence && result.RequestedMode == CodeExploreMode.Flow && flow is not null)
+        {
+            return fits(result) ? result : MarkResultBound(result with { Flow = CompactRequestedFlow(flow) });
+        }
+
+        // Optional flow evidence can be reduced to an empty traversal summary.
         while (flow is not null && HasFlowMetadata(flow) && !fits(result))
         {
             flow = flow with
@@ -880,6 +977,121 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         return result;
     }
 
+    private static CodeExploreContinuationTarget CreateTrimmedImpactContinuation(
+        CodeExploreBlastRadiusItem item,
+        long workspaceGeneration)
+    {
+        return new(CodeExploreAnchorKind.SymbolId, item.AnchorSymbolId, null, null, null, false, null, null, workspaceGeneration, ResultBoundOmission);
+    }
+
+    private static CodeExploreResult RetainRequestedRecovery(
+        CodeExploreResult result,
+        CodeExploreResult recovery,
+        CodeExploreOptions options)
+    {
+        // Keep only replayable requested targets, without optional row or explanation text.
+        if (recovery.RequestedMode == CodeExploreMode.Impact && recovery.BlastRadius is { } blastRadius)
+        {
+            var targets = blastRadius.ContinuationTargets
+                .Select(target => target with { Reason = ResultBoundOmission })
+                .Where(target => IsReplayableContinuation(CodeExploreContinuationCursor.CreateImpact(target, options), options))
+                .OrderBy(target => JsonSerializer.SerializeToUtf8Bytes(target).Length)
+                .Take(1).ToArray();
+            if (targets.Length > 0)
+            {
+                return result with
+                {
+                    BlastRadius = blastRadius with { Items = [], Omissions = [ResultBoundOmission], ContinuationTargets = targets },
+                };
+            }
+
+            return result with
+            {
+                BlastRadius = result.BlastRadius is null ? null : result.BlastRadius with { ContinuationTargets = [] },
+            };
+        }
+
+        // Artifact targets retain the digest, generation, range, and semantic origin.
+        if (IsArtifactEvidenceRequested(recovery) && recovery.ArtifactCoverage is { } coverage)
+        {
+            var targets = SelectArtifactRecoveryTargets(coverage, options);
+            if (targets.Length > 0)
+            {
+                return result with
+                {
+                    ArtifactCoverage = coverage with
+                    {
+                        ReturnedCount = 0,
+                        OmittedCount = Math.Max(coverage.OmittedCount, coverage.CandidateCount),
+                        SpentCharacters = 0,
+                        Complete = false,
+                        Omissions = [ResultBoundOmission],
+                        ContinuationTargets = targets,
+                    },
+                };
+            }
+        }
+
+        return result;
+    }
+
+    private static CodeExploreArtifactContinuationTarget[] SelectArtifactRecoveryTargets(
+        CodeExploreArtifactCoverage coverage,
+        CodeExploreOptions options)
+    {
+        return
+        [
+            .. coverage.ContinuationTargets
+                .Select(target => target with { Reason = ResultBoundOmission })
+                .Where(target => IsReplayableContinuation(CodeExploreContinuationCursor.CreateArtifact(target, null, null, options), options))
+                .OrderBy(target => JsonSerializer.SerializeToUtf8Bytes(target).Length)
+                .Take(1),
+        ];
+    }
+
+    private static bool IsReplayableContinuation(string? cursor, CodeExploreOptions options)
+    {
+        return cursor is not null
+            && CodeExploreContinuationCursor.TryCreateRequest(cursor, new CodeExploreLimits(), 1, out _, options);
+    }
+
+    private static CodeExploreFlow CompactRequestedFlow(CodeExploreFlow flow)
+    {
+        // Compare each proven edge with its nodes before removing other evidence.
+        var selected = flow.Edges.Select(edge => new
+        {
+            Edge = edge,
+            Nodes = flow.Nodes.Where(node => node.Symbol.Id == edge.CallerSymbolId || node.Symbol.Id == edge.CalleeSymbolId).ToArray(),
+        }).MinBy(candidate => JsonSerializer.SerializeToUtf8Bytes(candidate).Length);
+        var edge = selected?.Edge;
+        var nodes = selected?.Nodes ?? [.. flow.Nodes.Take(1)];
+
+        // Remove paths that refer to omitted edges and mark the traversal incomplete.
+        return flow with
+        {
+            Paths = [],
+            Nodes = nodes,
+            Edges = edge is null ? [] : [edge],
+            DispatchBranches = edge is null ? [.. flow.DispatchBranches.Take(1)] : [],
+            Boundaries = edge is null ? [.. flow.Boundaries.Take(1)] : [],
+            Traversal = flow.Traversal with
+            {
+                IsComplete = false,
+                Omissions = AddResultBoundOmission(flow.Traversal.Omissions),
+            },
+        };
+    }
+
+    private static bool HasRequestedIntent(CodeExploreResult result)
+    {
+        return result.RequestedMode is CodeExploreMode.Impact or CodeExploreMode.Flow || result.ArtifactsRequested;
+    }
+
+    private static bool IsArtifactEvidenceRequested(CodeExploreResult result)
+    {
+        return result.ArtifactsRequested && result.RequestedMode is not CodeExploreMode.Impact and not CodeExploreMode.Flow;
+    }
+
     private static CodeExploreResult TrimContinuationTargets(
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
@@ -894,7 +1106,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             };
         }
 
-        while (result.ContinuationTargets.Count > 1 && !fits(result))
+        var minimumTargets = HasRequestedIntent(result) ? 0 : 1;
+        while (result.ContinuationTargets.Count > minimumTargets && !fits(result))
         {
             var retainedTargets = result.ContinuationTargets
                 .Take(result.ContinuationTargets.Count / 2)
@@ -942,10 +1155,44 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     private static CodeExploreResult TrimAssociatedArtifacts(
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits,
-        IPromptLoader prompts)
+        IPromptLoader prompts,
+        CodeExploreOptions options,
+        bool preserveRequestedEvidence = true)
     {
         var artifacts = result.AssociatedArtifacts;
+        var minimumItems = preserveRequestedEvidence && IsArtifactEvidenceRequested(result) ? 1 : 0;
         var artifactContinuations = result.ArtifactCoverage?.ContinuationTargets.ToList() ?? [];
+
+        // A service can return artifacts without a coverage summary; keep their recovery targets.
+        if (artifacts is { Count: > 0 } && result.ArtifactCoverage is null && !fits(result))
+        {
+            result = result with
+            {
+                ArtifactCoverage = new CodeExploreArtifactCoverage(
+                    0,
+                    0,
+                    0,
+                    artifacts.Count,
+                    artifacts.Count,
+                    0,
+                    artifacts.Sum(artifact => artifact.Content?.ReturnedCharacters ?? 0),
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    [],
+                    []),
+            };
+        }
+
+        // Try a smaller complete requested artifact before removing all artifact content.
+        if (minimumItems > 0)
+        {
+            result = TrimAssociatedArtifactEntries(result, fits, prompts, artifactContinuations, minimumItems);
+            artifacts = result.AssociatedArtifacts;
+        }
+
         while (artifacts is { Count: > 0 }
             && artifacts.Any(artifact => artifact.Content is not null)
             && !fits(result))
@@ -957,7 +1204,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     result.WorkspaceGeneration,
                     prompts))
                 .ToArray();
-            result = result with
+            result = MarkResultBound(result with
             {
                 AssociatedArtifacts = artifacts,
                 ArtifactCoverage = UpdateArtifactCoverageAfterTrim(
@@ -966,15 +1213,45 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     artifactContinuations,
                     fileLimitReached: false,
                     characterLimitReached: true),
-                Omissions = AddResultBoundOmission(result.Omissions),
-            };
+            });
         }
 
-        // Remove artifact entries only after content removal, preserving recovery targets for omitted content.
-        while (artifacts is { Count: > 0 } && !fits(result))
+        // Remove optional entries after content removal through the same reduction phase.
+        result = TrimAssociatedArtifactEntries(result, fits, prompts, artifactContinuations, minimumItems);
+
+        // Keep one valid recovery target when artifact metadata must compete with the output cap.
+        if (!fits(result) && result.ArtifactCoverage is { ContinuationTargets.Count: > 0 } coverage)
         {
-            var retainedCount = artifacts.Count / 2;
-            foreach (var artifact in artifacts.Skip(retainedCount))
+            result = MarkResultBound(result with
+            {
+                ArtifactCoverage = coverage with
+                {
+                    ContinuationTargets = SelectArtifactRecoveryTargets(coverage, options),
+                    Complete = false,
+                    Omissions = AddResultBoundOmission(coverage.Omissions),
+                },
+            });
+        }
+
+        return result;
+    }
+
+    private static CodeExploreResult TrimAssociatedArtifactEntries(
+        CodeExploreResult result,
+        Predicate<CodeExploreResult> fits,
+        IPromptLoader prompts,
+        List<CodeExploreArtifactContinuationTarget> artifactContinuations,
+        int minimumItems)
+    {
+        // Retain a smaller requested item and recovery for each removed entry.
+        var artifacts = result.AssociatedArtifacts;
+        while (artifacts is not null && artifacts.Count > minimumItems && !fits(result))
+        {
+            var retainedCount = Math.Max(minimumItems, artifacts.Count / 2);
+            CodeExploreAssociatedArtifact[] orderedArtifacts = IsArtifactEvidenceRequested(result)
+                ? [.. artifacts.OrderBy(artifact => JsonSerializer.SerializeToUtf8Bytes(artifact).Length)]
+                : [.. artifacts];
+            foreach (var artifact in orderedArtifacts.Skip(retainedCount))
             {
                 AddTrimmedArtifactContentContinuation(
                     artifactContinuations,
@@ -983,8 +1260,9 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     prompts);
             }
 
-            artifacts = artifacts.Take(retainedCount).ToArray();
-            result = result with
+            // Update artifact counts and limits without changing the evaluated candidate count.
+            artifacts = orderedArtifacts.Take(retainedCount).ToArray();
+            result = MarkResultBound(result with
             {
                 AssociatedArtifacts = artifacts,
                 ArtifactCoverage = UpdateArtifactCoverageAfterTrim(
@@ -993,8 +1271,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     artifactContinuations,
                     fileLimitReached: true,
                     characterLimitReached: false),
-                Omissions = AddResultBoundOmission(result.Omissions),
-            };
+            });
         }
 
         return result;
@@ -1029,16 +1306,24 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         long workspaceGeneration,
         IPromptLoader prompts)
     {
-        if (artifact is not { FilePath: { } filePath, Content: { ReturnedCharacters: > 0 } content })
+        if (artifact.FilePath is not { } filePath)
         {
             return;
         }
 
+        // Reuse an exact content target before falling back to a path-only replay.
+        if (artifact.Content is null && continuationTargets.Any(target =>
+            string.Equals(target.FilePath, filePath, StringComparison.Ordinal)))
+        {
+            return;
+        }
+
+        var content = artifact.Content;
         var target = new CodeExploreArtifactContinuationTarget(
             filePath,
-            content.Range.StartLine,
-            content.Range.EndLine,
-            content.FileSha256,
+            content?.Range.StartLine,
+            content?.Range.EndLine,
+            content?.FileSha256,
             workspaceGeneration,
             prompts.Get(PromptFileNames.ToolCodeExploreArtifactBudgetContinuationReason))
         {
@@ -2130,6 +2415,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             || result.Discovery is { CatalogComplete: false } or { CandidateLimitReached: true }
             || result.Flow is { Traversal.IsComplete: false }
             || flowBranchTruncated
+            || result.BlastRadius is { SearchIncomplete: true }
             || blastRadiusTruncated;
     }
 
@@ -2260,7 +2546,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         {
             var normalized = ToolPathRules.NormalizeAndValidate(path, _context);
             var effectiveMaximumBytes = Math.Min(maximumBytes, _options.MaximumCurrentSourceFileBytes);
-            ValidateReadableSourceFile(normalized, effectiveMaximumBytes);
+            var info = ValidateReadableSourceFile(normalized, effectiveMaximumBytes);
             await using var stream = new FileStream(
                 normalized,
                 FileMode.Open,
@@ -2280,7 +2566,24 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
             var bytes = await ReadBoundedBytesAsync(stream, effectiveMaximumBytes, cancellationToken);
             var text = await DecodeSourceTextAsync(bytes, cancellationToken);
-            return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes));
+            return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes))
+            {
+                FileStamp = (info.Length, info.LastWriteTimeUtc),
+            };
+        }
+
+        public bool IsCaptureCurrent(CodeExploreSourceText capture)
+        {
+            try
+            {
+                var info = new FileInfo(ToolPathRules.NormalizeAndValidate(capture.Path, _context));
+                return IsExistingRegularFile(info) && capture.FileStamp == (info.Length, info.LastWriteTimeUtc);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                or ArgumentException or NotSupportedException or System.Security.SecurityException or ToolArgumentValidationException)
+            {
+                return false;
+            }
         }
 
         public async Task<CodeExploreArtifactText> ReadArtifactTextAsync(
@@ -2349,7 +2652,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 cancellationToken);
         }
 
-        private static void ValidateReadableSourceFile(string normalized, int effectiveMaximumBytes)
+        private static FileInfo ValidateReadableSourceFile(string normalized, int effectiveMaximumBytes)
         {
             var info = new FileInfo(normalized);
             if (!info.Exists)
@@ -2366,6 +2669,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             {
                 throw new InvalidOperationException($"The source file exceeds the {effectiveMaximumBytes}-byte code exploration read limit.");
             }
+
+            return info;
         }
 
         private CodeExploreArtifactMediaKind ValidateReadableArtifactFile(string normalized, int effectiveMaximumBytes)

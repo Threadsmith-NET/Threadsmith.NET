@@ -1,4 +1,5 @@
 **Blast radius — what depends on these**
 
-- **Coverage:** {{ReturnedCallers}} of {{TotalCallers}} caller{{CallerPluralSuffix}}, {{ReturnedImplementations}} of {{TotalImplementations}} implementation{{ImplementationPluralSuffix}}, {{ReturnedProjects}} of {{TotalProjects}} project{{ProjectPluralSuffix}}, and {{ReturnedTests}} of {{TotalTests}} test{{TestPluralSuffix}} returned by bounded analysis.
+- **Evaluated scope:** {{TotalCallers}} caller{{CallerPluralSuffix}} ({{CallerCountKind}}), {{TotalImplementations}} implementation{{ImplementationPluralSuffix}} ({{ImplementationCountKind}}), {{TotalProjects}} project{{ProjectPluralSuffix}} (excluding test projects), and {{TotalTests}} test project{{TestPluralSuffix}}. Search incomplete: {{SearchIncomplete}}.
+- **Shown rows:** {{ReturnedCallers}} caller, {{ReturnedImplementations}} implementation, {{ReturnedProjects}} project, and {{ReturnedTests}} test-project rows. Relationship rows can share a symbol.
 {{ImpactItems}}

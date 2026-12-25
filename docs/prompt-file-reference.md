@@ -52,11 +52,11 @@ Common editing rules:
 | System prompts | 23 | System policy, stable conversation instructions, request envelopes, and required-output contracts. |
 | Context prompts | 34 | Active-turn, summary, steering, advisory source-edit feedback, execution outcomes, and delegated-child context framing. |
 | Correction prompts | 28 | Host-authored ordinary tool and malformed-output retry messages. |
-| Tool prompts | 199 | Built-in tool descriptions plus model-visible tool results, guidance, omissions, and retry blocks. |
+| Tool prompts | 201 | Built-in tool descriptions plus model-visible tool results, guidance, omissions, and retry blocks. |
 | Skill prompts | 15 | Governed skill discovery, compatibility, workflow, checkpoint, and procedure messages. |
 | Provider prompts | 1 | Cataloged provider-specific instructions declared by compiled provider registrations and attached after provider-neutral request assembly. |
 | Adapter prompts | 2 | Host policy and fallback prose used around dynamically imported MCP capabilities. |
-| **Total** | **302** | Complete deployed catalog after removal of all eight Intelligence and Archeology assets. |
+| **Total** | **304** | Complete deployed catalog after removal of all eight Intelligence and Archeology assets. |
 
 ## Categorized file catalog
 
@@ -389,7 +389,9 @@ Built-in tool descriptions plus model-visible tool results, guidance, omissions,
 | `Tool-code_explore-AvailabilityWorkspaceUnavailable.md` | `code_explore` availability guidance for `WorkspaceUnavailable`. | `None` |
 | `Tool-code_explore-BackReference.md` | `code_explore` back-reference result line. | [`FilePath`](#placeholder-filepath), [`SourceRange`](#placeholder-sourcerange), [`ToolCallId`](#placeholder-toolcallid), [`Reason`](#placeholder-reason) |
 | `Tool-code_explore-BackReferencesSection.md` | `code_explore` result block for `BackReferencesSection`. | [`Items`](#placeholder-items) |
-| `Tool-code_explore-BlastRadiusSection.md` | `code_explore` result block for `BlastRadiusSection`. | [`ReturnedCallers`](#placeholder-returnedcallers), [`TotalCallers`](#placeholder-totalcallers), [`CallerPluralSuffix`](#placeholder-callerpluralsuffix), [`ReturnedImplementations`](#placeholder-returnedimplementations), [`TotalImplementations`](#placeholder-totalimplementations), [`ImplementationPluralSuffix`](#placeholder-implementationpluralsuffix), [`ReturnedProjects`](#placeholder-returnedprojects), [`TotalProjects`](#placeholder-totalprojects), [`ProjectPluralSuffix`](#placeholder-projectpluralsuffix), [`ReturnedTests`](#placeholder-returnedtests), [`TotalTests`](#placeholder-totaltests), [`TestPluralSuffix`](#placeholder-testpluralsuffix), [`ImpactItems`](#placeholder-impactitems) |
+| `Tool-code_explore-BlastRadiusSection.md` | `code_explore` evaluated-scope and final shown-row counts. | [`CallerCountKind`](#placeholder-callercountkind), [`ImplementationCountKind`](#placeholder-implementationcountkind), [`SearchIncomplete`](#placeholder-searchincomplete), [`ReturnedCallers`](#placeholder-returnedcallers), [`TotalCallers`](#placeholder-totalcallers), [`CallerPluralSuffix`](#placeholder-callerpluralsuffix), [`ReturnedImplementations`](#placeholder-returnedimplementations), [`TotalImplementations`](#placeholder-totalimplementations), [`ImplementationPluralSuffix`](#placeholder-implementationpluralsuffix), [`ReturnedProjects`](#placeholder-returnedprojects), [`TotalProjects`](#placeholder-totalprojects), [`ProjectPluralSuffix`](#placeholder-projectpluralsuffix), [`ReturnedTests`](#placeholder-returnedtests), [`TotalTests`](#placeholder-totaltests), [`TestPluralSuffix`](#placeholder-testpluralsuffix), [`ImpactItems`](#placeholder-impactitems) |
+| `Tool-code_explore-BlastRadiusDistinctCountKind.md` | Exact-text unit label for distinct caller and implementation symbols, inserted through `CallerCountKind` and `ImplementationCountKind`. | `None` |
+| `Tool-code_explore-BlastRadiusLegacyCountKind.md` | Exact-text unit label for legacy caller and implementation relationships, inserted through `CallerCountKind` and `ImplementationCountKind`. | `None` |
 | `Tool-code_explore-ContinuationCursorOmission.md` | `code_explore` compact retry-cursor omission line. | [`Count`](#placeholder-count), [`PluralSuffix`](#placeholder-pluralsuffix) |
 | `Tool-code_explore-ContinuationCursorUnavailable.md` | `code_explore` unavailable retry-cursor line. | `None` |
 | `Tool-code_explore-ContinuationRetryQuery.md` | `code_explore` continuation retry-query line. | [`Cursor`](#placeholder-cursor) |
@@ -892,10 +894,13 @@ A placeholder's exact value is computed by the host at the call site. The descri
 | <a id="placeholder-repositorymemory"></a>`RepositoryMemory` | Bounded untrusted curated-memory and automatic-history blocks containing stable IDs and escaped text. Automatic summaries include completion timestamps and kinds; usage and scores remain diagnostics. |
 | <a id="placeholder-requiredoutput"></a>`RequiredOutput` | Stable ordinary conversation output guidance supplied to the model. |
 | <a id="placeholder-retrievedmemory"></a>`RetrievedMemory` | Empty compatibility field; retired automatic conversation-memory retrieval is not used. |
-| <a id="placeholder-returnedcallers"></a>`ReturnedCallers` | Number of caller entries actually returned after bounds. |
-| <a id="placeholder-returnedimplementations"></a>`ReturnedImplementations` | Number of implementation entries actually returned after bounds. |
-| <a id="placeholder-returnedprojects"></a>`ReturnedProjects` | Number of project entries actually returned after bounds. |
-| <a id="placeholder-returnedtests"></a>`ReturnedTests` | Number of test entries actually returned after bounds. |
+| <a id="placeholder-callercountkind"></a>`CallerCountKind` | Unit for the evaluated caller count: distinct symbols, or legacy relationships when no distinct count is available. |
+| <a id="placeholder-implementationcountkind"></a>`ImplementationCountKind` | Unit for the evaluated implementation count: distinct symbols, or legacy relationships when no distinct count is available. |
+| <a id="placeholder-searchincomplete"></a>`SearchIncomplete` | Whether the relationship search could not evaluate the full requested scope. |
+| <a id="placeholder-returnedcallers"></a>`ReturnedCallers` | Caller relationship rows actually shown after the final Markdown fit, including a new fit after sanitization. |
+| <a id="placeholder-returnedimplementations"></a>`ReturnedImplementations` | Implementation relationship rows actually shown after the final Markdown fit. |
+| <a id="placeholder-returnedprojects"></a>`ReturnedProjects` | Non-test project rows actually shown after the final Markdown fit. |
+| <a id="placeholder-returnedtests"></a>`ReturnedTests` | Test-project rows actually shown after the final Markdown fit; not test cases. |
 | <a id="placeholder-role"></a>`Role` | Host-assigned child-agent or message role. |
 | <a id="placeholder-schema"></a>`Schema` | Tool input or focused specialist output JSON schema shown to its assigned model; it may come from a built-in definition or an imported MCP server and is escaped before insertion. |
 | <a id="placeholder-scope"></a>`Scope` | Host-approved repository or task scope. |
@@ -943,14 +948,14 @@ A placeholder's exact value is computed by the host at the call site. The descri
 | <a id="placeholder-invocationcount"></a>`InvocationCount` | Accepted exact invocations before quota rejection, formatted with the invariant culture. |
 | <a id="placeholder-toolname"></a>`ToolName` | Display-safe or canonical name of the referenced tool. |
 | <a id="placeholder-toolresult"></a>`ToolResult` | Bounded serialized or textual result returned by a tool. |
-| <a id="placeholder-totalcallers"></a>`TotalCallers` | Total caller count before result projection bounds. |
+| <a id="placeholder-totalcallers"></a>`TotalCallers` | Distinct caller symbols found in the evaluated scope, or legacy relationship count when a distinct count is unavailable. See `CallerCountKind`. |
 | <a id="placeholder-providers"></a>`Providers` | Sorted enabled configured account IDs and safe provider/site host metadata for `pr_fetch` and `jira`, without credentials, Jira aliases, emails, cloud IDs or secret references. |
 | <a id="placeholder-totalevidenceitems"></a>`TotalEvidenceItems` | Cumulative number of evidence and tool-result items observed by the delegated child after the current tool round. |
 | <a id="placeholder-totalfiles"></a>`TotalFiles` | Cumulative number of distinct attributable files observed by the delegated child after the current tool round. |
-| <a id="placeholder-totalimplementations"></a>`TotalImplementations` | Total implementation count before projection bounds. |
+| <a id="placeholder-totalimplementations"></a>`TotalImplementations` | Distinct implementation symbols found in the evaluated scope, or legacy relationship count when a distinct count is unavailable. See `ImplementationCountKind`. |
 | <a id="placeholder-totalprojects"></a>`TotalProjects` | Total project count before projection bounds. |
 | <a id="placeholder-totalsources"></a>`TotalSources` | Cumulative number of distinct attributable evidence sources observed by the delegated child after the current tool round. |
-| <a id="placeholder-totaltests"></a>`TotalTests` | Total test count before projection bounds. |
+| <a id="placeholder-totaltests"></a>`TotalTests` | Test-project count found in the evaluated scope before projection bounds; not test cases. |
 | <a id="placeholder-unfinishedstatement"></a>`UnfinishedStatement` | Standalone closing sentence the worker can use to report that it can continue requested work. |
 | <a id="placeholder-uncertainty"></a>`Uncertainty` | Bounded uncertainty statement attached to a delegated finding. |
 | <a id="placeholder-uncertaintyblock"></a>`UncertaintyBlock` | Already-rendered optional uncertainty line inserted into a finding. |

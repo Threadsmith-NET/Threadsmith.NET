@@ -1221,7 +1221,8 @@ public sealed partial class ToolInvocationPipeline : IToolInvocationPipeline
                     resultJson,
                     modelResultContent,
                     request.Context,
-                    tool.Definition.MaximumOutputBytes);
+                    tool.Definition.MaximumOutputBytes,
+                    _sanitizer);
                 resultJson = boundedOutput.ResultJson;
                 modelResultContent = boundedOutput.ModelResultContent;
                 isTruncated |= boundedOutput.WasTruncated;

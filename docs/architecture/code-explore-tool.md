@@ -208,6 +208,8 @@ Selected declarations in the same file can be clustered when their source ranges
 
 Before emission, each file is read through `ICodeExploreSourceReader` and checked against path policy, current identity, size, and drift. Complete source carries file and range digests. A complete unchanged range already visible in the canonical model request may become a smaller exact back-reference; otherwise it is re-emitted or omitted conservatively.
 
+The catalog filter checks each distinct path once per pass. This decision does not authorize reads or delivery. Range projection shares a bounded current file capture only within one invocation. Each candidate must match its own semantic text and continuation digest. Normal projection and back-reference checks also use the reader's capture-freshness check, including for paths outside the loaded semantic workspace. The policy reader checks regular-file status, length, and last-write time without another content read or digest calculation. A failed or unknown freshness check omits source as drifted. This metadata check cannot detect a content change that preserves the same length and last-write time. Frontier matching uses the repository's path comparison rules for both the repository and the file; equal bytes do not establish path identity.
+
 When an allocated section cannot fit in full, the result records an exact source continuation target rather than silently dropping the omitted range.
 
 ## Flow and impact evidence
@@ -229,6 +231,10 @@ Impact can include bounded samples and totals for:
 - directly and transitively dependent projects
 - test projects and classified test source
 
+`UniqueCallers` and `UniqueImplementations` count distinct symbol IDs in the evaluated scope. `TotalCallers` and `TotalImplementations` still count relationships to anchors: one caller of two anchors contributes one symbol and two relationships. `ReturnedCallers`, `ReturnedImplementations`, `ReturnedProjects`, and `ReturnedTests` describe rows returned by the semantic service before output fitting. The fitted `Items` list can be shorter. Markdown counts only rows actually shown after fitting. Projects and test projects are separate sets, not counts of test cases. `SearchIncomplete` indicates partial search coverage, not merely a display cap.
+
+Before optional relationship work, the service verifies a primary source range within the source limits. If that work exceeds the deadline, a still-authorized range from the current generation can accompany `TimedOutPartial` only if the reader's metadata freshness check still accepts its capture. A failed or unknown check omits that source and its delivery records without another content read. If relationship work completes, normal projection applies the same freshness check. Incomplete counts do not establish absence. Caller cancellation does not return partial success.
+
 These are compiler/project-metadata views, not whole-program claims. Dynamic, reflective, external, unloaded, and runtime-only behavior remains outside proven coverage.
 
 ## Associated artifacts
@@ -246,7 +252,7 @@ Artifact budgets and continuations are independent from source budgets so a larg
 Both projections respect actual model capacity plus their separately configured operational output caps, including after sanitization. Fitting is progressive and source-first:
 
 1. retain whole primary source sections and exact anchors
-2. compact artifacts, flow, impact, candidate diagnostics, and other secondary evidence
+2. compact secondary evidence and diagnostics, protecting a small item for the host-selected relationship or artifact intent when it fits, otherwise favoring its replay cursor or an explicit omission
 3. create continuations for removed whole sections
 4. remove oversized continuation text before reducing to the minimal availability/coverage result
 

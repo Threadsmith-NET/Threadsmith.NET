@@ -125,8 +125,10 @@ public sealed class CodeExploreOutputFormattingTool : ITool, IPostSanitizationTo
         string resultJson,
         string? modelResultContent,
         ToolInvocationContext context,
-        int maximumOutputBytes)
+        int maximumOutputBytes,
+        IOutputSanitizer sanitizer)
     {
+        // Measure the sanitized projections against their independent limits.
         var configuredMaximumBytes = CodeExploreModelBudget.GetMaximumResultBytes(context, _operationalOptions.MaximumResultBytes) ?? int.MaxValue;
         var maximumBytes = Math.Min(configuredMaximumBytes, maximumOutputBytes);
         var sanitizedResult = JsonSerializer.Deserialize<CodeExploreResult>(resultJson)
@@ -138,17 +140,21 @@ public sealed class CodeExploreOutputFormattingTool : ITool, IPostSanitizationTo
         var resultWasTruncated = Encoding.UTF8.GetByteCount(resultJson) > maximumBytes;
         var markdownWasTruncated = modelResultContent is not null
             && Encoding.UTF8.GetByteCount(modelResultContent) > markdownMaximumBytes;
+
+        // Both continuation reasons and Markdown may introduce new prompt text during fitting.
         if (resultWasTruncated || markdownWasTruncated)
         {
+            var prompts = new SanitizedCodeExplorePrompts(_prompts, sanitizer);
             if (resultWasTruncated)
             {
-                resultJson = JsonSerializer.Serialize(
-                    CodeExploreTool.BoundResultToMaximumBytes(sanitizedResult, maximumBytes, _prompts));
+                sanitizedResult = CodeExploreTool.BoundResultToMaximumBytes(sanitizedResult, maximumBytes, prompts, _operationalOptions);
+                resultJson = JsonSerializer.Serialize(sanitizedResult);
             }
 
-            if (markdownWasTruncated && modelResultContent is not null)
+            if (modelResultContent is not null)
             {
-                modelResultContent = _renderer.RenderAfterSanitization(
+                var renderer = new CodeExploreMarkdownRenderer(prompts, _operationalOptions);
+                modelResultContent = renderer.RenderAfterSanitization(
                     sanitizedResult,
                     modelResultContent,
                     markdownMaximumBytes);
@@ -160,6 +166,33 @@ public sealed class CodeExploreOutputFormattingTool : ITool, IPostSanitizationTo
             modelResultContent,
             resultWasTruncated || markdownWasTruncated);
     }
+}
+
+/// <summary>Sanitizes newly introduced prompt text before fitting already-sanitized evidence.</summary>
+internal sealed class SanitizedCodeExplorePrompts : IPromptLoader
+{
+    private readonly IPromptLoader _prompts;
+    private readonly IOutputSanitizer _sanitizer;
+
+    /// <summary>Initializes a new instance of the <see cref="SanitizedCodeExplorePrompts"/> class.</summary>
+    internal SanitizedCodeExplorePrompts(IPromptLoader prompts, IOutputSanitizer sanitizer)
+    {
+        _prompts = prompts ?? throw new ArgumentNullException(nameof(prompts));
+        _sanitizer = sanitizer ?? throw new ArgumentNullException(nameof(sanitizer));
+    }
+
+    /// <inheritdoc />
+    public string Get(string promptFileName) => _sanitizer.Sanitize(_prompts.Get(promptFileName));
+
+    /// <inheritdoc />
+    public string Render(string promptFileName, IReadOnlyDictionary<string, string> tokens)
+    {
+        // Expand tokens before redaction so adjacent literal and token text are checked together.
+        return _sanitizer.Sanitize(_prompts.Render(promptFileName, tokens));
+    }
+
+    /// <summary>Checks the assembled projection for matches that span prompt boundaries.</summary>
+    internal string SanitizeMarkdown(string markdown) => _sanitizer.Sanitize(markdown);
 }
 
 /// <summary>Renders a compact source-first model projection from authoritative code-explore DTOs.</summary>
@@ -196,10 +229,15 @@ internal sealed class CodeExploreMarkdownRenderer
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(sanitizedMarkdown);
-        return Render(
-            result,
-            ExtractExplorationQuery(sanitizedMarkdown),
-            maximumUtf8Bytes);
+        var rendered = Render(result, ExtractExplorationQuery(sanitizedMarkdown), maximumUtf8Bytes);
+        if (_prompts is not SanitizedCodeExplorePrompts sanitizedPrompts)
+        {
+            return rendered;
+        }
+
+        // The initial sanitization covered the full message, not just the individual prompt blocks.
+        var checkedMarkdown = sanitizedPrompts.SanitizeMarkdown(rendered);
+        return BoundMarkdownContentToUtf8Bytes(checkedMarkdown, ResolveRenderedMarkdownMaximumBytes(result, maximumUtf8Bytes));
     }
 
     /// <summary>Renders one concise exploration result and reports model-budget truncation.</summary>
@@ -225,8 +263,8 @@ internal sealed class CodeExploreMarkdownRenderer
             return AppendModelBudgetOmission(string.Empty, maximumBytes);
         }
 
-        // Reduce artifact and secondary evidence before removing source-bearing sections.
-        if (projected.AssociatedArtifacts is { Count: > 0 })
+        // Keep requested evidence while reducing optional artifacts and secondary metadata.
+        if (!RequestsArtifacts(projected) && projected.AssociatedArtifacts is { Count: > 0 })
         {
             projected = RemoveArtifactsWithContinuations(projected);
             markdown = RenderUnbounded(projected, query);
@@ -234,7 +272,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
         if (Encoding.UTF8.GetByteCount(markdown) > contentMaximumBytes)
         {
-            projected = CompactSecondaryEvidenceForMarkdown(projected);
+            projected = CompactSecondaryEvidenceForMarkdown(projected, contentMaximumBytes);
             markdown = RenderUnbounded(projected, query);
         }
 
@@ -336,7 +374,7 @@ internal sealed class CodeExploreMarkdownRenderer
         };
     }
 
-    private static CodeExploreResult CompactSecondaryEvidenceForMarkdown(CodeExploreResult result)
+    private CodeExploreResult CompactSecondaryEvidenceForMarkdown(CodeExploreResult result, int maximumBytes)
     {
         var omittedAlternatives = result.ResolvedAnchors.Sum(resolution => resolution.Alternatives.Count);
         var omissions = result.Omissions.ToList();
@@ -345,23 +383,85 @@ internal sealed class CodeExploreMarkdownRenderer
             omissions.Add(ModelVisibleStructuredFact.Exact($"{omittedAlternatives} ambiguity alternatives omitted to fit the result."));
         }
 
+        // Keep replay targets for removed relationships through the existing cursor path.
+        var blastRadius = result.BlastRadius;
+        if (blastRadius is not null)
+        {
+            var targets = blastRadius.Items.Select(item => new CodeExploreContinuationTarget(
+                CodeExploreAnchorKind.SymbolId,
+                item.AnchorSymbolId,
+                null,
+                null,
+                null,
+                false,
+                null,
+                null,
+                result.WorkspaceGeneration,
+                RenderPrompt(PromptFileNames.ToolCodeExploreMarkdownSourceOmissionReason)));
+            blastRadius = blastRadius with
+            {
+                Items = result.RequestedMode == CodeExploreMode.Impact
+                    ? SelectRepresentativeImpactItems(blastRadius.Items)
+                        .OrderBy(item => Encoding.UTF8.GetByteCount(FormatImpactItem(item))).Take(1).ToArray()
+                    : [],
+                ContinuationTargets = blastRadius.ContinuationTargets.Concat(targets)
+                    .DistinctBy(ContinuationIdentity, StringComparer.Ordinal).ToArray(),
+            };
+        }
+
+        // Retain one artifact relationship and its first content line, plus exact recovery targets.
+        var artifacts = result.AssociatedArtifacts;
+        if (RequestsArtifacts(result) && artifacts is { Count: > 0 })
+        {
+            result = RemoveArtifactsWithContinuations(result);
+            var first = artifacts.OrderBy(artifact =>
+                Encoding.UTF8.GetByteCount(artifact.FilePath ?? artifact.LogicalName ?? string.Empty)
+                + (artifact.Content is { NumberedLines.Count: > 0 } artifactContent
+                    ? Encoding.UTF8.GetByteCount(artifactContent.NumberedLines[0])
+                    : 0)).First();
+            var content = first.Content;
+            if (content is { NumberedLines.Count: > 1 })
+            {
+                content = content with
+                {
+                    NumberedLines = content.NumberedLines.Take(1).ToArray(),
+                    Range = content.Range with { EndLine = content.Range.StartLine },
+                    RangeSha256 = null,
+                    Completeness = CodeExploreSourceCompleteness.Partial,
+                };
+            }
+
+            artifacts = [first with { Content = content }];
+        }
+
+        // Select small rendered flow items before removing any alternative evidence.
+        var flow = result.Flow;
+        if (flow is not null)
+        {
+            var edges = flow.Edges
+                .OrderBy(edge => GetFlowMarkdownByteCount(flow with { Edges = [edge], Boundaries = [] }))
+                .Take(result.RequestedMode == CodeExploreMode.Flow ? 1 : 0).ToArray();
+            var boundaries = flow.Boundaries
+                .OrderBy(boundary => GetFlowMarkdownByteCount(flow with { Edges = [], Boundaries = [boundary] }))
+                .Take(result.RequestedMode == CodeExploreMode.Flow ? 1 : 0).ToArray();
+            flow = flow with { Paths = [], Nodes = [], Edges = edges, DispatchBranches = [], Boundaries = boundaries };
+
+            // A boundary must not displace a proven edge, including the section separator.
+            var separatorBytes = Encoding.UTF8.GetByteCount(Environment.NewLine + Environment.NewLine);
+            if (edges.Length > 0 && GetFlowMarkdownByteCount(flow) + separatorBytes > maximumBytes)
+            {
+                flow = flow with { Boundaries = [] };
+            }
+        }
+
+        // Keep requested relationships when source sections must be removed to fit.
         return result with
         {
+            AssociatedArtifacts = artifacts,
             ResolvedAnchors = result.ResolvedAnchors.Select(resolution => resolution with { Alternatives = [] }).ToArray(),
             Omissions = omissions,
-            BlastRadius = result.BlastRadius is null
-                ? null
-                : result.BlastRadius with { Items = [] },
-            Flow = result.Flow is null
-                ? null
-                : result.Flow with
-                {
-                    Paths = [],
-                    Nodes = [],
-                    Edges = [],
-                    DispatchBranches = [],
-                    Boundaries = [],
-                },
+            BlastRadius = blastRadius,
+            Flow = flow,
             BackReferences = [],
         };
     }
@@ -440,27 +540,47 @@ internal sealed class CodeExploreMarkdownRenderer
         string? query,
         int maximumBytes)
     {
-        var continuationMarkdown = CreateBoundedContinuationMarkdown(result, query, maximumBytes);
-        if (continuationMarkdown.Length == 0)
+        // Reserve one complete requested item before fitting recovery cursors or optional source.
+        var requested = new StringBuilder();
+        if (result.RequestedMode == CodeExploreMode.Impact && result.BlastRadius is { Items.Count: > 0 })
         {
-            return BoundMarkdownContentToUtf8Bytes(RenderUnbounded(result, query), maximumBytes);
+            AppendBlastRadius(requested, result.BlastRadius);
+        }
+        else if (result.RequestedMode == CodeExploreMode.Flow)
+        {
+            AppendFlow(requested, result.Flow);
+        }
+        else if (RequestsArtifacts(result))
+        {
+            AppendAssociatedArtifacts(requested, result.AssociatedArtifacts);
         }
 
-        // Reserve replayable continuation output before fitting the remaining Markdown body.
-        var continuationBytes = Encoding.UTF8.GetByteCount(continuationMarkdown);
         var separator = Environment.NewLine + Environment.NewLine;
         var separatorBytes = Encoding.UTF8.GetByteCount(separator);
-        var bodyBudget = maximumBytes - continuationBytes - separatorBytes;
-        if (bodyBudget <= 0)
+        var requestedMarkdown = requested.ToString().TrimEnd();
+        var requestedBytes = Encoding.UTF8.GetByteCount(requestedMarkdown);
+        if (requestedBytes + separatorBytes > maximumBytes)
         {
-            return continuationMarkdown;
+            requestedMarkdown = string.Empty;
+            requestedBytes = 0;
         }
 
-        var resultWithoutContinuations = RemoveContinuationTargets(result);
-        var body = BoundMarkdownContentToUtf8Bytes(
-            RenderUnbounded(resultWithoutContinuations, query),
-            bodyBudget);
-        return CombineMarkdownBodyAndContinuations(body, continuationMarkdown, separator);
+        // Do not clip an impact section after its shown-row summary has been calculated.
+        var bodyResult = result with
+        {
+            BlastRadius = null,
+            Flow = result.RequestedMode == CodeExploreMode.Flow ? null : result.Flow,
+            AssociatedArtifacts = RequestsArtifacts(result) ? [] : result.AssociatedArtifacts,
+        };
+        var remainingBytes = maximumBytes - requestedBytes - (requestedBytes > 0 ? separatorBytes : 0);
+        var continuationMarkdown = CreateBoundedContinuationMarkdown(result, query, remainingBytes);
+        var continuationBytes = Encoding.UTF8.GetByteCount(continuationMarkdown);
+        var bodyBudget = remainingBytes - continuationBytes - (continuationBytes > 0 ? separatorBytes : 0);
+        var body = bodyBudget <= 0
+            ? string.Empty
+            : BoundMarkdownContentToUtf8Bytes(RenderUnbounded(RemoveContinuationTargets(bodyResult), query), bodyBudget);
+        var content = CombineMarkdownBodyAndContinuations(body, continuationMarkdown, separator);
+        return CombineMarkdownBodyAndContinuations(requestedMarkdown, content, separator);
     }
 
     private string RenderWithCompactContinuationFooter(
@@ -483,6 +603,11 @@ internal sealed class CodeExploreMarkdownRenderer
         string continuationMarkdown,
         string separator)
     {
+        if (string.IsNullOrWhiteSpace(continuationMarkdown))
+        {
+            return body.TrimEnd();
+        }
+
         return string.IsNullOrWhiteSpace(body)
             ? continuationMarkdown
             : body.TrimEnd() + separator + continuationMarkdown;
@@ -514,7 +639,7 @@ internal sealed class CodeExploreMarkdownRenderer
             return string.Empty;
         }
 
-        var selected = SelectVisibleContinuations(continuations);
+        var selected = SelectVisibleContinuations(continuations, result);
         for (var retainedCount = selected.Count; retainedCount >= 1; retainedCount--)
         {
             var builder = new StringBuilder();
@@ -799,14 +924,7 @@ internal sealed class CodeExploreMarkdownRenderer
         var visibleItems = SelectRepresentativeImpactItems(blastRadius.Items);
         foreach (var item in visibleItems)
         {
-            var identity = item.Symbol?.DisplayName
-                ?? item.ProjectName
-                ?? item.AnchorSymbolId;
-            var location = item.Location is null
-                ? string.Empty
-                : $" — {FormatCodeSpan(item.Location.FilePath)}:{FormatRange(item.Location.Range)}";
-            impactItems.AppendLine(
-                $"- **{item.Kind}:** {FormatCodeSpan(identity)}{location} — {BoundInline(item.Reason, _operationalOptions.MarkdownMaximumDetailCharacters)}");
+            impactItems.AppendLine(FormatImpactItem(item));
         }
 
         AppendHiddenCount(
@@ -818,19 +936,35 @@ internal sealed class CodeExploreMarkdownRenderer
             builder,
             PromptFileNames.ToolCodeExploreBlastRadiusSection,
             Tokens(
-                ("ReturnedCallers", blastRadius.ReturnedCallers.ToString(CultureInfo.InvariantCulture)),
-                ("TotalCallers", blastRadius.TotalCallers.ToString(CultureInfo.InvariantCulture)),
-                ("CallerPluralSuffix", PluralSuffix(blastRadius.TotalCallers)),
-                ("ReturnedImplementations", blastRadius.ReturnedImplementations.ToString(CultureInfo.InvariantCulture)),
-                ("TotalImplementations", blastRadius.TotalImplementations.ToString(CultureInfo.InvariantCulture)),
-                ("ImplementationPluralSuffix", PluralSuffix(blastRadius.TotalImplementations)),
-                ("ReturnedProjects", blastRadius.ReturnedProjects.ToString(CultureInfo.InvariantCulture)),
+                ("ReturnedCallers", visibleItems.Count(item => item.Kind == ImpactKind.Caller).ToString(CultureInfo.InvariantCulture)),
+                ("TotalCallers", (blastRadius.UniqueCallers ?? blastRadius.TotalCallers).ToString(CultureInfo.InvariantCulture)),
+                ("CallerCountKind", RenderPrompt(blastRadius.UniqueCallers.HasValue
+                    ? PromptFileNames.ToolCodeExploreBlastRadiusDistinctCountKind
+                    : PromptFileNames.ToolCodeExploreBlastRadiusLegacyCountKind)),
+                ("SearchIncomplete", blastRadius.SearchIncomplete.ToString(CultureInfo.InvariantCulture)),
+                ("CallerPluralSuffix", PluralSuffix(blastRadius.UniqueCallers ?? blastRadius.TotalCallers)),
+                ("ReturnedImplementations", visibleItems.Count(item => item.Kind == ImpactKind.Implementation).ToString(CultureInfo.InvariantCulture)),
+                ("TotalImplementations", (blastRadius.UniqueImplementations ?? blastRadius.TotalImplementations).ToString(CultureInfo.InvariantCulture)),
+                ("ImplementationCountKind", RenderPrompt(blastRadius.UniqueImplementations.HasValue
+                    ? PromptFileNames.ToolCodeExploreBlastRadiusDistinctCountKind
+                    : PromptFileNames.ToolCodeExploreBlastRadiusLegacyCountKind)),
+                ("ImplementationPluralSuffix", PluralSuffix(blastRadius.UniqueImplementations ?? blastRadius.TotalImplementations)),
+                ("ReturnedProjects", visibleItems.Count(item => item.Kind == ImpactKind.Project).ToString(CultureInfo.InvariantCulture)),
                 ("TotalProjects", blastRadius.TotalProjects.ToString(CultureInfo.InvariantCulture)),
                 ("ProjectPluralSuffix", PluralSuffix(blastRadius.TotalProjects)),
-                ("ReturnedTests", blastRadius.ReturnedTests.ToString(CultureInfo.InvariantCulture)),
+                ("ReturnedTests", visibleItems.Count(item => item.Kind == ImpactKind.Test).ToString(CultureInfo.InvariantCulture)),
                 ("TotalTests", blastRadius.TotalTests.ToString(CultureInfo.InvariantCulture)),
                 ("TestPluralSuffix", PluralSuffix(blastRadius.TotalTests)),
                 ("ImpactItems", impactItems.ToString().TrimEnd())));
+    }
+
+    private string FormatImpactItem(CodeExploreBlastRadiusItem item)
+    {
+        var identity = item.Symbol?.DisplayName ?? item.ProjectName ?? item.AnchorSymbolId;
+        var location = item.Location is null
+            ? string.Empty
+            : $" — {FormatCodeSpan(item.Location.FilePath)}:{FormatRange(item.Location.Range)}";
+        return $"- **{item.Kind}:** {FormatCodeSpan(identity)}{location} — {BoundInline(item.Reason, _operationalOptions.MarkdownMaximumDetailCharacters)}";
     }
 
     private IReadOnlyList<CodeExploreBlastRadiusItem> SelectRepresentativeImpactItems(
@@ -1011,6 +1145,13 @@ internal sealed class CodeExploreMarkdownRenderer
         return items
             .Where(static item => !string.IsNullOrWhiteSpace(item.Reason))
             .ToArray();
+    }
+
+    private int GetFlowMarkdownByteCount(CodeExploreFlow flow)
+    {
+        var builder = new StringBuilder();
+        AppendFlow(builder, flow);
+        return Encoding.UTF8.GetByteCount(builder.ToString().TrimEnd());
     }
 
     private void AppendFlow(StringBuilder builder, CodeExploreFlow? flow)
@@ -1259,7 +1400,7 @@ internal sealed class CodeExploreMarkdownRenderer
             return;
         }
 
-        var visibleContinuations = SelectVisibleContinuations(continuations);
+        var visibleContinuations = SelectVisibleContinuations(continuations, result);
         AppendContinuationSection(
             builder,
             continuations,
@@ -1370,8 +1511,22 @@ internal sealed class CodeExploreMarkdownRenderer
         builder.AppendLine();
     }
 
+    private static bool RequestsArtifacts(CodeExploreResult result)
+    {
+        return result.ArtifactsRequested && result.RequestedMode is not CodeExploreMode.Impact and not CodeExploreMode.Flow;
+    }
+
+    private static int GetContinuationPriority(MarkdownContinuationTarget target, CodeExploreResult result)
+    {
+        return (result.RequestedMode == CodeExploreMode.Impact && target.Kind == MarkdownContinuationKind.Impact)
+            || (RequestsArtifacts(result) && target.Kind == MarkdownContinuationKind.Artifact)
+            ? 0
+            : 1;
+    }
+
     private IReadOnlyList<MarkdownContinuationTarget> SelectVisibleContinuations(
-        IReadOnlyList<MarkdownContinuationTarget> continuations)
+        IReadOnlyList<MarkdownContinuationTarget> continuations,
+        CodeExploreResult result)
     {
         var sourceContinuations = continuations
             .Where(IsSourceContinuation)
@@ -1395,11 +1550,11 @@ internal sealed class CodeExploreMarkdownRenderer
             }
         }
 
-        return
-        [
-            .. sourceContinuations,
-            .. optionalContinuations.Take(_operationalOptions.MarkdownMaximumOptionalContinuations),
-        ];
+        return sourceContinuations
+            .Concat(optionalContinuations.OrderBy(target => GetContinuationPriority(target, result))
+                .Take(_operationalOptions.MarkdownMaximumOptionalContinuations))
+            .OrderBy(target => GetContinuationPriority(target, result))
+            .ToArray();
     }
 
     private HashSet<int> SelectContinuationCursorSlots(
@@ -1699,9 +1854,12 @@ internal sealed class CodeExploreMarkdownRenderer
             throw new InvalidOperationException("The code exploration result header is missing its display-query token.");
         }
 
+        // Match only the literal frame; later header token values are not template text.
+        var suffix = template[(tokenIndex + displayQueryToken.Length)..];
+        var nextToken = suffix.IndexOf("{{", StringComparison.Ordinal);
         return (
             template[..tokenIndex],
-            template[(tokenIndex + displayQueryToken.Length)..]);
+            nextToken < 0 ? suffix : suffix[..nextToken]);
     }
 
     private void AppendPromptBlock(

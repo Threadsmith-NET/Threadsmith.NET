@@ -6,7 +6,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using Threadsmith.Core;
 
-/// <summary>Optional analyzer work shares candidate identity, queue, retirement and feedback with compiler analysis.</summary>
+/// <content>Optional analyzer work shares candidate identity, queue, retirement and feedback with compiler analysis.</content>
 public sealed partial class SemanticEngine
 {
     private readonly SemaphoreSlim _advisorySlots;

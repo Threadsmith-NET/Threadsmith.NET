@@ -23,12 +23,14 @@ public sealed partial class SessionApplication
 
     private async Task JoinGoalAssessmentsAsync(CancellationToken cancellationToken)
     {
+        // Capture active settlements without holding the gate while waiting.
         Task[] assessments;
         lock (_assessmentGate)
         {
             assessments = [.. _assessmentSlots.Values.SelectMany(slots => slots.Values.Select(retired => retired.Task))];
         }
 
+        // Bound shutdown waiting and report unfinished settlement.
         try
         {
             await Task.WhenAll(assessments).WaitAsync(_assessmentShutdownTimeout, _outputClock, cancellationToken);
@@ -42,7 +44,10 @@ public sealed partial class SessionApplication
 
     private void CommitGoalContext(ConversationLoopState loop, int round, LiveSession? session, bool goalChanged, bool continuing)
     {
+        // Replace obsolete goal controls before retaining the current objective.
         loop.RetireGoalMessages(goalChanged);
+
+        // Commit the replacement goal only when a new active goal exists.
         if (goalChanged && session?.Goal is { } goal)
         {
             var message = new ModelMessage
@@ -54,6 +59,7 @@ public sealed partial class SessionApplication
             loop.CommitStandaloneMessage(round, message, purgeAfterCorrection: false);
         }
 
+        // Supply current goal status and continuation instructions as host context.
         var instructions = _prompts.Render(PromptFileNames.ContextGoalWorkContext, new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["FinishedStatement"] = GoalFinishedStatement,
@@ -71,13 +77,17 @@ public sealed partial class SessionApplication
 
     private async Task<bool> ContinueGoalAsync(ConversationRoundOutcome outcome, ConversationLoopState loopState, LiveSession goal, CancellationToken cancellationToken)
     {
+        // Retain the captured goal revision and answer across boundary retries.
         var round = outcome.DispatchedRound;
         var registration = round.Registration;
         var sessionId = registration.SessionId;
         var replaced = goal.GoalReplaced ?? throw new InvalidOperationException("Missing active goal.");
         var retained = outcome.TextRetainedInToolGroup;
+
+        // Retain visible answer text only once across boundary retries.
         void RetainAnswer()
         {
+            // Skip text that is already retained or empty.
             if (!retained && !string.IsNullOrWhiteSpace(outcome.TextOutput))
             {
                 loopState.CommitStandaloneMessage(round.ModelRound, CreateVisibleAssistantMessage(outcome.TextOutput), purgeAfterCorrection: false);
@@ -85,10 +95,13 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Recheck steering and goal replacement before each completion decision.
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var steering = await _steering.PauseParentAtBoundaryAsync(sessionId, round.RunId, cancellationToken);
+
+            // Deliver steering before assessing goal completion.
             if (steering.Count > 0)
             {
                 RetainAnswer();
@@ -96,12 +109,14 @@ public sealed partial class SessionApplication
                 return true;
             }
 
+            // Stop assessment of a retired goal revision.
             if (!_sessions.TryGetValue(sessionId, out var current) || current.GoalReplaced != replaced)
             {
                 RetainAnswer();
                 return current?.Goal is not null;
             }
 
+            // Pause goals when the provider did not finish its reply.
             if (outcome.FinishReason != ModelFinishReason.Stop)
             {
                 // Preserve partial results before pausing, without committing goal completion.
@@ -114,7 +129,10 @@ public sealed partial class SessionApplication
                 return false;
             }
 
+            // Capture the pause signal for the exact goal assessment boundary.
             var pause = Task.CompletedTask;
+
+            // Retry when steering has already moved this goal boundary.
             if (!_steering.AtGoalBoundary(round.RunId, signal =>
             {
                 pause = signal;
@@ -128,6 +146,8 @@ public sealed partial class SessionApplication
             var reply = outcome.TextOutput.TrimEnd();
             var lastLine = reply[(reply.LastIndexOf('\n') + 1)..];
             bool? moreWork;
+
+            // Read a separate unfinished-work marker from the reply tail.
             if (lastLine == GoalUnfinishedStatement)
             {
                 // A reply consisting of the requested literal sentence is answer content,
@@ -137,10 +157,14 @@ public sealed partial class SessionApplication
                         || registration.Task.Intent.Contains(GoalUnfinishedStatement, StringComparison.OrdinalIgnoreCase)
                         || registration.MemoryCurrentInstruction?.Contains(GoalUnfinishedStatement, StringComparison.OrdinalIgnoreCase) == true);
             }
+
+            // Accept the explicit finished-work marker.
             else if (lastLine == GoalFinishedStatement)
             {
                 moreWork = false;
             }
+
+            // Assess unmarked replies through the configured status provider.
             else
             {
                 registration.EvaluatingGoal = true;
@@ -160,6 +184,8 @@ public sealed partial class SessionApplication
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Discard an assessment retired by steering or goal replacement.
             if (pause.IsCompleted || replaced.Task.IsCompleted || !_sessions.TryGetValue(sessionId, out var assessed) || assessed.GoalReplaced != replaced)
             {
                 continue;
@@ -168,12 +194,14 @@ public sealed partial class SessionApplication
             // Recheck feedback that arrived during a nonterminal assessment before releasing its reply.
             if (moreWork is not false)
             {
+                // Yield when another run owns the feedback review.
                 if (_sourceEdits?.IsGoalFeedbackClaimedByAnotherRun(sessionId, round.RunId) == true)
                 {
                     await ShowGoalResultAsync(round, "Goal paused: another run is reviewing new edit diagnostics.", cancellationToken);
                     return false;
                 }
 
+                // Continue work when this run still needs to review edit feedback.
                 if (_sourceEdits?.HasUnreviewedGoalFeedback(sessionId, round.RunId) == true)
                 {
                     RetainAnswer();
@@ -197,6 +225,7 @@ public sealed partial class SessionApplication
             await goalGate.WaitAsync(cancellationToken);
             try
             {
+                // Arbitrate completion against the same live goal and feedback state.
                 if (!_steering.AtGoalBoundary(
                     round.RunId,
                     _ => !pause.IsCompleted && !cancellationToken.IsCancellationRequested
@@ -205,14 +234,17 @@ public sealed partial class SessionApplication
                         : _sessions.TryGetValue(sessionId, out var latest) && latest.GoalReplaced == replaced),
                     terminal))
                 {
+                    // Pause when another run must finish feedback review.
                     if (otherFeedbackReviewer)
                     {
                         await ShowGoalResultAsync(round, "Goal paused: another run is reviewing new edit diagnostics.", cancellationToken);
                         return false;
                     }
 
+                    // Keep the goal active until new diagnostics are reviewed.
                     if (feedbackPending)
                     {
+                        // Pause instead of exceeding the model round limit.
                         if (_limits.MaxModelRounds > 0 && round.ModelRound >= _limits.MaxModelRounds)
                         {
                             await ShowGoalResultAsync(round, "Goal paused: new edit diagnostics need review before the goal can finish.", cancellationToken);
@@ -230,6 +262,7 @@ public sealed partial class SessionApplication
 
                 bool TryFinishGoal()
                 {
+                    // Finish only the captured revision with no outstanding feedback review.
                     if (!_sessions.TryGetValue(sessionId, out var latest) || latest.GoalReplaced != replaced)
                     {
                         return false;
@@ -240,6 +273,7 @@ public sealed partial class SessionApplication
                     return !otherFeedbackReviewer && !feedbackPending;
                 }
 
+                // Persist completion before clearing the active goal.
                 if (terminal)
                 {
                     // Terminal arbitration wins before I/O, but no completion is published or
@@ -259,12 +293,15 @@ public sealed partial class SessionApplication
 
             // The assessed response describes remaining work and may precede the continuation notice.
             await PublishDeferredAnswerAsync(outcome, cancellationToken);
+
+            // Pause when the ordinary work-round budget is exhausted.
             if (_limits.MaxModelRounds > 0 && round.ModelRound >= _limits.MaxModelRounds)
             {
                 await ShowGoalResultAsync(round, "Goal paused: the model round limit was reached.", cancellationToken);
                 return false;
             }
 
+            // Require user input after the automatic continuation limit.
             if (registration.GoalContinuations >= _limits.MaxGoalContinuations)
             {
                 var notice = $"Goal paused: the limit of {_limits.MaxGoalContinuations} automatic continuations was reached. The goal remains active. Submit continue to resume.";
@@ -272,6 +309,7 @@ public sealed partial class SessionApplication
                 return false;
             }
 
+            // Retain the answer and request the next ordinary work round.
             registration.GoalContinuations++;
             RetainAnswer();
             registration.ContinueUnfinishedGoal = true;
@@ -300,11 +338,14 @@ public sealed partial class SessionApplication
         Task pause,
         CancellationToken cancellationToken)
     {
+        // Apply receiving-profile sensitivity and cost policy before assessment.
         var provider = _goalAssessmentProvider ?? throw new InvalidOperationException("The configured goal status provider is unavailable.");
         var work = round.ModelRequest;
         var profile = _activeTurnCompactionProfile;
         var sensitive = work.ContainsSensitiveData || work.SelectionConstraints.ContainsSensitiveData;
         var cost = profile is null ? work.AdmissionCost : profile.Cost;
+
+        // Reject assessment requests outside sensitivity or cost policy.
         if ((sensitive && profile?.SensitiveDataPolicy == ModelSensitiveDataPolicy.Prohibited)
             || (work.SelectionConstraints.MaximumCombinedCostPerMillionTokens is { } max
                 && (cost?.AdmissionCombinedPerMillionTokens is not { } rate || rate > max)))
@@ -312,6 +353,7 @@ public sealed partial class SessionApplication
             throw new ModelProviderException("The goal continuation check is not allowed by the receiving profile or cost policy.");
         }
 
+        // Bind activity, hooks, and usage to this assessment and goal revision.
         var profileId = profile?.ProfileId ?? work.ResolvedProfileId;
         using var scope = _prompts.BeginModelScope(profileId);
 
@@ -326,6 +368,7 @@ public sealed partial class SessionApplication
         var retired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_assessmentGate)
         {
+            // Create the per-session assessment slot map when needed.
             if (!_assessmentSlots.TryGetValue(session, out var slots))
             {
                 slots = [];
@@ -339,6 +382,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Keep phase ownership until settlement completes or leaves the foreground.
         var stop = new CancellationTokenSource();
         Task? pending = null;
         Task? before = null;
@@ -352,11 +396,13 @@ public sealed partial class SessionApplication
         bool IsStale() => pause.IsCompleted || !_sessions.TryGetValue(session, out var live) || live.GoalReplaced != replaced;
         try
         {
+            // Skip provider work for a retired assessment.
             if (IsStale())
             {
                 return null;
             }
 
+            // Select reasoning and response limits for the receiving profile.
             var resolution = round.Context?.ModelResolution;
             var supportsReasoningOff = profile is null ? resolution?.SupportsReasoningOff : profile.SupportsReasoningOff;
             var defaultReasoning = profile?.ReasoningLevel ?? resolution?.DefaultReasoningLevel ?? work.ReasoningLevel;
@@ -389,6 +435,8 @@ public sealed partial class SessionApplication
                 AdmissionOutputTokenCeiling = outputCeiling,
             };
             var request = PrepareGoalStatusRequest(provider, template, system, _sanitizer.Sanitize(reply), cancellationToken);
+
+            // Keep the goal active when no valid assessment request fits.
             if (request is null)
             {
                 // Missing or unclassifiable output is not evidence that the goal is complete.
@@ -399,6 +447,8 @@ public sealed partial class SessionApplication
             ModelRequestBudgetUsage.CheckAdmission(registration.Budget, request);
             before = InvokeBeforeModelRequestHookAsync(boundary, stop.Token);
             pending = before;
+
+            // Abandon the before-hook result when the assessment is retired.
             if (await Task.WhenAny(pending, pause, replaced.Task).WaitAsync(cancellationToken) != pending)
             {
                 return null;
@@ -406,11 +456,14 @@ public sealed partial class SessionApplication
 
             await pending;
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Recheck the goal after the before-hook completes.
             if (IsStale())
             {
                 return null;
             }
 
+            // Publish the admitted request and charge reported usage during assessment.
             CheckRunWallClockBudget(registration);
             request = _sessionUsage?.ObservePreparedRequest(session, usageId, request, window) ?? request;
             activityStarted = true;
@@ -419,6 +472,8 @@ public sealed partial class SessionApplication
             {
                 observed = true;
                 _sessionUsage?.Observe(session, usageId, usage);
+
+                // Stop assessment when reported usage exhausts the run budget.
                 if (budget.Accrue(registration.Budget, usage).IsExhausted)
                 {
                     throw new BudgetExceededException("The goal continuation check exhausted the run budget.");
@@ -426,15 +481,20 @@ public sealed partial class SessionApplication
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Recheck the goal before starting the provider stream.
             if (IsStale())
             {
                 return null;
             }
 
+            // Abandon the verdict when steering or goal replacement wins the race.
             budget.Start(registration.Budget, request);
             watch.Start();
             var read = ReadStatusAsync(provider, request, ObserveUsage, stop.Token);
             pending = read;
+
+            // Discard the verdict when steering or goal replacement finishes first.
             if (await Task.WhenAny(read, pause, replaced.Task).WaitAsync(cancellationToken) != read)
             {
                 return null;
@@ -444,6 +504,7 @@ public sealed partial class SessionApplication
         }
         finally
         {
+            // Cancel provider work that is still active at settlement.
             if (pending is { IsCompleted: false })
             {
                 cancellation = stop.CancelAsync();
@@ -451,6 +512,7 @@ public sealed partial class SessionApplication
 
             try
             {
+                // Finish activity and elapsed-time accounting for admitted requests.
                 if (activityStarted)
                 {
                     await _events.PublishAsync(activity with { OccurredAt = DateTimeOffset.UtcNow, Started = false, Outcome = pause.IsCompleted || replaced.Task.IsCompleted || cancellationToken.IsCancellationRequested ? "Interrupted" : result switch { true => "Continue", false => "Stop", null => "Failed" } }, CancellationToken.None);
@@ -468,6 +530,8 @@ public sealed partial class SessionApplication
                 try
                 {
                     foregroundOwnsSettlement = await Task.WhenAny(settlement, pause, replaced.Task).WaitAsync(cancellationToken) == settlement;
+
+                    // Join settlement when the foreground still owns it.
                     if (foregroundOwnsSettlement)
                     {
                         await settlement;
@@ -475,6 +539,7 @@ public sealed partial class SessionApplication
                 }
                 finally
                 {
+                    // Observe unfinished settlement outside the foreground.
                     if (!foregroundOwnsSettlement)
                     {
                         _ = ObserveDetachedGoalSettlementAsync(settlement);
@@ -483,6 +548,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Report elapsed-time budget exhaustion after settlement is arranged.
         if (exhausted)
         {
             throw new BudgetExceededException("The goal continuation check exhausted the run budget.");
@@ -494,6 +560,7 @@ public sealed partial class SessionApplication
         {
             try
             {
+                // Observe the discarded provider phase before releasing resources.
                 if (pending is not null)
                 {
                     // Observe the previous phase, including faults, without adopting a discarded result.
@@ -502,17 +569,22 @@ public sealed partial class SessionApplication
 #pragma warning restore VSTHRD003
                 }
 
+                // Complete accounting before releasing the assessment slot.
                 budget.Finish(registration.Budget);
+
+                // Skip publication after the shutdown settlement limit expires.
                 if (Volatile.Read(ref _assessmentShutdownExpired) != 0)
                 {
                     return;
                 }
 
+                // Mark admitted requests that supplied no usage report.
                 if (budget.HasStarted && !observed)
                 {
                     _sessionUsage?.ObserveMissing(session, usageId);
                 }
 
+                // Run the after-hook only after a successful before-hook.
                 if (before?.IsCompletedSuccessfully == true)
                 {
                     await InvokeAfterModelRequestHookAsync(boundary, result is not null, observed);
@@ -520,11 +592,14 @@ public sealed partial class SessionApplication
             }
             finally
             {
+                // Release provider resources and signal retirement under the assessment gate.
                 stop.Dispose();
                 lock (_assessmentGate)
                 {
                     var slots = _assessmentSlots[session];
                     slots.Remove(replaced);
+
+                    // Remove the session map after its final assessment retires.
                     if (slots.Count == 0)
                     {
                         _assessmentSlots.Remove(session);
@@ -538,6 +613,7 @@ public sealed partial class SessionApplication
 
     private async Task ObserveDetachedGoalSettlementAsync(Task settlement)
     {
+        // Observe transferred settlement failures without changing the foreground result.
         try
         {
 #pragma warning disable VSTHRD003 // The foreground transfers ownership here on interruption.
@@ -557,16 +633,22 @@ public sealed partial class SessionApplication
         string reply,
         CancellationToken cancellationToken)
     {
+        // Require room for input and a nonempty reply before selecting an excerpt.
         const int maximumExcerptCharacters = 8192;
         var window = template.AdmissionContextWindowTokens ?? int.MaxValue;
         var reserve = template.MaximumOutputTokens.GetValueOrDefault();
+
+        // Require a reply and input capacity beyond the output reserve.
         if (window <= reserve || reply.Length == 0)
         {
             return null;
         }
 
+        // Prefer the full reply when it fits the bounded prepared request.
         var characterLimit = (int)Math.Min(maximumExcerptCharacters, 4L * (window - reserve));
         var earliest = Math.Max(0, reply.Length - characterLimit);
+
+        // Use the full reply when it fits provider admission.
         if (earliest == 0 && TryPrepare(0) is { } full)
         {
             return full;
@@ -575,9 +657,13 @@ public sealed partial class SessionApplication
         // Keep complete trailing lines or sentences. An arbitrary cut could drop a negation
         // or manufacture a continuation statement from the middle of a word.
         var starts = new List<int>();
+
+        // Collect complete sentence and line boundaries in the bounded tail.
         for (var offset = Math.Max(1, earliest); offset < reply.Length; offset++)
         {
             var previous = reply[offset - 1];
+
+            // Admit cuts only after a line break or sentence terminator.
             if (previous is '\n' or '\r' or '\u2028' or '\u2029' or '。' or '！' or '？'
                 || (previous is '.' or '!' or '?' && char.IsWhiteSpace(reply[offset])))
             {
@@ -585,18 +671,25 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Find the longest complete trailing excerpt that the provider can admit.
         ModelStreamRequest? best = null;
         var low = 0;
         var high = starts.Count - 1;
+
+        // Search candidate boundaries for the longest admitted tail.
         while (low <= high)
         {
             // Usually the entire bounded tail fits on the first attempt.
             var index = low == 0 && best is null ? 0 : low + ((high - low) / 2);
+
+            // Retain an admitted tail and try an earlier boundary.
             if (TryPrepare(starts[index]) is { } candidate)
             {
                 best = candidate;
                 high = index - 1;
             }
+
+            // Try a shorter tail when the current candidate does not fit.
             else
             {
                 low = index + 1;
@@ -607,12 +700,16 @@ public sealed partial class SessionApplication
 
         ModelStreamRequest? TryPrepare(int start)
         {
+            // Ignore whitespace-only excerpts before measuring provider framing.
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Reject excerpts with no visible reply text.
             if (reply.AsSpan(start).IsWhiteSpace())
             {
                 return null;
             }
 
+            // Mark omitted prefixes and measure the exact provider-prepared envelope.
             var input = start == 0
                 ? JsonSerializer.Serialize(new { reply })
                 : JsonSerializer.Serialize(new { replyPrefixOmitted = true, reply = reply[start..] });
@@ -625,17 +722,23 @@ public sealed partial class SessionApplication
 
     private static async Task<bool?> ReadStatusAsync(IModelProvider provider, ModelStreamRequest request, Action<ModelUsage> observeUsage, CancellationToken cancellationToken)
     {
+        // Collect only a bounded plain-text verdict while observing provider usage.
         var text = new StringBuilder();
         ModelFinishReason? finish = null;
         var invalid = false;
+
+        // Read bounded verdict text and account for each usage report.
         await foreach (var chunk in provider.StreamAsync(request, cancellationToken).WithCancellation(cancellationToken))
         {
+            // Forward provider usage to the assessment budget.
             if (chunk.Usage is { } usage)
             {
                 observeUsage(usage);
             }
 
             invalid |= chunk.Output is not null || chunk.GeneratedImage is not null || chunk.ResponseEnvelope is not null || chunk.Text?.Length > 64 - text.Length;
+
+            // Append text only while the response remains a valid verdict.
             if (!invalid)
             {
                 text.Append(chunk.Text);
@@ -644,9 +747,13 @@ public sealed partial class SessionApplication
             finish = chunk.FinishReason ?? finish;
         }
 
+        // Trust only an exact verdict from a complete, valid response.
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Read status only from a complete plain-text response.
         if (!invalid && finish == ModelFinishReason.Stop)
         {
+            // Map the exact supported verdicts to continuation state.
             switch (text.ToString().Trim())
             {
                 case "STOP":

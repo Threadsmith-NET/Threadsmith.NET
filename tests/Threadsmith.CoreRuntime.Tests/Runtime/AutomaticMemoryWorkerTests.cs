@@ -9,8 +9,10 @@ using Threadsmith.Telemetry;
 using Threadsmith.Tools;
 using Xunit;
 
+/// <summary>Tests automatic memory validation, queue ownership, accounting, and worker shutdown.</summary>
 public sealed partial class AutomaticMemoryWorkerTests
 {
+    /// <summary>Checks that responses use an exact JSON shape and only supported retained memory kinds.</summary>
     [Fact]
     public void Response_requires_an_exact_shape_and_supported_kind()
     {
@@ -36,6 +38,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         }
     }
 
+    /// <summary>Checks that summary vectors represent complete input and are finite vectors of unit length.</summary>
     [Fact]
     public void Embedding_requires_complete_input_and_a_finite_unit_vector()
     {
@@ -52,6 +55,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Throws<InvalidDataException>(() => AutomaticMemoryRequest.ValidateEmbedding(options, model, valid with { Vector = new float[] { 0 } }));
     }
 
+    /// <summary>Checks that admission captures the store and accounts background usage without changing foreground status.</summary>
     [Fact]
     public async Task Worker_captures_store_and_accounts_usage_without_replacing_foreground_status()
     {
@@ -128,6 +132,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         });
     }
 
+    /// <summary>Checks that session completion captures memory before completion and shutdown waiters can finish.</summary>
     [Fact]
     public async Task Session_captures_memory_before_releasing_completion_and_shutdown_waiters()
     {
@@ -211,6 +216,8 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Single(store.Summaries);
     }
 
+    /// <summary>Checks that usage accounting completes once when a request produces no stored summary.</summary>
+    /// <param name="failure">The outcome: 0 discards, 1 returns invalid text, 2 fails embedding, and 3 fails the provider.</param>
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -279,6 +286,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Empty(store.Summaries);
     }
 
+    /// <summary>Checks that the queue rejects excess work and discards late output after a controlled timeout.</summary>
     [Fact]
     public async Task Queue_is_bounded_and_timeout_discards_a_noncooperative_late_result()
     {
@@ -343,6 +351,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Equal([true, false, true, false], evaluations);
     }
 
+    /// <summary>Checks that discarded, invalid, truncated, or oversized responses cause no write or notification.</summary>
     [Fact]
     public async Task Discarded_invalid_and_abnormal_responses_do_not_write_or_notify()
     {
@@ -387,6 +396,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Equal(5, model.Requests.Count);
     }
 
+    /// <summary>Checks that admission captures each receiving profile's prompt and graceful disposal drains queued requests.</summary>
     [Fact]
     public async Task Prompt_capture_uses_each_receiving_profile_and_graceful_disposal_drains_the_queue()
     {
@@ -441,6 +451,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         }
     }
 
+    /// <summary>Checks that prompt capture failure rejects work and restores the caller's prompt scope.</summary>
     [Fact]
     public async Task Prompt_capture_failure_rejects_admission_and_restores_the_scope()
     {
@@ -468,6 +479,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Empty(store.Summaries);
     }
 
+    /// <summary>Checks that the controlled drain deadline cancels active work and prevents late writes or queued dispatch.</summary>
     [Fact]
     public async Task Disposal_cancels_after_the_drain_limit_and_discards_noncooperative_late_work()
     {
@@ -519,6 +531,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Single(model.Requests);
     }
 
+    /// <summary>Checks that newer turns and binding invalidation cannot revive an old notification.</summary>
     [Fact]
     public void Notification_is_never_revived_after_a_newer_turn_or_binding_change()
     {

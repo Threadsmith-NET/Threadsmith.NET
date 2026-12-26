@@ -12,7 +12,11 @@ public static class ContextUsageFormatter
     public static string FormatMemoryContext(IEnumerable<RepositoryMemoryContextItemProjection> items, bool includeStandingPreferences = true)
     {
         ArgumentNullException.ThrowIfNull(items);
+
+        // Group memory text by inclusion and memory type.
         var output = new StringBuilder();
+
+        // Process each included or omitted memory group.
         foreach (var group in items
             .Where(item => includeStandingPreferences || item.MemoryType != RepositoryMemoryType.StandingPreference)
             .GroupBy(item => (item.Included, item.MemoryType)))
@@ -20,12 +24,17 @@ public static class ContextUsageFormatter
             var heading = group.Key.MemoryType == RepositoryMemoryType.StandingPreference
                 ? "Repository standing preferences to guide exploration and/or implementation:"
                 : "Situational memories that may be useful to guide exploration and/or implementation:";
+
+            // Identify memories that were not sent with the request.
             if (!group.Key.Included)
             {
                 heading = "Repository memories omitted from this request:";
             }
 
+            // Write each group under its request-specific heading.
             output.Append(heading).Append("\n\n");
+
+            // Keep each memory in a separate list entry.
             foreach (var item in group)
             {
                 output.Append("- ").Append(item.Text.ReplaceLineEndings("\n").Replace("\n", "\n  ", StringComparison.Ordinal)).Append('\n');
@@ -33,6 +42,7 @@ public static class ContextUsageFormatter
             }
         }
 
+        // Remove terminal controls from the complete memory display.
         return TerminalControlEncoder.Encode(output.ToString());
     }
 
@@ -90,6 +100,8 @@ public static class ContextUsageFormatter
     public static string InputComparison(ContextUsageSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+
+        // Explain missing usage before comparing token counts.
         if (snapshot.ObservedInputTokens is not { } observed)
         {
             return snapshot.HasUsageObservation
@@ -115,11 +127,13 @@ public static class ContextUsageFormatter
     /// <summary>Formats the identical frozen snapshot for interactive presentation.</summary>
     public static string Format(ContextUsageSnapshot? snapshot)
     {
+        // Show the unavailable state when no request was captured.
         if (snapshot is null)
         {
             return Unavailable + "\n";
         }
 
+        // Show request identity and totals before the detailed contributions.
         var text = new StringBuilder();
         text.AppendLine($"Context usage — Estimated — {Label(snapshot.ModelName ?? snapshot.ModelProfileId?.Value.ToString() ?? "Model unknown")}");
         text.AppendLine($"{snapshot.Stage}, round {snapshot.Round + 1}; {snapshot.CapturedAt:O}; {(snapshot.DispatchStarted ? "submitted" : "prepared; submission not observed")}");
@@ -131,6 +145,8 @@ public static class ContextUsageFormatter
         // Show ordered leaf contributions separately from the request-level totals above.
         var contributions = OrderedContributions(snapshot).ToArray();
         var stablePrefixCount = StablePrefixContributionCount(snapshot);
+
+        // Mark each contribution within the stable prefix.
         for (var index = 0; index < contributions.Length; index++)
         {
             var item = contributions[index];
@@ -140,7 +156,10 @@ public static class ContextUsageFormatter
             text.AppendLine($"{marker}[{Label(item.Container)}] {Label(item.Label)}: {item.Tokens:N0} ({Percent(item.Tokens, snapshot.InputTokens)})");
         }
 
+        // Show category totals independently of contribution order.
         text.AppendLine("Categories — % of input (rounded)");
+
+        // Write each category share of the total input.
         foreach (var item in Categories(snapshot))
         {
             text.AppendLine($"  {item.Label}: {item.Tokens:N0} ({Percent(item.Tokens, snapshot.InputTokens)})");

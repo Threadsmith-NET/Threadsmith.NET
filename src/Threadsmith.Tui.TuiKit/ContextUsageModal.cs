@@ -40,10 +40,13 @@ internal sealed class ContextUsageModal : Modal
     /// <summary>Initializes a new instance of the <see cref="ContextUsageModal"/> class with frozen metadata.</summary>
     internal ContextUsageModal(ContextUsageSnapshot? snapshot, Func<PresentationTextRole, CellStyle> style, Action interrupt, Action toggleMouse, Func<bool>? canHandleMouse = null)
     {
+        // Capture the frozen request and its display rows.
         _snapshot = snapshot;
         _categories = snapshot is null ? [] : ContextUsageFormatter.Categories(snapshot);
         _components = snapshot is null ? [] : ContextUsageFormatter.OrderedContributions(snapshot).ToArray();
         _stablePrefixRows = snapshot is null ? 0 : ContextUsageFormatter.StablePrefixContributionCount(snapshot);
+
+        // Bind input actions and prepare the initial usage view.
         _style = style;
         _interrupt = interrupt;
         _toggleMouse = toggleMouse;
@@ -54,23 +57,34 @@ internal sealed class ContextUsageModal : Modal
     /// <inheritdoc />
     public override bool HandleKey(KeyEvent key)
     {
+        // Route modal actions and navigation to the active view.
         key = TuiKitInput.Normalize(key);
+
+        // Close the modal on Escape.
         if (key.Code == KeyCode.Escape)
         {
             RequestClose(null);
         }
+
+        // Forward the interrupt command to the host.
         else if (key.Code == KeyCode.Character && key.Rune == 'c' && key.Modifiers == KeyModifiers.Ctrl)
         {
             _interrupt();
         }
+
+        // Toggle mouse input through the host action.
         else if (key.Code == KeyCode.F12)
         {
             _toggleMouse();
         }
+
+        // Switch between memory text and usage rows.
         else if (key.Code == KeyCode.Character && key.Rune is 'm' or 'M')
         {
             _memoryView = !_memoryView;
         }
+
+        // Keep memory navigation inside the visible text range.
         else if (_memoryView)
         {
             _memoryTop = Math.Clamp(
@@ -87,12 +101,16 @@ internal sealed class ContextUsageModal : Modal
                 0,
                 Math.Max(0, _memoryLines.Count - _page));
         }
+
+        // Switch the usage row grouping and reset selection.
         else if (key.Code == KeyCode.Tab)
         {
             _categoryView = !_categoryView;
             _selected = _top = 0;
             Reflow();
         }
+
+        // Move selection within the available usage rows.
         else
         {
             _selected = Math.Clamp(
@@ -122,18 +140,24 @@ internal sealed class ContextUsageModal : Modal
     /// <inheritdoc />
     public override bool HandleMouse(MouseEvent mouse)
     {
+        // Ignore mouse input when the host disables it.
         if (!_canHandleMouse())
         {
             return true;
         }
 
+        // Scroll memory text or usage rows without leaving their bounds.
         if (mouse.Kind == MouseEventKind.Wheel)
         {
             var delta = mouse.Button == MouseButton.WheelUp ? -3 : 3;
+
+            // Scroll text separately from usage row selection.
             if (_memoryView)
             {
                 _memoryTop = Math.Clamp(_memoryTop + delta, 0, Math.Max(0, _memoryLines.Count - _page));
             }
+
+            // Scroll the selected usage row in the normal view.
             else
             {
                 _selected = Math.Clamp(_selected + delta, 0, Math.Max(0, _rows.Count - 1));
@@ -146,14 +170,20 @@ internal sealed class ContextUsageModal : Modal
     /// <inheritdoc />
     public override void Render(ISurface surface)
     {
+        // Start the frame with reusable text storage.
         _textIndex = 0;
         var view = ModalFrame.Create(surface, _style(PresentationTextRole.Default), large: true);
+
+        // Skip rendering when no modal surface is available.
         if (view is null)
         {
             return;
         }
 
+        // Show the empty state when no request snapshot is available.
         var headerHeight = Draw(view, 0, "Context usage — Estimated", PresentationTextRole.SelectionPrompt);
+
+        // Show guidance when no request has been captured.
         if (_snapshot is not { } snapshot)
         {
             headerHeight += Draw(view, headerHeight, "No captured request usage available.");
@@ -161,7 +191,10 @@ internal sealed class ContextUsageModal : Modal
             return;
         }
 
+        // Route the memory view before allocating usage graphs.
         var requestHeader = $"{snapshot.ModelName ?? snapshot.ModelProfileId?.Value.ToString() ?? "Model unknown"} · {snapshot.Stage} #{snapshot.Round + 1} · {snapshot.CapturedAt:HH:mm:ss} UTC · {(snapshot.DispatchStarted ? "submitted" : "prepared; submission unobserved")}";
+
+        // Render memory text instead of usage graphs when selected.
         if (_memoryView)
         {
             headerHeight += Draw(view, headerHeight, requestHeader);
@@ -169,12 +202,15 @@ internal sealed class ContextUsageModal : Modal
             return;
         }
 
+        // Measure the request metadata at the current terminal width.
         var requestTop = headerHeight;
         var comparisonHeader = ContextUsageFormatter.InputComparison(snapshot);
         var stableHeader = $"Host-stable prefix {snapshot.StablePrefixTokens:N0} tokens · cache eligible · actual cache use requires provider telemetry";
         headerHeight += ModalFrame.Wrap(requestHeader, view.Size.Width).Length
             + ModalFrame.Wrap(comparisonHeader, view.Size.Width).Length
             + ModalFrame.Wrap(stableHeader, view.Size.Width).Length;
+
+        // Rewrap the explanation only when the surface width changes.
         if (_basisWidth != view.Size.Width)
         {
             _basisWidth = view.Size.Width;
@@ -188,6 +224,8 @@ internal sealed class ContextUsageModal : Modal
         var footerHeight = _basisLines.Count + selectedRows.Length + navigationRows.Length;
         var footerTop = Math.Max(headerHeight, view.Size.Height - footerHeight);
         var bodyHeight = Math.Max(0, footerTop - headerHeight);
+
+        // Use a compact summary when the graph area is too small.
         if (bodyHeight < 6)
         {
             // Essential usage and resize guidance take priority over request metadata and explanations.
@@ -199,6 +237,7 @@ internal sealed class ContextUsageModal : Modal
             return;
         }
 
+        // Draw the metadata and reserved footer at their measured positions.
         var comparisonTop = requestTop + Draw(view, requestTop, requestHeader);
         var stableTop = comparisonTop + Draw(view, comparisonTop, comparisonHeader);
         Draw(view, stableTop, stableHeader);
@@ -206,6 +245,7 @@ internal sealed class ContextUsageModal : Modal
         ModalFrame.DrawLines(view, _text[_textIndex++ % _text.Length], footerTop + _basisLines.Count, selectedRows, _style(PresentationTextRole.Default));
         ModalFrame.DrawLines(view, _text[_textIndex++ % _text.Length], footerTop + _basisLines.Count + selectedRows.Length, navigationRows, _style(PresentationTextRole.Default));
 
+        // Fit the input summary beside or above the contribution list.
         var sideBySide = view.Size.Width >= 100;
         var detailWidth = sideBySide ? view.Size.Width - 39 : view.Size.Width;
         var inputLabel = $"Estimated input {snapshot.InputTokens:N0} tokens · {ContextUsageFormatter.Percent(snapshot.InputTokens, snapshot.ContextWindow)} used";
@@ -217,30 +257,41 @@ internal sealed class ContextUsageModal : Modal
             : view.CreateView(new Rect(0, headerHeight, view.Size.Width, Math.Min(bodyHeight, summaryHeight)));
         var summaryY = Draw(summary, 0, inputLabel);
         summaryY += Draw(summary, summaryY, windowLabel);
+
+        // Draw relative usage only when the context window is known.
         if (snapshot.ContextWindow is > 0)
         {
             _progress.Value = (double)snapshot.InputTokens / snapshot.ContextWindow.Value;
             _progress.FillColor = _style(PresentationTextRole.Status).Foreground;
+
+            // Keep the progress bar inside the summary surface.
             if (summaryY < summary.Size.Height)
             {
                 _progress.Render(summary.CreateView(new Rect(0, summaryY, summary.Size.Width, 1)));
             }
         }
+
+        // Explain why a relative usage bar cannot be drawn.
         else
         {
             Draw(summary, summaryY, "Window usage unavailable");
         }
 
+        // Use the wide summary pane for category graphs.
         if (sideBySide)
         {
             var y = summaryY + 1;
             y += Draw(summary, y, "Categories — % of input (rounded)", PresentationTextRole.SelectionPrompt);
             var visible = 0;
+
+            // Add complete category labels and bars while space remains.
             foreach (var item in _categories)
             {
                 var label = $"{item.Label} {ContextUsageFormatter.Percent(item.Tokens, snapshot.InputTokens)}";
                 var height = ModalFrame.Wrap(label, summary.Size.Width).Length;
                 var more = ModalFrame.Wrap($"+{_categories.Count - visible} categories · Tab for all", summary.Size.Width).Length;
+
+                // Reserve space for the omitted-category count.
                 if (y + height + 1 + more > summary.Size.Height)
                 {
                     break;
@@ -251,6 +302,7 @@ internal sealed class ContextUsageModal : Modal
                 visible++;
             }
 
+            // Report categories that did not fit in the side pane.
             if (visible < _categories.Count)
             {
                 Draw(summary, y, $"+{_categories.Count - visible} categories · Tab for all");
@@ -264,6 +316,8 @@ internal sealed class ContextUsageModal : Modal
         var firstMeasured = _top;
         var labels = new List<string[]>();
         var physicalRows = 0;
+
+        // Measure wrapped rows through the current selection.
         for (var index = _top; index <= _selected && index < _rows.Count; index++)
         {
             var lines = ContributionRows(index, detailWidth);
@@ -271,17 +325,23 @@ internal sealed class ContextUsageModal : Modal
             physicalRows += lines.Length + 1;
         }
 
+        // Drop leading rows until the selection fits in the viewport.
         while (physicalRows > detail.Size.Height && _top < _selected)
         {
             physicalRows -= labels[_top - firstMeasured].Length + 1;
             _top++;
         }
 
+        // Draw complete contribution rows within the remaining viewport.
         var yDetail = 0;
         var visibleRows = 0;
+
+        // Draw each complete row and its fixed-scale graph.
         for (var index = _top; index < _rows.Count && yDetail < detail.Size.Height; index++)
         {
             var lines = ContributionRows(index, detailWidth);
+
+            // Do not draw a partial row after the selection.
             if (index > _selected && yDetail + lines.Length + 1 > detail.Size.Height)
             {
                 break;
@@ -307,21 +367,26 @@ internal sealed class ContextUsageModal : Modal
 
     private void RenderMemories(BufferSurface view, ContextUsageSnapshot snapshot, int headerHeight)
     {
+        // Rewrap memory text when the viewport width changes.
         if (_memoryWidth != view.Size.Width)
         {
             _memoryWidth = view.Size.Width;
             _memoryLines = ModalFrame.Wrap(ContextUsageFormatter.FormatMemories(snapshot), _memoryWidth);
         }
 
+        // Reserve navigation space and clamp the memory scroll position.
         var footer = ModalFrame.Wrap("↑↓ PgUp/Dn Home/End scroll · M usage · Esc close", view.Size.Width);
         var bodyTop = Math.Min(view.Size.Height, headerHeight + Draw(view, headerHeight, $"Included memories: {snapshot.Memories.Count}", PresentationTextRole.Memory));
         _page = Math.Max(0, view.Size.Height - bodyTop - footer.Length);
         _memoryTop = Math.Clamp(_memoryTop, 0, Math.Max(0, _memoryLines.Count - _page));
+
+        // Draw only memory lines inside the current page.
         for (var index = 0; index < Math.Min(_page, _memoryLines.Count - _memoryTop); index++)
         {
             _text[_textIndex++ % _text.Length].Draw(view, 0, index + bodyTop, _memoryLines[_memoryTop + index], _style(PresentationTextRole.Memory));
         }
 
+        // Keep memory navigation visible below the text.
         ModalFrame.DrawLines(view, _text[_textIndex++ % _text.Length], bodyTop + _page, footer, _style(PresentationTextRole.Default));
     }
 
@@ -332,6 +397,7 @@ internal sealed class ContextUsageModal : Modal
 
     private void Graph(BufferSurface surface, int y, long tokens, double maximum, int leftPadding = 0)
     {
+        // Skip graph rows outside the visible surface.
         if (y < 0 || y >= surface.Size.Height)
         {
             return;
@@ -340,16 +406,21 @@ internal sealed class ContextUsageModal : Modal
         // A clipped second row fixes the native chart's scale across scrolling.
         // The scratch surface is always two rows, independent of the source inventory size.
         var width = Math.Max(1, surface.Size.Width - leftPadding);
+
+        // Resize chart storage only when its width changes.
         if (_chartBuffer.Width != width)
         {
             _chartBuffer.Resize(width, 2);
         }
 
+        // Render a fixed-scale chart and copy only its visible row.
         _chart.Clear();
         _chart.Add(string.Empty, tokens);
         _chart.Add(string.Empty, maximum);
         _chartBuffer.Clear(_style(PresentationTextRole.Default));
         _chart.Render(new BufferSurface(_chartBuffer));
+
+        // Copy the visible chart row into the destination surface.
         for (var x = 0; x < width && x + leftPadding < surface.Size.Width; x++)
         {
             var cell = _chartBuffer.Get(x, 0);

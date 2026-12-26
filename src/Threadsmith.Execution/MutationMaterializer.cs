@@ -21,9 +21,12 @@ internal sealed class MutationMaterializer
         ISemanticMutationEngine? semanticMutations = null,
         WorkspaceResourceLimits? workspaceLimits = null)
     {
+        // Validate dependencies before retaining materialization services and limits.
         ArgumentNullException.ThrowIfNull(prompts);
         ArgumentNullException.ThrowIfNull(sanitizer);
         ArgumentNullException.ThrowIfNull(events);
+
+        // Use one set of host services and resource limits for all operations.
         _prompts = prompts;
         _sanitizer = sanitizer;
         _events = events;
@@ -52,10 +55,13 @@ internal sealed class MutationMaterializer
         ITransactionalWorkspace workspace,
         CancellationToken cancellationToken = default)
     {
+        // Validate the proposal before creating host-owned operation identities.
         ArgumentNullException.ThrowIfNull(instruction);
         ArgumentNullException.ThrowIfNull(workspace);
         cancellationToken.ThrowIfCancellationRequested();
         ValidateInstructions(instruction);
+
+        // Expand semantic edits and check all resulting endpoints against workspace policy.
         var baseline = workspace.Baseline;
         var mutationSet = CreateHostOwnedMutationSet(
             instruction,
@@ -75,6 +81,7 @@ internal sealed class MutationMaterializer
     /// <summary>Validates operation-specific arguments and resource limits before materialization.</summary>
     public void ValidateInstructions(MutationProposalSet instruction)
     {
+        // Require a bounded proposal with a rationale.
         if (instruction is null
             || instruction.Mutations is null
             || instruction.Mutations.Count > _workspaceLimits.MaximumMutations
@@ -85,12 +92,15 @@ internal sealed class MutationMaterializer
                 $"The mutation proposal requires a rationale and no more than {_workspaceLimits.MaximumMutations} operation-specific mutations.");
         }
 
+        // Distinguish missing file content from other operation-specific fields.
         var missingContentText = instruction.Mutations.FirstOrDefault(change => change switch
         {
             CreateFileMutationProposal create => create.Content is not null && create.Content.Text is null,
             MoveFileMutationProposal move => move.Content is not null && move.Content.Text is null,
             _ => false,
         });
+
+        // Report the operation that omitted required content text.
         if (missingContentText is not null)
         {
             var operationName = missingContentText is CreateFileMutationProposal
@@ -101,6 +111,7 @@ internal sealed class MutationMaterializer
                 $"{operationName} content.text is required.");
         }
 
+        // Check the required fields for each supported operation.
         var hasInvalidChange = instruction.Mutations.Any(change => change switch
         {
             CreateFileMutationProposal create => string.IsNullOrWhiteSpace(create.RelativePath)
@@ -117,6 +128,8 @@ internal sealed class MutationMaterializer
                 || string.IsNullOrWhiteSpace(move.DestinationRelativePath),
             _ => true,
         });
+
+        // Reject a batch with incomplete operation fields.
         if (hasInvalidChange)
         {
             throw CreateRepairableMutationFailure(
@@ -128,19 +141,25 @@ internal sealed class MutationMaterializer
     /// <summary>Rejects instructions that escape the repository unless current host policy admits external endpoints.</summary>
     public static void ValidatePaths(MutationSet mutationSet, bool allowExternalPaths = false)
     {
+        // Skip repository confinement only when host policy allows external paths.
         ArgumentNullException.ThrowIfNull(mutationSet);
+
+        // Skip confinement checks when policy permits external paths.
         if (allowExternalPaths || mutationSet.Mutations is null)
         {
             return;
         }
 
+        // Check source, destination, and project paths before materialization.
         foreach (var mutation in mutationSet.Mutations)
         {
+            // Ignore absent operations during path validation.
             if (mutation is null)
             {
                 continue;
             }
 
+            // Reject any endpoint or project path outside repository policy.
             if (IsMutationPathPolicyViolation(mutation.RelativePath)
                 || IsMutationPathPolicyViolation(mutation.DestinationRelativePath)
                 || IsMutationPathPolicyViolation(mutation.ProjectFilePath))
@@ -161,7 +180,10 @@ internal sealed class MutationMaterializer
     /// <summary>Uses one endpoint key for authority checks, baseline capture, and materialization.</summary>
     public static string NormalizeEndpoint(string repositoryPath, string path, bool allowExternalPaths)
     {
+        // Resolve external endpoints to the same repository-relative key used by the writer.
         var normalized = NormalizePath(path);
+
+        // Normalize allowed external paths with the writer's endpoint key.
         if (allowExternalPaths)
         {
             return NormalizePath(Path.GetRelativePath(repositoryPath, Path.GetFullPath(normalized, repositoryPath)));
@@ -183,6 +205,7 @@ internal sealed class MutationMaterializer
         ITransactionalWorkspace workspace,
         CancellationToken cancellationToken)
     {
+        // Track only endpoint states needed by this ordered batch.
         var currentByPath = new Dictionary<string, string?>(RepositoryPathPolicy.GetPathComparer(workspace.Isolation.RepositoryPath));
         var resolved = new List<Mutation>(proposal.Mutations.Count);
 
@@ -191,13 +214,17 @@ internal sealed class MutationMaterializer
         {
             var path = NormalizePath(mutation.RelativePath);
             var touchedEarlier = currentByPath.TryGetValue(path, out var current);
+
+            // Read baseline text only for an endpoint not yet used in this batch.
             if (!touchedEarlier)
             {
                 current = await workspace.ReadBaselineTextAsync(path, cancellationToken);
             }
 
+            // A creation requires an absent endpoint.
             if (mutation.Type == MutationType.CreateFile)
             {
+                // Reject creation when the endpoint already has content.
                 if (current is not null)
                 {
                     throw new InvalidOperationException($"File '{path}' already exists.");
@@ -208,6 +235,7 @@ internal sealed class MutationMaterializer
                 continue;
             }
 
+            // Every remaining operation requires source text at this point in the batch.
             if (current is null)
             {
                 var missingState = touchedEarlier
@@ -218,9 +246,12 @@ internal sealed class MutationMaterializer
                     $"Operation {resolved.Count + 1} ({mutation.Type}) target '{path}' {missingState} No changes from this batch were applied.");
             }
 
+            // Apply whole-file lifecycle changes to the tracked endpoint state.
             if (mutation.Type is MutationType.DeleteFile or MutationType.MoveFile)
             {
                 currentByPath[path] = null;
+
+                // Carry moved content to its destination endpoint.
                 if (mutation.DestinationRelativePath is { } destination)
                 {
                     currentByPath[NormalizePath(destination)] = mutation.Content?.Text ?? current;
@@ -230,6 +261,7 @@ internal sealed class MutationMaterializer
                 continue;
             }
 
+            // Resolve the exact replacement against text left by preceding operations.
             var resolvedMutation = ResolveReplacement(path, current, mutation);
 
             current = string.Concat(
@@ -245,6 +277,7 @@ internal sealed class MutationMaterializer
 
     private Mutation ResolveReplacement(string path, string current, Mutation mutation)
     {
+        // Use an explicit exact range when it still matches the current text.
         var expected = mutation.ExpectedText
             ?? throw CreateRepairableMutationFailure(
                 MalformedInvocationFailureKind.ArgumentSchemaMismatch,
@@ -254,11 +287,14 @@ internal sealed class MutationMaterializer
             && mutation.StartOffset <= current.Length - mutation.Length
             && mutation.Length == expected.Length
             && current.AsSpan(mutation.StartOffset, mutation.Length).SequenceEqual(expected);
+
+        // Keep an explicit range that still matches the expected text.
         if (exactRange)
         {
             return mutation;
         }
 
+        // An insertion has no searchable anchor and must have an exact offset.
         if (expected.Length == 0)
         {
             throw CreateRepairableMutationFailure(
@@ -266,10 +302,13 @@ internal sealed class MutationMaterializer
                 $"ReplaceText insertion in '{path}' requires the exact offset.");
         }
 
+        // Search exact text first, then allow logical line-ending matches.
         var searchText = current;
         var searchExpected = expected;
         var firstMatch = searchText.IndexOf(searchExpected, StringComparison.Ordinal);
         var normalizeEndings = firstMatch < 0;
+
+        // Retry unmatched anchors with normalized line breaks.
         if (normalizeEndings)
         {
             // Match logical line breaks even in mixed-ending files. Original
@@ -279,7 +318,10 @@ internal sealed class MutationMaterializer
             firstMatch = searchText.IndexOf(searchExpected, StringComparison.Ordinal);
         }
 
+        // Reject absent or ambiguous anchors before resolving the replacement range.
         var replacement = mutation.ReplacementText;
+
+        // Reject anchors that are absent after both searches.
         if (firstMatch < 0)
         {
             throw CreateRepairableMutationFailure(
@@ -287,6 +329,7 @@ internal sealed class MutationMaterializer
                 $"ReplaceText expectedText was not found in '{path}'.");
         }
 
+        // Require one unique anchor before selecting its range.
         if (searchText.IndexOf(searchExpected, firstMatch + 1, StringComparison.Ordinal) >= 0)
         {
             throw CreateRepairableMutationFailure(
@@ -306,12 +349,15 @@ internal sealed class MutationMaterializer
             var originalEnd = MapNormalizedOffset(current, firstMatch + searchExpected.Length);
             expected = current[originalStart..originalEnd];
             firstMatch = originalStart;
+
+            // Preserve local line endings in replacement text.
             if (GetFirstLineEnding(expected) is { } lineEnding)
             {
                 replacement = NormalizeLineEndings(replacement, lineEnding);
             }
         }
 
+        // Retain exact original text and offsets for staging.
         return mutation with
         {
             StartOffset = firstMatch,
@@ -323,9 +369,13 @@ internal sealed class MutationMaterializer
 
     private static int MapNormalizedOffset(string text, int normalizedOffset)
     {
+        // Count CRLF pairs as one logical line break while preserving original offsets.
         var originalOffset = 0;
+
+        // Advance through original text for each normalized character.
         for (var index = 0; index < normalizedOffset; index++)
         {
+            // Skip the extra character in a CRLF pair.
             if (text[originalOffset] == '\r' && originalOffset + 1 < text.Length && text[originalOffset + 1] == '\n')
             {
                 originalOffset++;
@@ -339,13 +389,16 @@ internal sealed class MutationMaterializer
 
     private static string? GetFirstLineEnding(string text)
     {
+        // Use the first line break to preserve the local replacement style.
         for (var index = 0; index < text.Length; index++)
         {
+            // Return an LF line break when it occurs first.
             if (text[index] == '\n')
             {
                 return "\n";
             }
 
+            // Distinguish CRLF pairs from standalone CR line breaks.
             if (text[index] == '\r')
             {
                 return index + 1 < text.Length && text[index + 1] == '\n' ? "\r\n" : "\r";
@@ -362,11 +415,13 @@ internal sealed class MutationMaterializer
 
     private static bool IsMutationPathPolicyViolation(string? path)
     {
+        // Optional paths need no confinement check when omitted.
         if (string.IsNullOrWhiteSpace(path))
         {
             return false;
         }
 
+        // Reject rooted paths and parent traversal regardless of separator style.
         var segments = path.Replace('\\', '/')
             .Split('/', StringSplitOptions.RemoveEmptyEntries);
         return Path.IsPathRooted(path)
@@ -378,15 +433,19 @@ internal sealed class MutationMaterializer
         WorkspaceBaseline baseline,
         CancellationToken cancellationToken)
     {
+        // Leave text-only proposals on the ordinary materialization path.
         Mutation[] semanticRenameRequests =
         [
             .. proposal.Mutations.Where(mutation => mutation.Type == MutationType.RenameSymbol),
         ];
+
+        // Keep text-only operations unchanged.
         if (semanticRenameRequests.Length == 0)
         {
             return proposal;
         }
 
+        // Require one supported semantic rename before resolving its symbol and new name.
         if (_semanticMutations is null)
         {
             throw CreateRepairableMutationFailure(
@@ -394,6 +453,7 @@ internal sealed class MutationMaterializer
                 _prompts.Get(PromptFileNames.CorrectionMutationRenameSymbolSemanticUnavailable));
         }
 
+        // Allow only one semantic rename in a batch.
         if (semanticRenameRequests.Length > 1)
         {
             throw CreateRepairableMutationFailure(
@@ -401,12 +461,15 @@ internal sealed class MutationMaterializer
                 "A mutation proposal may contain only one RenameSymbol operation.");
         }
 
+        // Bind the rename to semantic symbol evidence and the requested new name.
         var semanticRequest = semanticRenameRequests[0];
         var symbolId = semanticRequest.RelatedSymbolId
             ?? throw CreateRepairableMutationFailure(
                 MalformedInvocationFailureKind.ArgumentSchemaMismatch,
                 "RenameSymbol requires relatedSymbolId from semantic symbol evidence.");
         var newName = semanticRequest.ReplacementText;
+
+        // Require the new symbol name before semantic expansion.
         if (string.IsNullOrWhiteSpace(newName))
         {
             throw CreateRepairableMutationFailure(
@@ -414,6 +477,7 @@ internal sealed class MutationMaterializer
                 "RenameSymbol requires replacementText set to the new symbol name.");
         }
 
+        // Translate invalid semantic requests through the repairable-failure path.
         SemanticMutationResult semanticResult;
         try
         {
@@ -445,6 +509,7 @@ internal sealed class MutationMaterializer
                 exception);
         }
 
+        // Keep incomplete semantic coverage visible before returning the combined proposal.
         await PublishSemanticMutationWarningsAsync(
             proposal.SessionId,
             proposal.RunId,
@@ -463,6 +528,8 @@ internal sealed class MutationMaterializer
             .Where(mutation => mutation.Type != MutationType.MoveFile)
             .Select(mutation => mutation.RelativePath.Replace('\\', '/'))
             .FirstOrDefault(semanticPaths.Contains);
+
+        // Reject text edits that overlap files changed by the rename.
         if (overlappingTextMutation is not null)
         {
             throw CreateRepairableMutationFailure(
@@ -475,6 +542,7 @@ internal sealed class MutationMaterializer
                     }));
         }
 
+        // Merge project scope, risk, and validation policy with the expanded rename.
         string[] affectedProjects =
         [
             .. NullAsEmpty(proposal.AffectedProjects),
@@ -503,6 +571,7 @@ internal sealed class MutationMaterializer
         SemanticMutationResult semanticResult,
         CancellationToken cancellationToken)
     {
+        // Report incomplete semantic coverage separately from individual warnings.
         if (semanticResult.Confidence != SemanticConfidenceLevel.FullSemantic)
         {
             await _events.PublishAsync(
@@ -515,9 +584,12 @@ internal sealed class MutationMaterializer
                 cancellationToken);
         }
 
+        // Publish only sanitized, nonempty warning text.
         foreach (var warning in semanticResult.Warnings)
         {
             var sanitized = _sanitizer.Sanitize(warning);
+
+            // Skip warning text removed by sanitization.
             if (string.IsNullOrWhiteSpace(sanitized))
             {
                 continue;
@@ -542,25 +614,32 @@ internal sealed class MutationMaterializer
         StringComparer pathComparer,
         bool allowExternalPaths)
     {
+        // Index the baseline and track source spellings across ordered operations.
         var baselineFiles = baseline.Files.ToDictionary(
             item => NormalizePath(item.RelativePath),
             pathComparer);
         var sourceSpellings = new Dictionary<string, string>(pathComparer);
         var mutations = new List<Mutation>(proposal.Mutations.Count);
+
+        // Normalize all endpoints before assigning host-owned operation data.
         foreach (var change in proposal.Mutations)
         {
             var requestedSource = NormalizeEndpoint(baseline.RepositoryPath, change.RelativePath, allowExternalPaths);
             var mutation = CreateHostOwnedMutation(change with { RelativePath = requestedSource }, baselineFiles);
+
+            // Normalize the destination with the same endpoint policy.
             if (mutation.DestinationRelativePath is { } destinationPath)
             {
                 mutation = mutation with { DestinationRelativePath = NormalizeEndpoint(baseline.RepositoryPath, destinationPath, allowExternalPaths) };
             }
 
+            // Normalize project paths only when external paths are allowed.
             if (allowExternalPaths && mutation.ProjectFilePath is { } projectPath)
             {
                 mutation = mutation with { ProjectFilePath = NormalizeEndpoint(baseline.RepositoryPath, projectPath, allowExternalPaths) };
             }
 
+            // Preserve the current source spelling after earlier lifecycle operations.
             if (mutation.Type != MutationType.CreateFile
                 && sourceSpellings.TryGetValue(requestedSource, out var currentSpelling))
             {
@@ -568,11 +647,14 @@ internal sealed class MutationMaterializer
             }
 
             sourceSpellings[requestedSource] = mutation.RelativePath;
+
+            // Remove the old source spelling after a delete or move.
             if (mutation.Type is MutationType.DeleteFile or MutationType.MoveFile)
             {
                 sourceSpellings.Remove(requestedSource);
             }
 
+            // Track the destination spelling for later batch operations.
             if (mutation.Type == MutationType.MoveFile && mutation.DestinationRelativePath is { } destination)
             {
                 var normalizedDestination = NormalizePath(destination);
@@ -582,6 +664,7 @@ internal sealed class MutationMaterializer
             mutations.Add(mutation);
         }
 
+        // Bind the materialized batch to its host owner and captured baseline.
         return new MutationSet
         {
             MutationSetId = MutationSetId.New(),
@@ -604,15 +687,19 @@ internal sealed class MutationMaterializer
         MutationProposalChange change,
         IReadOnlyDictionary<string, WorkspaceFileHash> baselineFiles)
     {
+        // Resolve existing source aliases against the captured baseline.
         ArgumentNullException.ThrowIfNull(change);
         var relativePath = NormalizePath(change.RelativePath);
         var baselineFile = baselineFiles.GetValueOrDefault(relativePath);
+
+        // Use the captured spelling for an existing source file.
         if (baselineFile is not null && change is not CreateFileMutationProposal)
         {
             // Preserve the writer's distinct move endpoints while unifying existing source aliases.
             relativePath = NormalizePath(baselineFile.RelativePath);
         }
 
+        // Whole-file operations retain exact baseline identity for the writer.
         var expectedIdentity = baselineFile is null
             ? null
             : new ExpectedFileIdentity
@@ -620,6 +707,8 @@ internal sealed class MutationMaterializer
                 Sha256 = baselineFile.Sha256,
                 ByteLength = baselineFile.Length,
             };
+
+        // Copy only operation-specific data into fresh host-owned mutations.
         return change switch
         {
             CreateFileMutationProposal create => new Mutation

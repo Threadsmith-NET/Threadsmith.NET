@@ -35,16 +35,20 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
         int maximumConfigurationBytes = 1024 * 1024,
         IOutputSanitizer? outputSanitizer = null)
     {
+        // Validate registry dependencies and execution bounds.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConfigurationBytes);
         _maximumConfigurationBytes = maximumConfigurationBytes;
         ArgumentNullException.ThrowIfNull(prompts);
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(loggerFactory);
+
+        // Reject a cancellation backstop that cannot provide a wait period.
         if (cancellationBackstop <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(cancellationBackstop));
         }
 
+        // Retain shared services for each workspace engine.
         StartupProgress = startupProgress ?? new SemanticStartupProgress();
         _resourceLimits = resourceLimits ?? new SemanticResourceLimits();
         _resourceLimits.Validate();
@@ -66,6 +70,7 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
         TimeProvider timeProvider)
         : this(events, loggerFactory, prompts, timeProvider: timeProvider)
     {
+        // Install the caller-owned snapshot without opening an MSBuild workspace.
         ArgumentNullException.ThrowIfNull(solution);
         _engines[workspaceId] = new SemanticEngine(
             events,
@@ -148,6 +153,7 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     /// <inheritdoc />
     public void ConfirmApplied(WorkspaceId workspaceId, Guid effectId)
     {
+        // Confirm the edit only in an engine that is still registered.
         if (_engines.TryGetValue(workspaceId, out var engine))
         {
             engine.ConfirmEditApplied(effectId);
@@ -157,6 +163,7 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     /// <inheritdoc />
     public void DiscardCandidate(WorkspaceId workspaceId, Guid effectId)
     {
+        // Discard the candidate only in an engine that is still registered.
         if (_engines.TryGetValue(workspaceId, out var engine))
         {
             engine.DiscardEditCandidate(effectId);
@@ -166,7 +173,7 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     /// <summary>Gets a stable snapshot of the loaded host-owned project inventory.</summary>
     public IReadOnlyList<SemanticProjectInfo> GetProjects(WorkspaceId workspaceId)
     {
-        return GetEngine(workspaceId).Projects;
+        return GetEngine(workspaceId).GetProjects();
     }
 
     /// <summary>Gets the authoritative normalized load request for a workspace.</summary>
@@ -219,13 +226,17 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        // Stop new admission before draining each owned engine once.
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
+        // Detach the inventory before waiting for compiler cleanup.
         SemanticEngine[] engines = [.. _engines.Values];
         _engines.Clear();
+
+        // Drain all detached engine resources.
         foreach (var engine in engines)
         {
             await engine.DisposeAsync();
@@ -237,6 +248,7 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
         SemanticLoadRequest request,
         CancellationToken cancellationToken)
     {
+        // Leave lifecycle publication to the binding owner.
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
         return GetOrCreateEngine(request.WorkspaceId)
@@ -260,6 +272,8 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     internal void SetConfidencePublisher(Func<SemanticLoadRequest, SemanticConfidenceLevel, CancellationToken, Task> publisher)
     {
         _confidencePublisher = publisher;
+
+        // Apply the publisher to engines that already exist.
         foreach (var engine in _engines.Values)
         {
             engine.SetConfidencePublisher(publisher);
@@ -293,12 +307,16 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
     /// <summary>Creates state only at an explicit load or binding admission boundary.</summary>
     internal SemanticEngine GetOrCreateEngine(WorkspaceId workspaceId)
     {
+        // Reject invalid admission before creating workspace state.
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        // Require a workspace identity before registry admission.
         if (workspaceId == default)
         {
             throw new ArgumentException("A semantic query requires a workspace identity.", nameof(workspaceId));
         }
 
+        // Reuse the workspace engine and attach the current confidence publisher.
         var engine = _engines.GetOrAdd(workspaceId, _ => new SemanticEngine(
             _events,
             _loggerFactory.CreateLogger<SemanticEngine>(),
@@ -309,6 +327,8 @@ public sealed class SemanticEngineRegistry : ISemanticEngineResolver, ISourceEdi
             _timeProvider,
             _maximumConfigurationBytes,
             _outputSanitizer));
+
+        // Connect the current publisher before returning the engine.
         if (_confidencePublisher is { } publisher)
         {
             engine.SetConfidencePublisher(publisher);

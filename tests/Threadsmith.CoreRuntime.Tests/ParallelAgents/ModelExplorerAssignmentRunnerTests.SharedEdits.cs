@@ -40,6 +40,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         var provider = new SharedEditProvider(files);
         var profile = CreatePackageProfile();
         var agents = new StubAgentCatalog();
+
+        // Give both child roles the same read and edit tools.
         foreach (var id in new[] { "implementer", "explorer" })
         {
             var package = agents.Packages[id];
@@ -115,6 +117,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         Assert.NotEqual(files.FirstRun, files.SecondRun);
         Assert.All(files.Commands, command => Assert.True(command.RequireCurrentFileObservation));
         Assert.Equal(SharedEditFiles.Digest("class Example { }"), files.Commands[1].ObservedFileHashes!["Example.cs"]);
+
+        // Check the second write only when the first write left work to do.
         if (!alreadyPresent)
         {
             Assert.Equal(files.SecondRun, files.Writes[1]);
@@ -146,23 +150,28 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
 
         public string Read(ToolExecutionContext context)
         {
+            // Record each observation and release the writer only after both children read.
             lock (_readers)
             {
                 var tracker = Assert.IsType<FileReadTracker>(FileReadTracker.For(context.Invocation));
                 tracker.RecordObserved(context.RunId, Path.Combine(context.Invocation.RepositoryPath, "Example.cs"), Digest(Text));
                 ReadCount++;
                 _readers.Add(context.RunId);
+
+                // Release the first writer after both children have observed the file.
                 if (_readers.Count == 2)
                 {
                     BothRead.TrySetResult();
                 }
 
+                // Return the same text whose digest was recorded.
                 return Text;
             }
         }
 
         public async Task<SourceEditReceipt> HandleAsync(ApplySourceEditCommand command, CancellationToken cancellationToken = default)
         {
+            // Capture the command against the current in-memory baseline.
             cancellationToken.ThrowIfCancellationRequested();
             Commands.Add(command);
             var baseline = new WorkspaceBaseline(
@@ -177,6 +186,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             var resolver = DelegateAgentsToolExecutionTests.CreateEditResolver(baseline);
             await using var workspace = resolver.GetWorkspace(command.WorkspaceId);
             var (_, rejection) = await SourceEditApplication.CheckProposalAsync(command, workspace, resolver, TestPromptLoader.Instance, cancellationToken);
+
+            // Return a freshness conflict without changing the file.
             if (rejection is not null)
             {
                 Assert.Equal(SecondRun, command.RunId);
@@ -239,15 +250,20 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
 
         public async IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            // Record the request and identify the child role.
             cancellationToken.ThrowIfCancellationRequested();
             var requests = Requests.GetOrAdd(request.RunId, _ => []);
             requests.Add(request);
             var first = Assert.Single(request.Messages, message => message.SectionId == "child-role-amendment")
                 .GetModelVisibleContent().Contains("implementer", StringComparison.Ordinal);
+
+            // Record the first writer's run identity.
             if (first)
             {
                 _files.FirstRun = request.RunId;
             }
+
+            // Record the child that must recover from a stale observation.
             else
             {
                 _files.SecondRun = request.RunId;
@@ -255,31 +271,42 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
 
             // Hold model requests, not tool leases, so both reads finish before A writes.
             ModelOutput output;
+
+            // Read before a first edit and again after a conflict.
             if (requests.Count == 1 || (!first && requests.Count == 3))
             {
                 output = new ToolRequestModelOutput("read_file", """{"path":"Example.cs"}""");
             }
+
+            // Wait for the required read or receipt before requesting a write.
             else if (requests.Count == 2)
             {
                 await (first ? _files.BothRead.Task : _files.FirstReceipt.Task).WaitAsync(cancellationToken);
                 var firstReplacement = _files.AlreadyPresent ? "Changed { int Value;" : "Changed {";
                 output = Edit(first ? "Example {" : "}", first ? firstReplacement : "int Value; }");
             }
+
+            // Add the value only when the fresh read still shows it is missing.
             else if (!first && requests.Count == 4 && !request.Messages.Last(message => message.ToolName == "read_file")
                 .GetModelVisibleContent().Contains("int Value;", StringComparison.Ordinal))
             {
                 output = Edit("}", "int Value; }");
             }
+
+            // Finish when the requested change is present.
             else
             {
+                // Release the second child after the first receipt is visible.
                 if (first)
                 {
                     _files.FirstReceipt.TrySetResult();
                 }
 
+                // Report completion after the required file state is visible.
                 output = new TextModelOutput("The requested change is present.");
             }
 
+            // Deliver the selected action through the normal model stream.
             yield return new ModelChunk { Output = output };
         }
 

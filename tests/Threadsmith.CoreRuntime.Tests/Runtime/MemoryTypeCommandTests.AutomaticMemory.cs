@@ -7,8 +7,10 @@ using Threadsmith.Interaction.Coordination;
 using Threadsmith.Interaction.Presentation;
 using Xunit;
 
+/// <content>Tests automatic history commands without changing ordinary repository memories.</content>
 public static partial class MemoryTypeCommandTests
 {
+    /// <summary>Checks that clearing automatic history requires confirmation and leaves ordinary memories unchanged.</summary>
     [Fact]
     public static async Task Automatic_history_clear_requires_confirmation_and_preserves_ordinary_memories()
     {

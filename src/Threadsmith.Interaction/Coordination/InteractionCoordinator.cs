@@ -140,9 +140,12 @@ public sealed partial class InteractionCoordinator
         SessionId? startupSessionId = null,
         IAutomaticMemoryHistoryOperations? automaticMemoryHistory = null)
     {
+        // Validate the required coordination services.
         ArgumentNullException.ThrowIfNull(presenter);
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(surface);
+
+        // Bind session services and frontend-neutral presentation state.
         _agentDisplay = agentDisplay;
         _agentNames = agentNames ?? new AgentNameCatalog();
         _presenter = presenter;
@@ -161,6 +164,8 @@ public sealed partial class InteractionCoordinator
         _claudeSkills = claudeSkills;
         _sessionLifecycleAvailable = sessionLifecycleAvailable;
         _startupSessionId = startupSessionId;
+
+        // Resolve display defaults and optional host policy adapters.
         _displayOptions = displayOptions ?? new InteractionDisplayOptions();
         _displayWarnings = displayWarnings ?? [];
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -192,6 +197,7 @@ public sealed partial class InteractionCoordinator
         bool? repositoryConfigurationDirectoryExistedAtStartup = null,
         CancellationToken cancellationToken = default)
     {
+        // Validate startup state and select the shared operation presenter.
         ArgumentException.ThrowIfNullOrWhiteSpace(modelStatus);
         var starting = true;
         var controller = new InteractionController(
@@ -225,11 +231,14 @@ public sealed partial class InteractionCoordinator
         await using var agents = _surface.Surface is IAgentWorkspaceSurface
             ? new AgentWorkspaceProjection(_surface.Surface, _agentDisplay, _sessionUsage, _modelCatalog, _agentNames, _displayOptions.RenderMarkdown, _displayOptions.ShowOperationDurations, _displayOptions.Limits, lifetime.Token)
             : null;
+
+        // Attach the agent projection to the initial session.
         if (agents is not null)
         {
             await agents.AttachAsync(sessionId, lifetime.Token);
         }
 
+        // Connect approval prompts and conversation projections to this session.
         _agentDisplay?.IncludeReasoningText = _sessionPreferences?.IncludeReasoningText ?? false;
         using var commandApprovalLease = _commandPolicies?.Attach(PromptForCommandApprovalAsync, ReportCommandApprovalCompletionAsync);
         using var directFetchApprovalLease = _directFetchApprovalPrompt?.Attach(
@@ -243,27 +252,37 @@ public sealed partial class InteractionCoordinator
             _displayOptions.Limits,
             blockSpacing);
         var delegations = new DelegationActivityRegistry(_displayOptions.Limits);
+
+        // Observe run completion alongside the ordered presentation stream.
         var runCompletionQueued = false;
         await using var subscription = _events.Subscribe(async (domainEvent, token) =>
         {
             await dispatcher.QueueAsync(domainEvent, token);
+
+            // Record completion only for the active conversation.
             if (domainEvent is RunCompleted && domainEvent.SessionId == sessionId)
             {
                 runCompletionQueued = true;
             }
         });
+
+        // Observe semantic startup completion independently of the event drain.
         var semanticCompletion = new TaskCompletionSource<SemanticLoadCompleted>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         using var startupProgress = _surface.Surface is IStartupProgressSurface
             ? _semanticStartupProgress?.Observe(sessionId)
             : null;
+
+        // Connect startup progress to a surface that supports it.
         if (_surface.Surface is IStartupProgressSurface startupSurface && startupProgress is not null)
         {
             await startupSurface.SetStartupProgressAsync(() => startupProgress.Snapshot, lifetime.Token);
         }
 
+        // Complete the semantic startup signal from matching session events.
         await using var semanticCompletionSubscription = _events.Subscribe((domainEvent, _) =>
         {
+            // Complete the startup wait for the active session only.
             if (domainEvent is SemanticLoadCompleted completion
                 && completion.SessionId == sessionId)
             {
@@ -273,6 +292,7 @@ public sealed partial class InteractionCoordinator
             return Task.CompletedTask;
         });
 
+        // Write the banner when the surface has no startup display.
         if (_surface.Surface is not IStartupProgressSurface)
         {
             await _surface.WriteAsync(
@@ -281,6 +301,7 @@ public sealed partial class InteractionCoordinator
                 lifetime.Token);
         }
 
+        // Show each bounded display configuration warning.
         foreach (var warning in _displayWarnings)
         {
             await _surface.WriteAsync(
@@ -291,6 +312,8 @@ public sealed partial class InteractionCoordinator
 
         // Resolve repository trust and solution selection before waiting for startup semantics.
         InteractionRepositoryOpenWorkflowResult? activeRepository = null;
+
+        // Open the requested repository before semantic startup.
         if (!string.IsNullOrWhiteSpace(repositoryPath))
         {
             activeRepository = await OpenRepositoryAsync(
@@ -306,6 +329,8 @@ public sealed partial class InteractionCoordinator
                 || (activeRepository.Repository.Trust.Level >= RepositoryTrustLevel.TrustedRead
                     && activeRepository.Repository.SolutionCandidates.Count > 1
                     && activeRepository.Solution is null);
+
+            // Close startup channels when repository selection is cancelled.
             if (startupWasCancelled)
             {
                 await _surface.WriteAsync(
@@ -319,15 +344,22 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Join semantic loading before showing initial status.
         SemanticLoadCompleted? startupSemanticCompletion = null;
+
+        // Wait for semantics only when a solution was selected.
         if (activeRepository?.Solution is not null)
         {
+            // Keep semantic startup within the clean cancellation boundary.
             try
             {
+                // Use the dedicated startup display when available.
                 if (_surface.Surface is IStartupProgressSurface startup)
                 {
                     await startup.ShowStartupAsync(StartupBanner.Text, "Semantic Loading ...", semanticCompletion.Task, lifetime.Token);
                 }
+
+                // Use the ordinary status display on other surfaces.
                 else
                 {
                     await _surface.ShowStatusUntilAsync("Semantic confidence: Loading...", semanticCompletion.Task, lifetime.Token);
@@ -335,6 +367,8 @@ public sealed partial class InteractionCoordinator
 
                 startupSemanticCompletion = await semanticCompletion.Task;
             }
+
+            // End startup cleanly when semantic loading is cancelled.
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
             {
                 // Ctrl+C during the startup semantic-confidence spinner is a clean exit,
@@ -365,6 +399,8 @@ public sealed partial class InteractionCoordinator
         var hasSelectedSolution = activeRepository?.Solution is not null
             || snapshot.SolutionPath is not null;
         var semanticConfidence = snapshot.SemanticConfidence;
+
+        // Prefer completed semantic confidence over the earlier snapshot.
         if (startupSemanticCompletion is not null
             && Enum.TryParse<SemanticConfidenceLevel>(
                 startupSemanticCompletion.Confidence,
@@ -374,6 +410,7 @@ public sealed partial class InteractionCoordinator
             semanticConfidence = completedConfidence;
         }
 
+        // Format semantic status from completion and selected solution state.
         var initialSemanticWasResolved = startupSemanticCompletion is not null
             || snapshot.IsSemanticLoadComplete
             || semanticConfidence != SemanticConfidenceLevel.None;
@@ -390,6 +427,8 @@ public sealed partial class InteractionCoordinator
             .AppendLine($"  Repository: {repositoryStatus}")
             .AppendLine($"  Trust: {trustStatus}")
             .AppendLine($"  Solution: {solutionStatus}");
+
+        // Explain composer status placement on inline surfaces.
         if (!_surface.Surface.Capabilities.SupportsRetainedStatus)
         {
             startupStatus.AppendLine(_showSessionStatus
@@ -397,6 +436,7 @@ public sealed partial class InteractionCoordinator
                 : "  Session status: Disabled by tui:footer:enabled");
         }
 
+        // Include the selected target frameworks when known.
         if (snapshot.TargetFrameworks is { Count: > 0 } targetFrameworks)
         {
             startupStatus.AppendLine($"  Target frameworks: {string.Join(", ", targetFrameworks)}");
@@ -404,8 +444,11 @@ public sealed partial class InteractionCoordinator
 
         startupStatus.AppendLine($"  Semantic confidence: {semanticStatus}")
             .AppendLine("  Mode: Interactive");
+
+        // Include the repository workload resolver setting.
         if (activeRepository?.Repository is { } resolverRepository)
         {
+            // Convert the resolver setting to a display status.
             var resolverStatus = resolverRepository.SemanticWorkloadResolverEnabled switch
             {
                 true => "Enabled",
@@ -415,25 +458,32 @@ public sealed partial class InteractionCoordinator
             startupStatus.AppendLine($"  Semantic workload resolver: {resolverStatus}");
         }
 
+        // Publish the assembled startup status as one output block.
         startupStatus.AppendLine();
         await _surface.WriteAsync(
             startupStatus.ToString(),
             PresentationTextRole.Status,
             lifetime.Token);
+
+        // Set the prompt from the repository opened at startup.
         if (activeRepository?.Repository is { } startupRepository)
         {
             await SetRepositoryPromptAsync(startupRepository.RepositoryPath, lifetime.Token);
         }
 
+        // Restore conversation history for a resumed startup session.
         if (startupResume is not null)
         {
             var history = await GetResumedConversationHistoryAsync(sessionId, lifetime.Token);
             await PresentResumedConversationAsync(history, startupResume, blockSpacing, lifetime.Token);
         }
 
+        // End startup progress before entering live conversation input.
         starting = false;
         _semanticStartupProgress?.MarkReady();
         startupProgress?.Dispose();
+
+        // Disconnect startup progress before ordinary input begins.
         if (_surface.Surface is IStartupProgressSurface completedStartup)
         {
             await completedStartup.SetStartupProgressAsync(null, lifetime.Token);
@@ -461,9 +511,11 @@ public sealed partial class InteractionCoordinator
         var streamingThinkingActive = false;
         var streamingThinkingEndedWithLineBreak = true;
 
+        // Serialize event projection and publication through one drain task.
         var drainTask = dispatcher.DrainAsync(
             async (batch, token) =>
             {
+                // Keep batch output and input handoffs separate until presentation completes.
                 var output = new List<PresentationItem>();
                 var pendingDecisions = new List<InteractiveDecision>();
                 var readySteeringPauses = new List<RunSteeringPaused>();
@@ -476,6 +528,7 @@ public sealed partial class InteractionCoordinator
                 // Project the batch in event order, deferring surface writes and input handoffs.
                 foreach (var domainEvent in batch)
                 {
+                    // Identify semantic refresh events by workspace.
                     var refreshWorkspace = domainEvent switch
                     {
                         SemanticRefreshStarted started => (WorkspaceId?)started.WorkspaceId,
@@ -484,6 +537,8 @@ public sealed partial class InteractionCoordinator
                         SemanticRefreshFailed failed => failed.WorkspaceId,
                         _ => null,
                     };
+
+                    // Track refresh activity for the current workspace and refresh completion.
                     if (refreshWorkspace is { } workspace
                         && (workspace == activeRepository?.Repository?.WorkspaceId
                             || domainEvent is SemanticRefreshCompleted or SemanticRefreshFailed))
@@ -493,6 +548,7 @@ public sealed partial class InteractionCoordinator
                         toolActivitiesChanged |= operationActivities.Observe(domainEvent);
                     }
 
+                    // Exclude events from other conversations.
                     if (domainEvent.SessionId != sessionId)
                     {
                         continue;
@@ -508,18 +564,23 @@ public sealed partial class InteractionCoordinator
                     }
 
                     delegations.Observe(domainEvent);
+
+                    // Let the agent projection consume its own events.
                     if (agents is not null && await agents.ObserveAsync(domainEvent, token))
                     {
                         toolActivitiesChanged = true;
                         continue;
                     }
 
+                    // Track ordinary operations separately from workspace refreshes.
                     if (refreshWorkspace is null)
                     {
                         toolActivitiesChanged |= operationActivities.Observe(domainEvent);
                     }
 
                     var occurredDuringStartup = domainEvent.OccurredAt <= startupCompletedAt;
+
+                    // Do not repeat repository and semantic startup output.
                     if (occurredDuringStartup
                         && (domainEvent is RepositoryOpened or SolutionLoaded
                             || (initialSemanticWasResolved
@@ -528,6 +589,7 @@ public sealed partial class InteractionCoordinator
                         continue;
                     }
 
+                    // Reset timing and diagnostic state for a new intent.
                     if (domainEvent is TaskIntentRecorded)
                     {
                         turnStartedTimestamp = _timeProvider.GetTimestamp();
@@ -535,11 +597,13 @@ public sealed partial class InteractionCoordinator
                         latestRunDiagnostic = null;
                     }
 
+                    // Retain the latest diagnostic other than provider busy status.
                     if (domainEvent is DiagnosticObserved diagnostic && diagnostic.Code != "ModelProviderBusy")
                     {
                         latestRunDiagnostic = diagnostic.Message;
                     }
 
+                    // Classify fetch approval outcomes before selecting activity.
                     var directFetchApprovalRequested = domainEvent is DirectFetchApprovalPromptStarted;
                     var directFetchApprovalGranted = domainEvent is DirectFetchApprovalPromptCompleted
                     {
@@ -553,6 +617,8 @@ public sealed partial class InteractionCoordinator
                             or DirectFetchApprovalOutcome.ApprovedForSession
                             or DirectFetchApprovalOutcome.ApprovedForUser),
                     };
+
+                    // Mark the semantic effect whose feedback was delivered.
                     if (domainEvent is DiagnosticObserved { Code: "AdvisorySemanticFeedback", EditAnalysis: { } feedback })
                     {
                         handedOffSemanticEffects.Add(feedback.EffectId);
@@ -561,6 +627,8 @@ public sealed partial class InteractionCoordinator
                     // Resolve foreground activity while retaining independently tracked semantic checks.
                     SemanticActivityKey? incomingSemanticActivityKey = null;
                     InteractionActivity? incomingActivity;
+
+                    // Register this semantic check as an independent activity.
                     if (domainEvent is SemanticCheckStarted semanticStarted)
                     {
                         var semanticKey = new SemanticActivityKey(
@@ -571,6 +639,8 @@ public sealed partial class InteractionCoordinator
                             _timeProvider.GetTimestamp(),
                             _displayOptions.ShowOperationDurations,
                             _timeProvider);
+
+                        // Preserve the arrival order of newly observed checks.
                         if (!semanticActivitiesByKey.ContainsKey(semanticKey))
                         {
                             semanticActivityOrder.Add(semanticKey);
@@ -584,11 +654,15 @@ public sealed partial class InteractionCoordinator
                         {
                             incomingActivity = null;
                         }
+
+                        // Keep this check eligible for foreground activity.
                         else
                         {
                             incomingSemanticActivityKey = semanticKey;
                         }
                     }
+
+                    // Restore activity for an effect that still needs a host wait.
                     else if (domainEvent is DiagnosticObserved { Code: "AdvisorySemanticFeedback", PendingSemanticEffectId: { } waitingEffect }
                         && semanticActivityOrder.LastOrDefault(key => semanticActivitiesByKey[key].EffectId == waitingEffect) is var waitingKey
                         && semanticActivitiesByKey.TryGetValue(waitingKey, out var waitingActivity)
@@ -598,8 +672,11 @@ public sealed partial class InteractionCoordinator
                         incomingActivity = waitingActivity.Activity;
                         incomingSemanticActivityKey = waitingKey;
                     }
+
+                    // Handle activity that is not an independently tracked semantic check.
                     else
                     {
+                        // Select the foreground activity for this event type.
                         incomingActivity = domainEvent switch
                         {
                             // Consolidated feedback is delivered after the host wait, even when
@@ -654,6 +731,8 @@ public sealed partial class InteractionCoordinator
                     var transcriptDelta = transcript.Apply(domainEvent, toolProgress)
                         ? transcript.GetTextSince(previousLength)
                         : string.Empty;
+
+                    // Acknowledge the pause request before the run reaches its boundary.
                     if (domainEvent is RunSteeringPauseRequested)
                     {
                         output.Add(new PresentationTextItem(
@@ -665,8 +744,11 @@ public sealed partial class InteractionCoordinator
                     }
 
                     var emittedModelOutput = false;
+
+                    // Close reasoning before output of another kind.
                     if (streamingThinkingActive && domainEvent is not ModelReasoningObserved)
                     {
+                        // Keep later output on a separate line.
                         if (!streamingThinkingEndedWithLineBreak)
                         {
                             output.Add(new PresentationTextItem(
@@ -679,24 +761,32 @@ public sealed partial class InteractionCoordinator
                         streamingThinkingEndedWithLineBreak = true;
                     }
 
+                    // Collect answer deltas for incremental presentation.
                     if (domainEvent is ModelOutputObserved)
                     {
                         var modelOutput = modelAnswerCollector.Append(transcriptDelta);
+
+                        // Queue the answer item when the collector emits one.
                         if (modelOutput is not null)
                         {
                             output.Add(modelOutput);
                             emittedModelOutput = true;
                         }
                     }
+
+                    // Flush the pending answer before a non-answer event.
                     else
                     {
                         var pendingAnswer = modelAnswerCollector.Flush(token);
+
+                        // Queue the completed answer before later event output.
                         if (pendingAnswer is not null)
                         {
                             output.Add(pendingAnswer);
                             emittedModelOutput = true;
                         }
 
+                        // Report whether the user supplied steering text.
                         if (domainEvent is RunSteeringSubmitted submitted)
                         {
                             output.Add(new PresentationTextItem(
@@ -711,9 +801,13 @@ public sealed partial class InteractionCoordinator
 
                         output.AddRange(transcript.ChecksBeforeEvent);
                         var eventSegments = new List<PresentationTextSegment>();
+
+                        // Show reasoning only when streaming thinking is enabled.
                         if (domainEvent is ModelReasoningObserved reasoning && streamThinking)
                         {
                             var text = TerminalControlEncoder.Encode(reasoning.Text);
+
+                            // Separate a new reasoning stream from earlier output.
                             if (!streamingThinkingActive)
                             {
                                 eventSegments.Add(new PresentationTextSegment(
@@ -725,6 +819,8 @@ public sealed partial class InteractionCoordinator
                             streamingThinkingEndedWithLineBreak = text.EndsWith('\n');
                             eventSegments.Add(new PresentationTextSegment(text, PresentationTextRole.Reasoning));
                         }
+
+                        // Use the shared presenter for other event types.
                         else
                         {
                             InteractionEventSegments.Append(
@@ -735,6 +831,7 @@ public sealed partial class InteractionCoordinator
                                 toolProgress);
                         }
 
+                        // Publish event metadata only with visible event content.
                         if (eventSegments.Count > 0)
                         {
                             output.Add(new PresentationTextItem(eventSegments)
@@ -758,11 +855,15 @@ public sealed partial class InteractionCoordinator
                         || directFetchApprovalDenied
                         || domainEvent is ActiveTurnCompactionCompleted
                         || (domainEvent is GoalAssessmentActivity { Started: false } ended && nextActivity?.GoalAssessmentId == ended.AttemptId);
+
+                    // Replace foreground activity when this event starts one.
                     if (incomingActivity is not null)
                     {
                         nextActivity = incomingActivity;
                         nextSemanticActivityKey = incomingSemanticActivityKey;
                     }
+
+                    // Remove the completed check from activity tracking.
                     else if (domainEvent is SemanticCheckCompleted semanticCompleted)
                     {
                         var semanticKey = new SemanticActivityKey(
@@ -770,8 +871,11 @@ public sealed partial class InteractionCoordinator
                             semanticCompleted.SemanticCheckId);
                         _ = semanticActivitiesByKey.Remove(semanticKey);
                         semanticActivityOrder.Remove(semanticKey);
+
+                        // Replace the foreground check only if that check completed.
                         if (nextSemanticActivityKey == semanticKey)
                         {
+                            // Resume the latest eligible semantic check.
                             if (TryGetLatestSemanticActivity(
                                 semanticActivitiesByKey,
                                 semanticActivityOrder,
@@ -782,6 +886,8 @@ public sealed partial class InteractionCoordinator
                                 nextActivity = latestSemanticActivity;
                                 nextSemanticActivityKey = latestSemanticKey;
                             }
+
+                            // Clear foreground activity when no eligible check remains.
                             else
                             {
                                 nextActivity = null;
@@ -789,11 +895,15 @@ public sealed partial class InteractionCoordinator
                             }
                         }
                     }
+
+                    // Show the latest operation when no tool activity pane is available.
                     else if (PresentationActivityRules.EndsTransientActivity(domainEvent, false) && toolSurface is null && operationActivities.Activities.Count > 0)
                     {
                         nextActivity = operationActivities.Activities[^1];
                         nextSemanticActivityKey = null;
                     }
+
+                    // Resume thinking after a tool or compaction completes.
                     else if ((domainEvent is ToolInvocationCompleted or ActiveTurnCompactionCompleted)
                         && turnStartedTimestamp is { } continuationStart)
                     {
@@ -804,12 +914,15 @@ public sealed partial class InteractionCoordinator
                             _timeProvider);
                         nextSemanticActivityKey = null;
                     }
+
+                    // Clear transient activity after its end event.
                     else if (activityEnded)
                     {
                         nextActivity = null;
                         nextSemanticActivityKey = null;
                     }
 
+                    // Remove semantic tracking and timing for the completed run.
                     if (domainEvent is RunCompleted completed)
                     {
                         RemoveSemanticActivitiesForRun(
@@ -820,14 +933,20 @@ public sealed partial class InteractionCoordinator
                         handedOffSemanticEffects.Clear();
                     }
 
+                    // Retain context, steering, and completion state for this batch.
                     switch (domainEvent)
                     {
+                        // Keep the latest context inspection for status and map views.
                         case ContextAssembled assembled:
                             latestContextInspection = assembled.Inspection;
                             break;
+
+                        // Defer pause input until batch output is visible.
                         case RunSteeringPaused paused:
                             readySteeringPauses.Add(paused);
                             break;
+
+                        // Record terminal batch state for the input-loop handoff.
                         case RunCompleted:
                             runCompletedInBatch = true;
                             completedRunDiagnostic = latestRunDiagnostic;
@@ -838,6 +957,7 @@ public sealed partial class InteractionCoordinator
                 // Join the outgoing activity display before publishing the batch's output.
                 try
                 {
+                    // Stop an activity when output or a replacement requires it.
                     if (activityCompletion is not null
                         && ((output.Count > 0 && !retainActivityDuringOutput) || currentActivity != nextActivity))
                     {
@@ -847,22 +967,29 @@ public sealed partial class InteractionCoordinator
                         activityDisplayTask = null;
                         currentActivity = null;
                         currentSemanticActivityKey = null;
+
+                        // Join the previous display before writing new output.
                         if (completedActivityDisplayTask is not null)
                         {
                             await completedActivityDisplayTask;
                         }
                     }
                 }
+
+                // Preserve pending output when activity shutdown is cancelled.
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
                     await WriteCancellationSafeOutputAsync(_surface, output);
                     throw;
                 }
 
+                // Refresh tool panes only when their tracked activity changed.
                 if (toolActivitiesChanged && toolSurface is not null)
                 {
+                    // Include progress supplied by the agent projection.
                     if (agents is not null)
                     {
+                        // Refresh progress for each tracked tool before presentation.
                         foreach (var id in operationActivities.ToolIds.ToArray())
                         {
                             operationActivities.SetToolProgress(id, await agents.GetToolProgressAsync(id, false, token));
@@ -875,16 +1002,19 @@ public sealed partial class InteractionCoordinator
                         token);
                 }
 
+                // Write visible batch output with the cancellation fallback.
                 if (output.Count > 0)
                 {
                     await WriteOutputWithCancellationFallbackAsync(_surface, output, token);
                 }
 
+                // Release steering pauses after their output is visible.
                 foreach (var paused in readySteeringPauses)
                 {
                     steeringPauses.Writer.TryWrite(paused);
                 }
 
+                // Start the next foreground activity display when needed.
                 if (nextActivity is not null && activityCompletion is null)
                 {
                     activityCompletion = new TaskCompletionSource(
@@ -897,11 +1027,13 @@ public sealed partial class InteractionCoordinator
                         token);
                 }
 
+                // Signal completion only after this batch has been presented.
                 if (runCompletedInBatch)
                 {
                     renderedRunCompletion?.TrySetResult(completedRunDiagnostic);
                 }
 
+                // Transfer pending reviews to the serialized input loop.
                 foreach (var decision in pendingDecisions)
                 {
                     decisions.Writer.TryWrite(decision);
@@ -909,21 +1041,29 @@ public sealed partial class InteractionCoordinator
             },
             lifetime.Token);
 
+        // Keep input processing inside the session cleanup boundary.
         try
         {
+            // Accept commands and conversation input until the session stops.
             while (!lifetime.IsCancellationRequested)
             {
                 await using var statusRefresh = _surface.Surface.Capabilities.SupportsRetainedStatus
                     ? new RetainedStatusRefresh(lifetime.Token)
                     : null;
+
+                // Resolve queued host decisions before accepting more input.
                 while (decisions.Reader.TryRead(out var pendingDecision))
                 {
                     _ = await HandleDecisionAsync(controller, pendingDecision, lifetime.Token);
                 }
 
+                // Refresh status before reading or restoring a submission.
                 InteractionInput input;
+
+                // Refresh status and resolve restored goals before input.
                 try
                 {
+                    // Assemble session status when the surface needs it.
                     if (_showSessionStatus || _surface.Surface is IAgentWorkspaceSurface)
                     {
                         var activePath = activeRepository?.Repository?.RepositoryPath
@@ -959,6 +1099,8 @@ public sealed partial class InteractionCoordinator
                             branch);
                         status = WithAgentStatus(status, sessionId) with { GitStatus = gitStatus };
                         await _surface.ShowSessionStatusAsync(status, lifetime.Token);
+
+                        // Refresh retained status while this input scope remains active.
                         if (_surface.Surface.Capabilities.SupportsRetainedStatus)
                         {
                             // Publish only from this immutable identity; the scope is joined before
@@ -982,6 +1124,7 @@ public sealed partial class InteractionCoordinator
                                     branch);
                                 _agentDisplay?.IncludeReasoningText = _sessionPreferences?.IncludeReasoningText ?? false;
 
+                                // Limit working tree refresh frequency while input is idle.
                                 if (_timeProvider.GetElapsedTime(gitRefreshedAt).TotalSeconds >= 2)
                                 {
                                     gitStatus = await ResolveWorkingTreeStatusAsync(activePath, token);
@@ -996,6 +1139,8 @@ public sealed partial class InteractionCoordinator
 
                     _surface.SessionId = controller.SessionId;
                     var continueRestoredGoal = false;
+
+                    // Check whether the resumed writable session has a goal to continue.
                     if (resumeGoalPending)
                     {
                         // Consume once before admission: failures and cancellation return to the
@@ -1005,32 +1150,40 @@ public sealed partial class InteractionCoordinator
                         continueRestoredGoal = goal.DisplayText is not null;
                     }
 
+                    // Submit continuation for the restored goal once.
                     if (continueRestoredGoal)
                     {
                         await _surface.WriteAsync("Continuing restored goal.\n", PresentationTextRole.Status, lifetime.Token);
                         input = new InteractionInput(true, "continue", lifetime.Token);
                     }
+
+                    // Read an ordinary submission when no restored goal must continue.
                     else
                     {
                         input = await _surface.ReadAsync(lifetime.Token);
                     }
                 }
+
+                // Leave input when the session lifetime is cancelled.
                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
                 {
                     break;
                 }
 
+                // Refresh input after the surface yields for idle output.
                 if (input.Kind == InteractionInputKind.IdleOutputYield)
                 {
                     continue;
                 }
 
+                // Open the context map requested by the input surface.
                 if (input.Kind == InteractionInputKind.ContextMap)
                 {
                     await HandleContextCommandAsync(controller, "/context map", lifetime.Token);
                     continue;
                 }
 
+                // Return cancelled input to the composer without ending the session.
                 if (!input.IsSubmitted)
                 {
                     await _surface.WriteAsync(
@@ -1040,13 +1193,17 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Separate host commands from conversation submissions.
                 var submittedText = input.Text;
                 var commandText = submittedText.Trim();
+
+                // Exit the conversation on the explicit quit command.
                 if (string.Equals(commandText, "/quit", StringComparison.OrdinalIgnoreCase))
                 {
                     break;
                 }
 
+                // Keep image attachments out of host command processing.
                 if (input.Images.Count > 0 && commandText.StartsWith('/'))
                 {
                     await _surface.Surface.RestoreSubmissionAsync(input, lifetime.Token);
@@ -1057,23 +1214,33 @@ public sealed partial class InteractionCoordinator
                 var thinkingCommand = input.Kind == InteractionInputKind.ToggleThinking
                     || (commandText.StartsWith("/thinking", StringComparison.OrdinalIgnoreCase)
                         && (commandText.Length == 9 || char.IsWhiteSpace(commandText[9])));
+
+                // Apply the requested reasoning display preference.
                 if (thinkingCommand)
                 {
                     var argument = input.Kind == InteractionInputKind.ToggleThinking || commandText.Length == 9
                         ? string.Empty
                         : commandText[9..].Trim();
+
+                    // Toggle streamed reasoning when no value was supplied.
                     if (argument.Length == 0)
                     {
                         streamThinking = !streamThinking;
                     }
+
+                    // Enable streamed reasoning on explicit request.
                     else if (string.Equals(argument, "on", StringComparison.OrdinalIgnoreCase))
                     {
                         streamThinking = true;
                     }
+
+                    // Disable streamed reasoning on explicit request.
                     else if (string.Equals(argument, "off", StringComparison.OrdinalIgnoreCase))
                     {
                         streamThinking = false;
                     }
+
+                    // Explain invalid thinking command arguments.
                     else
                     {
                         await _surface.WriteAsync(
@@ -1083,6 +1250,7 @@ public sealed partial class InteractionCoordinator
                         continue;
                     }
 
+                    // Publish the reasoning display preference for future model requests.
                     _sessionPreferences?.SetIncludeReasoningText(streamThinking);
                     _agentDisplay?.IncludeReasoningText = streamThinking;
                     await _surface.WriteAsync(
@@ -1092,17 +1260,22 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Ignore submissions with neither text nor images.
                 if (string.IsNullOrEmpty(commandText) && input.Images.Count == 0)
                 {
                     continue;
                 }
 
+                // Present the supported interactive commands.
                 if (string.Equals(commandText, "/help", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Use dedicated command help when the surface supports it.
                     if (_surface.Surface is IInteractionHelpSurface help)
                     {
                         await help.ShowCommandHelpAsync(InteractiveCommandCatalog.All, lifetime.Token);
                     }
+
+                    // Write command help as ordinary text on other surfaces.
                     else
                     {
                         await _surface.WriteAsync(
@@ -1114,15 +1287,18 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Show the built-in usage tips.
                 if (string.Equals(commandText, "/tips", StringComparison.OrdinalIgnoreCase))
                 {
                     await _surface.WriteAsync(TipsCatalog.FormatBullets(), PresentationTextRole.Default, lifetime.Token);
                     continue;
                 }
 
+                // Create a new durable session when lifecycle services are available.
                 if (_sessionLifecycleAvailable
                     && string.Equals(commandText, "/new", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Stop status refresh before changing session identity.
                     if (statusRefresh is not null)
                     {
                         await statusRefresh.StopAsync();
@@ -1131,6 +1307,8 @@ public sealed partial class InteractionCoordinator
                     var result = await controller.CreateNewSessionAsync(lifetime.Token);
                     _webFetchAuthorization?.RevokeAll();
                     sessionId = result.ActiveSession.SessionId;
+
+                    // Attach agent panes to the new session.
                     if (agents is not null)
                     {
                         await agents.AttachAsync(sessionId, lifetime.Token);
@@ -1148,6 +1326,8 @@ public sealed partial class InteractionCoordinator
                         $"Threadsmith: New session {sessionId.Value:D}.\n",
                         PresentationTextRole.Status,
                         lifetime.Token);
+
+                    // Show warnings returned while creating the session.
                     foreach (var warning in result.Warnings)
                     {
                         await _surface.WriteAsync(
@@ -1159,9 +1339,11 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Clone the active durable session.
                 if (_sessionLifecycleAvailable
                     && string.Equals(commandText, "/clone", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Stop status refresh before changing to the clone.
                     if (statusRefresh is not null)
                     {
                         await statusRefresh.StopAsync();
@@ -1170,6 +1352,8 @@ public sealed partial class InteractionCoordinator
                     var result = await controller.CloneSessionAsync(lifetime.Token);
                     _webFetchAuthorization?.RevokeAll();
                     sessionId = result.ActiveSession.SessionId;
+
+                    // Attach agent panes to the cloned session.
                     if (agents is not null)
                     {
                         await agents.AttachAsync(sessionId, lifetime.Token);
@@ -1191,16 +1375,21 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Resume an existing durable session.
                 if (_sessionLifecycleAvailable
                     && commandText.StartsWith("/resume", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 7 || char.IsWhiteSpace(commandText[7])))
                 {
                     var argument = commandText.Length == 7 ? string.Empty : commandText[7..].Trim();
                     SessionId target;
+
+                    // Let the user select a session when no identifier was supplied.
                     if (argument.Length == 0)
                     {
                         var sessions = await controller.ListResumableSessionsAsync(
                             cancellationToken: lifetime.Token);
+
+                        // Explain when the repository has no resumable sessions.
                         if (sessions.Count == 0)
                         {
                             await _surface.WriteAsync(
@@ -1217,6 +1406,8 @@ public sealed partial class InteractionCoordinator
                             SpaceBetweenOptions = true,
                         };
                         var selected = await _surface.SelectAsync(request, lifetime.Token);
+
+                        // Leave the current session unchanged when selection is cancelled.
                         if (selected < 0)
                         {
                             continue;
@@ -1224,10 +1415,14 @@ public sealed partial class InteractionCoordinator
 
                         target = sessions[selected].SessionId;
                     }
+
+                    // Use an explicitly supplied session identifier.
                     else if (Guid.TryParse(argument, out var parsedSessionId))
                     {
                         target = new SessionId(parsedSessionId);
                     }
+
+                    // Reject an invalid session identifier.
                     else
                     {
                         await _surface.WriteAsync(
@@ -1237,6 +1432,7 @@ public sealed partial class InteractionCoordinator
                         continue;
                     }
 
+                    // Stop status refresh before resuming another session.
                     if (statusRefresh is not null)
                     {
                         await statusRefresh.StopAsync();
@@ -1246,6 +1442,8 @@ public sealed partial class InteractionCoordinator
                     _webFetchAuthorization?.RevokeAll();
                     sessionId = result.ActiveSession.SessionId;
                     var history = await GetResumedConversationHistoryAsync(sessionId, lifetime.Token);
+
+                    // Attach agent panes to the resumed session.
                     if (agents is not null)
                     {
                         await agents.AttachAsync(sessionId, lifetime.Token);
@@ -1264,10 +1462,13 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage authentication for the host-owned Codex provider.
                 if (commandText.StartsWith("/auth", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 5 || char.IsWhiteSpace(commandText[5])))
                 {
                     var arguments = commandText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+                    // Reject unsupported providers, actions, or argument counts.
                     if (arguments.Length is < 2 or > 3
                         || !string.Equals(arguments[1], "openai-codex", StringComparison.OrdinalIgnoreCase)
                         || (arguments.Length == 3
@@ -1286,6 +1487,8 @@ public sealed partial class InteractionCoordinator
                     var action = arguments.Length == 3
                         ? Enum.Parse<ModelProviderAuthenticationAction>(arguments[2], ignoreCase: true)
                         : ModelProviderAuthenticationAction.Login;
+
+                    // Show progress before starting interactive sign-in.
                     if (action == ModelProviderAuthenticationAction.Login)
                     {
                         await _surface.WriteAsync(
@@ -1307,16 +1510,22 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Process provider catalog commands without opening model selection.
                 if (commandText.StartsWith("/models ", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Execute the requested provider catalog operation.
                     try
                     {
                         var arguments = commandText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+                        // Show status for the requested provider catalog.
                         if (arguments.Length == 3 && string.Equals(arguments[1], "status", StringComparison.OrdinalIgnoreCase))
                         {
                             var status = await _presenter.GetModelCatalogStatusAsync(arguments[2], lifetime.Token);
                             await _surface.WriteAsync(status.Status + "\n", PresentationTextRole.Status, lifetime.Token);
                         }
+
+                        // Refresh the requested provider catalog.
                         else if (arguments.Length == 3 && string.Equals(arguments[1], "refresh", StringComparison.OrdinalIgnoreCase))
                         {
                             var result = await _presenter.RefreshModelCatalogAsync(arguments[2], lifetime.Token);
@@ -1325,11 +1534,15 @@ public sealed partial class InteractionCoordinator
                                 result.Refreshed ? PresentationTextRole.Status : PresentationTextRole.Error,
                                 lifetime.Token);
                         }
+
+                        // Explain the accepted catalog command syntax.
                         else
                         {
                             await _surface.WriteAsync("Usage: /models [status|refresh <provider-id>]\n", PresentationTextRole.Error, lifetime.Token);
                         }
                     }
+
+                    // Report catalog errors without closing the composer.
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
                         await _surface.WriteAsync(
@@ -1341,8 +1554,10 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Open interactive model selection.
                 if (string.Equals(commandText, "/models", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Clear stale context inspection after a model change.
                     if (await ManageModelsAsync(lifetime.Token))
                     {
                         latestContextInspection = null;
@@ -1351,12 +1566,16 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Open extension management and report access failures.
                 if (string.Equals(commandText, "/extensions", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Run extension management through the shared controller.
                     try
                     {
                         await ManageExtensionsAsync(controller, lifetime.Token);
                     }
+
+                    // Show the access failure from extension management.
                     catch (UnauthorizedAccessException exception)
                     {
                         await _surface.WriteAsync(
@@ -1368,12 +1587,14 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Open tool availability management.
                 if (string.Equals(commandText, "/tools", StringComparison.OrdinalIgnoreCase))
                 {
                     await ManageToolsAsync(lifetime.Token);
                     continue;
                 }
 
+                // Change code exploration output settings.
                 if (TryGetCommandArgument(commandText, "/code_explore_output", out var codeExploreOutputArgument))
                 {
                     await HandleCodeExploreOutputCommandAsync(
@@ -1383,6 +1604,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Change code exploration inspection output settings.
                 if (TryGetCommandArgument(commandText, "/code_explore_inspect", out var codeExploreInspectArgument))
                 {
                     await HandleCodeExploreInspectCommandAsync(
@@ -1392,6 +1614,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage explicit fetch authorization for this session.
                 if (commandText.StartsWith("/fetch-authorize", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 16 || char.IsWhiteSpace(commandText[16])))
                 {
@@ -1403,6 +1626,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Route MCP commands through the shared controller.
                 if (commandText.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 4 || char.IsWhiteSpace(commandText[4])))
                 {
@@ -1410,6 +1634,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage scoped command approval settings.
                 if (commandText.StartsWith("/command-policy", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 15 || char.IsWhiteSpace(commandText[15])))
                 {
@@ -1417,6 +1642,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage hooks for the active repository.
                 if (commandText.StartsWith("/hooks", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 6 || char.IsWhiteSpace(commandText[6])))
                 {
@@ -1428,6 +1654,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage skills under the active repository trust level.
                 if (commandText.StartsWith("/skills", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 7 || char.IsWhiteSpace(commandText[7])))
                 {
@@ -1442,6 +1669,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Show tool statistics with the parsed command argument.
                 if (InteractiveCommandRouter.TryParse(commandText, out var statisticsInvocation)
                     && statisticsInvocation is { } toolStatistics
                     && string.Equals(toolStatistics.Descriptor.Name, "/toolstats", StringComparison.OrdinalIgnoreCase))
@@ -1450,6 +1678,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage memories for the active repository.
                 if (commandText.StartsWith("/memory", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 7 || char.IsWhiteSpace(commandText[7])))
                 {
@@ -1461,6 +1690,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Route context inspection commands to the shared handler.
                 if (commandText.StartsWith("/context", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 8 || char.IsWhiteSpace(commandText[8])))
                 {
@@ -1468,6 +1698,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Show and manage delegated agent activity.
                 if (commandText.StartsWith("/agents", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 7 || char.IsWhiteSpace(commandText[7])))
                 {
@@ -1480,6 +1711,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage the session mutation approval policy.
                 if (commandText.StartsWith("/policy", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 7 || char.IsWhiteSpace(commandText[7])))
                 {
@@ -1487,9 +1719,11 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Route presentation-local commands to the active frontend.
                 if (InteractiveCommandRouter.TryParse(commandText, out var frontendInvocation)
                     && frontendInvocation is { Descriptor.IsFrontendLocal: true })
                 {
+                    // Report commands that the active frontend cannot handle.
                     if (_frontendCommands is null
                         || await _frontendCommands.HandleAsync(
                             frontendInvocation,
@@ -1505,12 +1739,15 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Open a repository through the shared trust and solution workflow.
                 if (commandText.StartsWith("/open", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 5 || char.IsWhiteSpace(commandText[5])))
                 {
                     var openPath = commandText.Length == 5
                         ? string.Empty
                         : commandText[5..].Trim();
+
+                    // Request a path when the command has no argument.
                     if (string.IsNullOrWhiteSpace(openPath))
                     {
                         var pathInput = await InteractionInputReader.ReadSecondaryAsync(
@@ -1522,6 +1759,7 @@ public sealed partial class InteractionCoordinator
                         openPath = pathInput.IsSubmitted ? pathInput.Text.Trim() : string.Empty;
                     }
 
+                    // Cancel repository opening when no path was supplied.
                     if (string.IsNullOrWhiteSpace(openPath))
                     {
                         await _surface.WriteAsync(
@@ -1531,8 +1769,10 @@ public sealed partial class InteractionCoordinator
                         continue;
                     }
 
+                    // Open the repository and update the active projection.
                     try
                     {
+                        // Stop status refresh before changing repository identity.
                         if (statusRefresh is not null)
                         {
                             await statusRefresh.StopAsync();
@@ -1549,12 +1789,16 @@ public sealed partial class InteractionCoordinator
                         activeRepository = result.Repository is null
                             ? activeRepository
                             : result;
+
+                        // Update session state only after a repository was opened.
                         if (result.Repository is { } openedRepository)
                         {
                             sessionId = controller.SessionId ?? sessionId;
                             _webFetchAuthorization?.RevokeAll();
                             latestContextInspection = null;
                             snapshot = await controller.RenderAsync(lifetime.Token);
+
+                            // Attach agent panes to the repository session.
                             if (agents is not null)
                             {
                                 await agents.AttachAsync(sessionId, lifetime.Token);
@@ -1582,6 +1826,8 @@ public sealed partial class InteractionCoordinator
                             PresentationTextRole.Status,
                             lifetime.Token);
                     }
+
+                    // Report repository open failure and keep input available.
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
                         await _surface.WriteAsync(
@@ -1593,9 +1839,11 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Apply a trust choice through the repository open workflow.
                 if (commandText.StartsWith("/trust", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 6 || char.IsWhiteSpace(commandText[6])))
                 {
+                    // Require an open repository before changing its trust.
                     if (activeRepository?.Repository is not { } openRepository)
                     {
                         await _surface.WriteAsync(
@@ -1611,6 +1859,8 @@ public sealed partial class InteractionCoordinator
                     var trust = string.IsNullOrWhiteSpace(trustText)
                         ? await ReadTrustAsync(lifetime.Token)
                         : ParseInteractiveTrust(trustText);
+
+                    // Reject an invalid or cancelled trust choice.
                     if (trust is null)
                     {
                         await _surface.WriteAsync(
@@ -1620,9 +1870,12 @@ public sealed partial class InteractionCoordinator
                         continue;
                     }
 
+                    // Reopen the repository with the requested trust level.
                     try
                     {
                         var previousTrust = openRepository.Trust.Level;
+
+                        // Stop status refresh before reopening the repository with new trust.
                         if (statusRefresh is not null)
                         {
                             await statusRefresh.StopAsync();
@@ -1647,6 +1900,8 @@ public sealed partial class InteractionCoordinator
                             PresentationTextRole.Status,
                             lifetime.Token);
                     }
+
+                    // Report failed trust changes without ending the session.
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
                         await _surface.WriteAsync(
@@ -1658,6 +1913,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Change the session reasoning preference.
                 if (commandText.StartsWith("/reasoning", StringComparison.OrdinalIgnoreCase)
                     && (commandText.Length == 10 || char.IsWhiteSpace(commandText[10])))
                 {
@@ -1665,12 +1921,16 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage the repository semantic workload resolver setting.
                 if (InteractiveCommandRouter.TryParse(commandText, out var resolverCommand)
                     && resolverCommand is { Descriptor.Name: "/workload_resolver" })
                 {
+                    // Read or update resolver settings through the host presenter.
                     try
                     {
                         var workspaceId = activeRepository?.Repository?.WorkspaceId ?? throw new InvalidOperationException("Open a repository first.");
+
+                        // Parse resolver status, enable, or disable requests.
                         bool? choice = resolverCommand.Argument.ToLowerInvariant() switch
                         {
                             "" or "status" => null,
@@ -1679,10 +1939,14 @@ public sealed partial class InteractionCoordinator
                             _ => throw new ArgumentException(resolverCommand.Descriptor.Usage),
                         };
                         var saved = await _presenter.WorkloadResolverAsync(new(workspaceId, choice), lifetime.Token);
+
+                        // Format the effective resolver setting for the user.
                         var state = saved switch { true => "enabled", false => "disabled", null => "SDK default" };
                         var effect = choice.HasValue ? " Applies on the next full semantic load." : string.Empty;
                         await _surface.WriteAsync($"Repository semantic workload resolver: {state}.{effect}\n", PresentationTextRole.Status, lifetime.Token);
                     }
+
+                    // Report invalid resolver requests or repository state.
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
                         await _surface.WriteAsync(FormatStatusError(exception) + Environment.NewLine, PresentationTextRole.Error, lifetime.Token);
@@ -1691,12 +1955,16 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Request semantic refresh through the shared controller.
                 if (string.Equals(commandText, "/semantic_refresh", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Request semantic refresh for the current repository.
                     try
                     {
                         _ = await controller.ForceSemanticRefreshAsync(lifetime.Token);
                     }
+
+                    // Explain when no repository solution can be refreshed.
                     catch (InvalidOperationException exception) when (string.Equals(
                         exception.Message,
                         "No repository solution is bound for semantic refresh.",
@@ -1707,6 +1975,8 @@ public sealed partial class InteractionCoordinator
                             PresentationTextRole.Error,
                             lifetime.Token);
                     }
+
+                    // Leave refresh failure reporting to the host event path.
                     catch (InvalidOperationException)
                     {
                         // The host publishes one bounded SemanticRefreshFailed event before the command faults.
@@ -1715,6 +1985,7 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Request explicit approval before accepting a new validation baseline.
                 if (InteractiveCommandRouter.TryParse(commandText, out var recoveryCommand)
                     && recoveryCommand is { Descriptor.Name: "/validation_recover" })
                 {
@@ -1732,6 +2003,8 @@ public sealed partial class InteractionCoordinator
                         PresentationTextRole.Warning,
                         lifetime.Token);
                     var confirmation = await _surface.SelectAsync("Accept current diagnostics as a new baseline?", ["No", "Yes"], lifetime.Token);
+
+                    // Leave the diagnostic baseline unchanged without explicit confirmation.
                     if (confirmation != 1)
                     {
                         await _surface.WriteAsync("Validation baseline recovery cancelled.\n", PresentationTextRole.Status, lifetime.Token);
@@ -1747,6 +2020,8 @@ public sealed partial class InteractionCoordinator
                             result.Established ? PresentationTextRole.Status : PresentationTextRole.Warning,
                             lifetime.Token);
                     }
+
+                    // Report recovery failure without claiming validation success.
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
                         await _surface.WriteAsync("Validation baseline recovery failed: " + FormatStatusError(exception) + Environment.NewLine, PresentationTextRole.Error, lifetime.Token);
@@ -1755,8 +2030,10 @@ public sealed partial class InteractionCoordinator
                     continue;
                 }
 
+                // Manage the session goal and translate continuation into conversation work.
                 if (TryGetCommandArgument(commandText, "/goal", out var goalArgument))
                 {
+                    // Return to input unless the goal command requests continuation.
                     if (!await HandleGoalCommandAsync(sessionId, goalArgument, lifetime.Token))
                     {
                         continue;
@@ -1764,6 +2041,8 @@ public sealed partial class InteractionCoordinator
 
                     submittedText = "continue";
                 }
+
+                // Reject unrecognized host commands instead of sending them to the model.
                 else if (commandText.StartsWith('/'))
                 {
                     await _surface.WriteAsync(
@@ -1778,14 +2057,19 @@ public sealed partial class InteractionCoordinator
                     lifetime.Token,
                     input.OperationCancellationToken);
                 Task<bool>? waitTask = null;
+
+                // Submit conversation work through the shared run controller.
                 try
                 {
                     await EnsureCurrentUserUrlConsentAsync(submittedText, operation.Token);
+
+                    // Start the agent workspace turn before submitting conversation work.
                     if (_surface.Surface is IAgentWorkspaceSurface workspace)
                     {
                         await workspace.BeginUserTurnAsync(sessionId, operation.Token);
                     }
 
+                    // Track terminal output separately from engine completion.
                     renderedRunCompletion = new TaskCompletionSource<string?>(
                         TaskCreationOptions.RunContinuationsAsynchronously);
                     runCompletionQueued = false;
@@ -1798,8 +2082,11 @@ public sealed partial class InteractionCoordinator
                     Task<RunSteeringPaused>? steeringRenderedTask = null;
                     CancellationTokenSource? steeringRenderedCancellation = null;
                     SteeringPauseId? pendingSteeringPauseId = null;
+
+                    // Coordinate live input, review, and steering during the run.
                     try
                     {
+                        // Show inline run hints when the surface cannot retain them.
                         if (activeInput is not null && !_surface.Surface.Capabilities.SupportsRetainedRunHints)
                         {
                             await _surface.WriteAsync(
@@ -1808,8 +2095,10 @@ public sealed partial class InteractionCoordinator
                                 operation.Token);
                         }
 
+                        // Process active input until engine work and mutation review are complete.
                         while (!waitTask.IsCompleted || awaitingMutationReview)
                         {
+                            // Propagate engine failure before processing more input.
                             if (waitTask.IsFaulted)
                             {
                                 _ = await waitTask;
@@ -1818,9 +2107,13 @@ public sealed partial class InteractionCoordinator
                             // Capture the wakeup before consuming readiness. A completion between
                             // this check and Task.WhenAny must remain in the wait set.
                             var pendingSteeringTask = SteeringPauseWaitSnapshot.Capture(steeringWaitTask, steeringRenderedTask).PendingTask;
+
+                            // Reconcile a completed steering readiness wait.
                             if (steeringWaitTask?.IsCompleted == true)
                             {
                                 var pauseResult = await steeringWaitTask;
+
+                                // Release pause tracking when the engine cannot pause.
                                 if (pauseResult.Status != RunSteeringPauseWaitStatus.Ready)
                                 {
                                     await CancelAndDisposeAsync(steeringRenderedCancellation);
@@ -1829,6 +2122,8 @@ public sealed partial class InteractionCoordinator
                                     steeringRenderedCancellation = null;
                                     pendingSteeringPauseId = null;
                                 }
+
+                                // Open steering input only after pause readiness and output are complete.
                                 else if (steeringRenderedTask?.IsCompleted == true
                                     && pendingSteeringPauseId is { } readyPauseId)
                                 {
@@ -1838,8 +2133,11 @@ public sealed partial class InteractionCoordinator
                                     activeInputTask = null;
                                     string? steeringText = null;
                                     await _surface.SetPromptAsync("steer > ", operation.Token);
+
+                                    // Collect steering under the temporary prompt.
                                     try
                                     {
+                                        // Read supported commands until steering is submitted or dismissed.
                                         while (true)
                                         {
                                             var steeringInput = await InteractionInputReader.ReadSecondaryAsync(
@@ -1848,17 +2146,22 @@ public sealed partial class InteractionCoordinator
                                                 PresentationTextRole.Status,
                                                 ComposerPurpose.Steering,
                                                 operation.Token);
+
+                                            // Dismiss steering input when the user cancels it.
                                             if (!steeringInput.IsSubmitted)
                                             {
                                                 break;
                                             }
 
+                                            // Continue reading after a thinking display toggle.
                                             if (steeringInput.Kind == InteractionInputKind.ToggleThinking)
                                             {
                                                 continue;
                                             }
 
                                             var steeringCommand = steeringInput.Text.Trim();
+
+                                            // Permit agent inspection without submitting steering text.
                                             if (steeringCommand.StartsWith("/agents", StringComparison.OrdinalIgnoreCase)
                                                 && (steeringCommand.Length == 7
                                                     || char.IsWhiteSpace(steeringCommand[7])))
@@ -1872,8 +2175,10 @@ public sealed partial class InteractionCoordinator
                                                 continue;
                                             }
 
+                                            // Permit goal management while the run is paused.
                                             if (TryGetCommandArgument(steeringCommand, "/goal", out var activeGoalArgument))
                                             {
+                                                // Resume the run when the goal command requests continuation.
                                                 if (await HandleGoalCommandAsync(sessionId, activeGoalArgument, operation.Token))
                                                 {
                                                     break;
@@ -1882,6 +2187,7 @@ public sealed partial class InteractionCoordinator
                                                 continue;
                                             }
 
+                                            // Reject commands that are not supported during steering.
                                             if (steeringCommand.StartsWith('/'))
                                             {
                                                 await _surface.WriteAsync(
@@ -1895,12 +2201,17 @@ public sealed partial class InteractionCoordinator
                                             break;
                                         }
                                     }
+
+                                    // Restore the ordinary prompt after steering input.
                                     finally
                                     {
+                                        // Restore the repository prompt after steering input.
                                         if (activeRepository?.Repository?.RepositoryPath is { } activePath)
                                         {
                                             await SetRepositoryPromptAsync(activePath, CancellationToken.None);
                                         }
+
+                                        // Restore the default prompt when no repository is open.
                                         else
                                         {
                                             await _surface.SetPromptAsync(
@@ -1909,6 +2220,7 @@ public sealed partial class InteractionCoordinator
                                         }
                                     }
 
+                                    // Submit steering and release its completed pause state.
                                     _ = await controller.SubmitActiveRunSteeringAsync(
                                         readyPauseId,
                                         steeringText,
@@ -1918,6 +2230,8 @@ public sealed partial class InteractionCoordinator
                                     steeringRenderedTask = null;
                                     steeringRenderedCancellation = null;
                                     pendingSteeringPauseId = null;
+
+                                    // Restore active input if steering resumes an unfinished run.
                                     if (!waitTask.IsCompleted)
                                     {
                                         activeInput = _surface.BeginActiveRunInput(_timeProvider);
@@ -1928,6 +2242,7 @@ public sealed partial class InteractionCoordinator
                                 }
                             }
 
+                            // Wait on input, review, rendering, and steering together.
                             var decisionAvailableTask = decisions.Reader
                                 .WaitToReadAsync(operation.Token)
                                 .AsTask();
@@ -1936,27 +2251,34 @@ public sealed partial class InteractionCoordinator
                                 decisionAvailableTask,
                                 drainTask,
                             };
+
+                            // Wait for engine completion only outside a pending review.
                             if (!awaitingMutationReview)
                             {
                                 pendingTasks.Add(waitTask);
                             }
 
+                            // Include input signals while an active input lease exists.
                             if (activeInputTask is not null)
                             {
                                 pendingTasks.Add(activeInputTask);
                             }
 
+                            // Observe context map completion with other active work.
                             if (contextMapPresentation is not null)
                             {
                                 pendingTasks.Add(contextMapPresentation);
                             }
 
+                            // Include the next steering readiness or rendering boundary.
                             if (pendingSteeringTask is not null)
                             {
                                 pendingTasks.Add(pendingSteeringTask);
                             }
 
                             var completed = await Task.WhenAny(pendingTasks);
+
+                            // Release the finished context map before waiting again.
                             if (completed == contextMapPresentation)
                             {
                                 await contextMapPresentation;
@@ -1964,36 +2286,45 @@ public sealed partial class InteractionCoordinator
                                 continue;
                             }
 
+                            // Observe the completed event drain before continuing.
                             if (completed == drainTask)
                             {
                                 await drainTask;
                             }
 
+                            // Leave active input when the engine wait completes.
                             if (completed == waitTask)
                             {
                                 break;
                             }
 
+                            // Consume the input signal and start its next read.
                             if (completed == activeInputTask && activeInput is not null)
                             {
                                 var signal = await activeInputTask;
                                 activeInputTask = activeInput.ReadAsync(operation.Token);
+
+                                // Open at most one context map during the active run.
                                 if (signal == ActiveRunInputSignal.ContextMap && contextMapPresentation is null)
                                 {
                                     contextMapPresentation = HandleContextCommandAsync(controller, "/context map", lifetime.Token);
                                 }
 
+                                // Cancel the active operation on the surface cancellation signal.
                                 if (signal == ActiveRunInputSignal.CancellationRequested)
                                 {
                                     await operation.CancelAsync();
                                     operation.Token.ThrowIfCancellationRequested();
                                 }
 
+                                // Request only one steering pause at a time.
                                 if (signal == ActiveRunInputSignal.SteeringRequested
                                     && pendingSteeringPauseId is null)
                                 {
                                     var request = await controller.RequestActiveRunSteeringPauseAsync(
                                         operation.Token);
+
+                                    // Track the accepted pause until both readiness and rendering complete.
                                     if (request.Status is RunSteeringPauseRequestStatus.Accepted
                                         or RunSteeringPauseRequestStatus.AlreadyPending)
                                     {
@@ -2013,8 +2344,10 @@ public sealed partial class InteractionCoordinator
                                 continue;
                             }
 
+                            // Suspend active input while the user reviews host decisions.
                             if (completed == decisionAvailableTask)
                             {
+                                // Stop waiting when the decision channel closes.
                                 if (!await decisionAvailableTask)
                                 {
                                     break;
@@ -2023,6 +2356,8 @@ public sealed partial class InteractionCoordinator
                                 await DisposeActiveRunInputAsync(activeInput, activeInputTask);
                                 activeInput = null;
                                 activeInputTask = null;
+
+                                // Resolve all queued mutation decisions in order.
                                 while (decisions.Reader.TryRead(out var decision))
                                 {
                                     var decisionResult = await HandleDecisionAsync(
@@ -2033,6 +2368,7 @@ public sealed partial class InteractionCoordinator
                                         == InteractiveDecisionResult.AwaitingMutationReview;
                                 }
 
+                                // Resume active-run input after review if the run continues.
                                 if (!waitTask.IsCompleted)
                                 {
                                     activeInput = _surface.BeginActiveRunInput(_timeProvider);
@@ -2041,6 +2377,8 @@ public sealed partial class InteractionCoordinator
                             }
                         }
                     }
+
+                    // Release input and steering resources on every exit.
                     finally
                     {
                         await DisposeActiveRunInputAsync(activeInput, activeInputTask);
@@ -2052,6 +2390,8 @@ public sealed partial class InteractionCoordinator
                     // Join terminal event rendering before returning control to the ordinary composer.
                     var renderingTask = renderedRunCompletion.Task.WaitAsync(operation.Token);
                     var completedTask = await Task.WhenAny(renderingTask, drainTask);
+
+                    // Observe an event-drain failure before waiting for rendered completion.
                     if (completedTask == drainTask)
                     {
                         await drainTask;
@@ -2060,14 +2400,20 @@ public sealed partial class InteractionCoordinator
                     await renderingTask;
                     renderedRunCompletion = null;
                 }
+
+                // Restore cancelled input and join terminal run output.
                 catch (OperationCanceledException) when (operation.IsCancellationRequested)
                 {
                     await _surface.Surface.RestoreSubmissionAsync(input, CancellationToken.None);
                     _ = await controller.CancelActiveRunAsync(CancellationToken.None);
+
+                    // Wait for cancellation output before returning to the composer.
                     if (renderedRunCompletion is not null)
                     {
                         var cancelledRendering = renderedRunCompletion.Task;
                         var cancellationDrain = await Task.WhenAny(cancelledRendering, drainTask);
+
+                        // Observe the event drain when it completes before cancellation output.
                         if (cancellationDrain == drainTask)
                         {
                             await drainTask;
@@ -2082,10 +2428,14 @@ public sealed partial class InteractionCoordinator
                         PresentationTextRole.Status,
                         CancellationToken.None);
                 }
+
+                // Restore input and avoid duplicate engine error output.
                 catch (Exception exception) when (!drainTask.IsFaulted)
                 {
                     await _surface.Surface.RestoreSubmissionAsync(input, lifetime.Token);
                     string? renderedDiagnostic = null;
+
+                    // Join queued terminal output for an engine failure.
                     if (waitTask?.IsFaulted == true
                         && runCompletionQueued
                         && renderedRunCompletion is not null)
@@ -2094,6 +2444,8 @@ public sealed partial class InteractionCoordinator
                         // Join rendering before deciding whether the exception needs a fallback message.
                         var renderingTask = renderedRunCompletion.Task.WaitAsync(lifetime.Token);
                         var completedTask = await Task.WhenAny(renderingTask, drainTask);
+
+                        // Observe a failed event drain before awaiting terminal output.
                         if (completedTask == drainTask)
                         {
                             await drainTask;
@@ -2103,6 +2455,7 @@ public sealed partial class InteractionCoordinator
                         renderedRunCompletion = null;
                     }
 
+                    // Report a fallback error only when rendering did not already show it.
                     if (!string.Equals(renderedDiagnostic, exception.Message, StringComparison.Ordinal))
                     {
                         await _surface.WriteAsync(
@@ -2113,8 +2466,11 @@ public sealed partial class InteractionCoordinator
                 }
             }
         }
+
+        // Close run work and presentation resources on every exit path.
         finally
         {
+            // Cancel remaining run work before closing presentation.
             if (controller.ActiveRunId is not null)
             {
                 _ = await controller.CancelActiveRunAsync(CancellationToken.None);
@@ -2127,38 +2483,55 @@ public sealed partial class InteractionCoordinator
             dispatcher.Complete();
             decisions.Writer.TryComplete();
             steeringPauses.Writer.TryComplete();
+
+            // Join activity and event output before final cleanup.
             try
             {
                 await Task.WhenAll(finalActivityDisplayTask, drainTask);
             }
+
+            // Accept event-drain cancellation from session shutdown.
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
             {
                 // Session cancellation intentionally ends the event-drain loop.
             }
+
+            // Complete surface cleanup after joining display tasks.
             finally
             {
+                // Clear retained activity and flush the buffered answer.
                 try
                 {
+                    // Clear retained tool activity during shutdown.
                     if (toolSurface is not null)
                     {
                         await toolSurface.PresentToolActivitiesAsync([], CancellationToken.None);
                     }
 
                     var finalAnswer = FlushFinalAnswerForShutdown(modelAnswerCollector);
+
+                    // Write any answer content still buffered at shutdown.
                     if (finalAnswer is not null)
                     {
                         await _surface.WriteOutputAsync([finalAnswer], CancellationToken.None);
                     }
                 }
+
+                // End the lifetime even if final output fails.
                 finally
                 {
                     await lifetime.CancelAsync();
+
+                    // Join any context map closed by lifetime cancellation.
                     if (contextMapPresentation is not null)
                     {
+                        // Observe the retained modal after cancelling its lifetime.
                         try
                         {
                             await contextMapPresentation;
                         }
+
+                        // Accept modal cancellation during session shutdown.
                         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
                         {
                             // Shutdown closes the existing retained modal through its cancellation path.
@@ -2172,11 +2545,13 @@ public sealed partial class InteractionCoordinator
     /// <summary>Cancels and disposes an optional one-use linked source.</summary>
     internal static async Task CancelAndDisposeAsync(CancellationTokenSource? source)
     {
+        // Skip cancellation when no linked source exists.
         if (source is null)
         {
             return;
         }
 
+        // Cancel owned work before disposing its linked source.
         await source.CancelAsync();
         source.Dispose();
     }
@@ -2186,20 +2561,27 @@ public sealed partial class InteractionCoordinator
         IActiveRunInputLease? session,
         Task<ActiveRunInputSignal>? readTask)
     {
+        // Skip cleanup when no active input lease exists.
         if (session is null)
         {
             return;
         }
 
+        // Release the lease before observing its final pending read.
         await session.DisposeAsync();
+
+        // Observe the read started by this lease before releasing ownership.
         if (readTask is not null)
         {
+            // Observe the read owned by this input lease.
             try
             {
 #pragma warning disable VSTHRD003 // The shell started and owns the one active-input read task.
                 _ = await readTask;
 #pragma warning restore VSTHRD003
             }
+
+            // Accept cancellation caused by releasing the input lease.
             catch (OperationCanceledException)
             {
                 // Releasing the lease intentionally ends its one outstanding poll.
@@ -2213,8 +2595,10 @@ public sealed partial class InteractionCoordinator
         SteeringPauseId pauseId,
         CancellationToken cancellationToken)
     {
+        // Ignore unrelated pauses until the requested pause is rendered.
         await foreach (var paused in reader.ReadAllAsync(cancellationToken))
         {
+            // Return only the pause whose output the caller awaits.
             if (paused.PauseId == pauseId)
             {
                 return paused;
@@ -2235,10 +2619,14 @@ public sealed partial class InteractionCoordinator
     {
         ArgumentNullException.ThrowIfNull(surface);
         ArgumentNullException.ThrowIfNull(output);
+
+        // Attempt normal output admission with caller cancellation.
         try
         {
             await surface.WriteOutputAsync(output, cancellationToken);
         }
+
+        // Preserve output as source when normal admission is cancelled.
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await WriteCancellationSafeOutputAsync(surface, output);
@@ -2255,6 +2643,8 @@ public sealed partial class InteractionCoordinator
     {
         ArgumentNullException.ThrowIfNull(surface);
         ArgumentNullException.ThrowIfNull(output);
+
+        // Replace rich Markdown with cancellation-safe source output.
         PresentationItem[] safeOutput =
         [
             .. output.Select(item => item is PresentationMarkdownItem markdownOutput
@@ -2264,6 +2654,8 @@ public sealed partial class InteractionCoordinator
                     markdownOutput.StartsAnswerBlock)
                 : item),
         ];
+
+        // Avoid a surface write when no output items remain.
         return safeOutput.Length == 0
             ? Task.CompletedTask
             : surface.WriteOutputAsync(safeOutput, CancellationToken.None);
@@ -2290,35 +2682,49 @@ public sealed partial class InteractionCoordinator
         bool repositoryIsOpen,
         CancellationToken cancellationToken)
     {
+        // Skip the branch query when Git or the repository is unavailable.
         if (gitQueries is null || !repositoryIsOpen)
         {
             return null;
         }
 
+        // Read the branch name for the status display.
         try
         {
             return await gitQueries.GetCurrentBranchAsync(repositoryPath, cancellationToken);
         }
+
+        // Omit the branch when Git cannot complete the query.
         catch (InvalidOperationException)
         {
             return null;
         }
+
+        // Omit branch data that cannot be read.
         catch (InvalidDataException)
         {
             return null;
         }
+
+        // Keep status available after a Git I/O failure.
         catch (IOException)
         {
             return null;
         }
+
+        // Keep status available when Git access is denied.
         catch (UnauthorizedAccessException)
         {
             return null;
         }
+
+        // Omit the branch when the Git query times out.
         catch (TimeoutException)
         {
             return null;
         }
+
+        // Keep status available when the Git process cannot run.
         catch (Win32Exception)
         {
             return null;
@@ -2336,11 +2742,14 @@ public sealed partial class InteractionCoordinator
         SessionId sessionId,
         CancellationToken cancellationToken)
     {
+        // Split the command into exact URLs before validation.
         ArgumentException.ThrowIfNullOrWhiteSpace(commandText);
         var directUrls = commandText.Length == 16 ? string.Empty : commandText[16..].Trim();
         var authorizationChain = directUrls.Split(
             ' ',
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        // Reject a missing service, repository, or URL chain.
         if (_webFetchAuthorization is null
             || string.IsNullOrWhiteSpace(repositoryRoot)
             || authorizationChain.Length == 0)
@@ -2352,7 +2761,10 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Enforce current limits before granting exact URL authority.
         var maximumUrlCount = _webFetchAuthorization.MaximumDirectUrlCount;
+
+        // Reject chains that exceed the current URL limit.
         if (authorizationChain.Length > maximumUrlCount)
         {
             await _surface.WriteAsync(
@@ -2362,6 +2774,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Grant the validated chain and report its one-shot scope.
         try
         {
             _webFetchAuthorization.GrantDirectUrlChain(repositoryRoot, sessionId, authorizationChain);
@@ -2370,10 +2783,14 @@ public sealed partial class InteractionCoordinator
                 PresentationTextRole.Status,
                 cancellationToken);
         }
+
+        // Report URL authorization failures without leaving the command loop.
         catch (WebFetchException exception)
         {
             await _surface.WriteAsync(exception.Message + "\n", PresentationTextRole.Error, cancellationToken);
         }
+
+        // Report an authorization chain that violates current limits.
         catch (ArgumentException)
         {
             await _surface.WriteAsync(
@@ -2403,6 +2820,8 @@ public sealed partial class InteractionCoordinator
         bool showOperationDuration = true)
     {
         ArgumentNullException.ThrowIfNull(completed);
+
+        // Derive savings and duration from the completed operation.
         var savings = Math.Max(0, completed.BeforeInputTokens - completed.AfterInputTokens);
         var percentage = completed.BeforeInputTokens == 0
             ? 0
@@ -2410,11 +2829,15 @@ public sealed partial class InteractionCoordinator
         var label = completed.Status == ActiveTurnCompactionInspectionStatus.Completed
             ? "CONTEXT COMPACTED"
             : $"CONTEXT COMPACTION {completed.Status}";
+
+        // Include elapsed duration only when requested and measured.
         var duration = showOperationDuration
             && completed.DurationMilliseconds is { } milliseconds
             && OperationDurationFormatter.TryFormat(milliseconds, out var formatted)
                 ? $"; {formatted}"
                 : string.Empty;
+
+        // Show operation metadata without compacted content.
         return Environment.NewLine + string.Format(
             CultureInfo.InvariantCulture,
             "{0}: {1:N0} → {2:N0} tokens; saved {3:N0} ({4:0.0}%); profile {5:D}{6}{7}",
@@ -2432,6 +2855,7 @@ public sealed partial class InteractionCoordinator
     internal static string FormatActiveTurnInspection(
         ActiveTurnCompactionInspectionProjection? activeTurn)
     {
+        // Show compaction accounting without retained summary content.
         return activeTurn is null
             ? string.Empty
             : $"  active-turn {activeTurn.Status}: input {activeTurn.BeforeInputTokens}"
@@ -2453,10 +2877,16 @@ public sealed partial class InteractionCoordinator
 
     private static string GetOutboundConsentPrompt(string toolId)
     {
+        // Choose the disclosure for the tool's outbound service.
         return toolId.ToLowerInvariant() switch
         {
+            // Disclose the read-only PR retrieval route.
             "pr_fetch" => "Fetch Pull Request contacts the selected configured PR provider using host-managed credentials when configured. PR metadata, changed files and diff content are retrieved and supplied to the model as untrusted evidence. This tool cannot post reviews or modify repositories. Grant this repository-bound consent?",
+
+            // Disclose the issue-description retrieval route.
             "jira" => "Jira contacts the selected configured Jira Cloud account using a host-managed API token. The requested issue identity, summary and description are retrieved and supplied to the model as untrusted evidence. This tool cannot search, edit, comment on or transition tickets. Grant this repository-bound consent?",
+
+            // Disclose search and one-shot public URL retrieval for web tools.
             _ => "Web Search may send query text to the configured provider. Selected results may be retrieved. An exact public HTTPS URL in your current request may be contacted only if the model invokes web_request with GET; model-proposed destinations require separate inline approval. Fetched content is untrusted and supplied to the model. Grant this repository-bound consent?",
         };
     }
@@ -2465,6 +2895,7 @@ public sealed partial class InteractionCoordinator
         string rawMessage,
         CancellationToken cancellationToken)
     {
+        // Ask only when an enabled tool needs consent for a current URL.
         if (_toolStateManager?.IsEnabled("web_request") != true
             || !_toolStateManager.RequiresCurrentMessageUrlConsent()
             || !_toolStateManager.HasCurrentMessageUrlCandidate(rawMessage))
@@ -2472,10 +2903,13 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Present the revised disclosure before granting URL authority.
         var decision = await _surface.SelectAsync(
             "Threadsmith may send search terms to the configured provider, retrieve selected results, and contact an exact public HTTPS URL in your current request only if the model invokes web_request with GET. Model-proposed destinations require separate inline approval. Fetched content is untrusted and supplied to the model. Enable this revised repository-bound consent?",
             ["No — continue without current-message URL authority", "Yes — enable the documented one-shot route"],
             cancellationToken);
+
+        // Enable the route only after explicit user consent.
         if (decision == 1)
         {
             await _toolStateManager.GrantConsentAndEnableAsync(
@@ -2490,11 +2924,16 @@ public sealed partial class InteractionCoordinator
         DirectFetchApprovalRequest request,
         CancellationToken cancellationToken)
     {
+        // Reserve the modal surface for the fetch approval request.
         await _modalGate.WaitAsync(cancellationToken);
+
+        // Keep the gate owned until the approval interaction completes.
         try
         {
             return await DirectFetchApprovalInteraction.RequestAsync(_surface, request, cancellationToken);
         }
+
+        // Release the modal surface after approval or failure.
         finally
         {
             _modalGate.Release();
@@ -2503,6 +2942,7 @@ public sealed partial class InteractionCoordinator
 
     private async Task<bool> ManageModelsAsync(CancellationToken cancellationToken)
     {
+        // Stop when this session cannot change the active model.
         if (!_activeModelSelectionAvailable)
         {
             await _surface.WriteAsync(
@@ -2512,6 +2952,7 @@ public sealed partial class InteractionCoordinator
             return false;
         }
 
+        // List configured models with the active selection marked.
         var current = await _presenter.GetActiveModelSelectionAsync(cancellationToken);
         var catalog = await _presenter.ListActiveModelsAsync(cancellationToken);
         var models = catalog
@@ -2527,6 +2968,8 @@ public sealed partial class InteractionCoordinator
         var selected = await _surface.SelectAsync(
             new InteractionSelectionRequest("Models (Up/Down, Enter; Esc to cancel):", choices),
             cancellationToken);
+
+        // Leave the current model unchanged when selection is cancelled.
         if (selected < 0 || selected >= models.Length)
         {
             return false;
@@ -2543,6 +2986,8 @@ public sealed partial class InteractionCoordinator
             + $"{selection.ReasoningLevel.Value}.\n",
             result.Persisted ? PresentationTextRole.Status : PresentationTextRole.Error,
             cancellationToken);
+
+        // Explain the reasoning fallback for the selected model.
         if (!result.ReasoningPreserved)
         {
             var choicesText = string.Join(
@@ -2556,6 +3001,7 @@ public sealed partial class InteractionCoordinator
                 cancellationToken);
         }
 
+        // Report a model choice that could not be saved.
         if (!result.Persisted)
         {
             await _surface.WriteAsync(
@@ -2564,11 +3010,13 @@ public sealed partial class InteractionCoordinator
                 cancellationToken);
         }
 
+        // Return whether the effective model selection changed.
         return result.Changed;
     }
 
     private async Task ManageToolsAsync(CancellationToken cancellationToken)
     {
+        // Stop when this session has no tool management service.
         if (_toolStateManager is null)
         {
             await _surface.WriteAsync(
@@ -2578,14 +3026,18 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Use the toggle surface when it is available.
         if (_surface.Surface is IInteractionToggleSurface toggles)
         {
             var catalog = _toolStateManager.GetAllStates();
+
+            // Skip the dialog when there are no tools to show.
             if (catalog.Count == 0)
             {
                 return;
             }
 
+            // Bind visible tools to the shared toggle handler.
             await toggles.SelectTogglesAsync(
                 new InteractionToggleRequest("Tools", catalog.Select(state => new InteractionToggleOption(
                     state.Id,
@@ -2599,8 +3051,10 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Keep the inline tool menu open until exit or cancellation.
         while (!cancellationToken.IsCancellationRequested)
         {
+            // Read current tool state for each menu selection.
             var states = _toolStateManager.GetAllStates();
             string[] choices =
             [
@@ -2611,12 +3065,17 @@ public sealed partial class InteractionCoordinator
                 "Tools (Up/Down, Enter; Back to return):",
                 choices,
                 cancellationToken);
+
+            // Return when the user leaves the tool menu.
             if (selected < 0 || selected >= states.Count)
             {
                 return;
             }
 
+            // Resolve the selected tool before checking host restrictions.
             var state = states[selected];
+
+            // Keep host-required tools enabled.
             if (state.Essential)
             {
                 await _surface.WriteAsync(
@@ -2626,42 +3085,55 @@ public sealed partial class InteractionCoordinator
                 continue;
             }
 
+            // Apply the requested change without ending the tool menu on failure.
             try
             {
+                // Disable a tool that is already enabled.
                 if (state.Enabled)
                 {
                     await _toolStateManager.DisableAsync(state.Id, cancellationToken);
                 }
+
+                // Check consent before enabling a disabled tool.
                 else
                 {
+                    // Ask for consent when the tool can contact an external service.
                     if (state.ConsentRequired)
                     {
                         var confirmation = await _surface.SelectAsync(
                             GetOutboundConsentPrompt(state.Id),
                             ["No — keep disabled", "Yes — grant consent and enable"],
                             cancellationToken);
+
+                        // Leave the tool disabled when consent is not granted.
                         if (confirmation != 1)
                         {
                             continue;
                         }
 
+                        // Save consent and enable the selected tool.
                         await _toolStateManager.GrantConsentAndEnableAsync(
                             state.Id,
                             retrievalDisclosureAcknowledged: true,
                             currentMessageUrlDisclosureAcknowledged: true,
                             cancellationToken: cancellationToken);
                     }
+
+                    // Enable tools that do not need additional consent.
                     else
                     {
                         await _toolStateManager.EnableAsync(state.Id, cancellationToken);
                     }
                 }
 
+                // Confirm the completed tool state change.
                 await _surface.WriteAsync(
                     $"{state.DisplayName} {(state.Enabled ? "disabled" : "enabled")}.{Environment.NewLine}",
                     PresentationTextRole.Status,
                     cancellationToken);
             }
+
+            // Report a failed state update and keep the menu available.
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 await _surface.WriteAsync(
@@ -2677,6 +3149,7 @@ public sealed partial class InteractionCoordinator
         string argument,
         CancellationToken cancellationToken)
     {
+        // Reject unknown output formats before updating the session.
         if (!CodeExploreOutputOptions.TryParseOutputFormat(argument, out var outputFormat))
         {
             await _surface.WriteAsync(
@@ -2686,6 +3159,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Apply the validated format to this session only.
         var snapshot = await _presenter.SetCodeExploreOutputFormatAsync(
             sessionId,
             outputFormat,
@@ -2701,15 +3175,22 @@ public sealed partial class InteractionCoordinator
         string argument,
         CancellationToken cancellationToken)
     {
+        // Parse the requested inspection state before changing session options.
         bool inspect;
+
+        // Enable inspection for the explicit on value.
         if (string.Equals(argument, "on", StringComparison.OrdinalIgnoreCase))
         {
             inspect = true;
         }
+
+        // Disable inspection for the explicit off value.
         else if (string.Equals(argument, "off", StringComparison.OrdinalIgnoreCase))
         {
             inspect = false;
         }
+
+        // Reject values that do not name an inspection state.
         else
         {
             await _surface.WriteAsync(
@@ -2719,6 +3200,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Apply the validated inspection switch to this session only.
         var snapshot = await _presenter.SetCodeExploreOutputInspectionAsync(
             sessionId,
             inspect,
@@ -2731,13 +3213,17 @@ public sealed partial class InteractionCoordinator
 
     private async Task<bool> HandleGoalCommandAsync(SessionId sessionId, string argument, CancellationToken cancellationToken)
     {
+        // Validate the goal command before changing session state.
         var command = GoalCommandParser.Parse(sessionId, argument);
+
+        // Leave the goal unchanged when command parsing fails.
         if (command is null)
         {
             await _surface.WriteAsync($"Usage: {GoalCommandParser.Usage}\n", PresentationTextRole.Warning, cancellationToken);
             return false;
         }
 
+        // Apply the goal operation and report the resulting state.
         try
         {
             var result = await _presenter.ManageGoalAsync(command, cancellationToken);
@@ -2747,6 +3233,8 @@ public sealed partial class InteractionCoordinator
             await _surface.WriteAsync(status + "\n", PresentationTextRole.Status, cancellationToken);
             return command.Action == SessionGoalAction.Set;
         }
+
+        // Report a goal operation that is not valid for the current state.
         catch (InvalidOperationException exception)
         {
             await _surface.WriteAsync(FormatStatusError(exception) + "\n", PresentationTextRole.Error, cancellationToken);
@@ -2759,12 +3247,14 @@ public sealed partial class InteractionCoordinator
         string command,
         out string argument)
     {
+        // Accept the command without an argument.
         if (string.Equals(commandText, command, StringComparison.OrdinalIgnoreCase))
         {
             argument = string.Empty;
             return true;
         }
 
+        // Require a whitespace boundary before accepting an argument.
         if (commandText.StartsWith(command, StringComparison.OrdinalIgnoreCase)
             && commandText.Length > command.Length
             && char.IsWhiteSpace(commandText[command.Length]))
@@ -2773,6 +3263,7 @@ public sealed partial class InteractionCoordinator
             return true;
         }
 
+        // Clear the output when the command does not match.
         argument = string.Empty;
         return false;
     }
@@ -2792,9 +3283,12 @@ public sealed partial class InteractionCoordinator
         out SemanticActivityKey key,
         out InteractionActivity? activity)
     {
+        // Find the newest semantic activity that is still owned here.
         for (var index = activityOrder.Count - 1; index >= 0; index--)
         {
             var candidate = activityOrder[index];
+
+            // Exclude effects already handed to another activity owner.
             if (activitiesByKey.TryGetValue(candidate, out var state)
                 && (state.EffectId is not { } effectId || !handedOffEffects.Contains(effectId)))
             {
@@ -2804,6 +3298,7 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Clear the outputs when no eligible semantic activity remains.
         key = default;
         activity = null;
         return false;
@@ -2814,9 +3309,12 @@ public sealed partial class InteractionCoordinator
         IList<SemanticActivityKey> activityOrder,
         RunId runId)
     {
+        // Remove entries backwards to keep remaining indices valid.
         for (var index = activityOrder.Count - 1; index >= 0; index--)
         {
             var key = activityOrder[index];
+
+            // Clear both activity indexes for this run.
             if (key.RunId == runId)
             {
                 activityOrder.RemoveAt(index);
@@ -2827,12 +3325,15 @@ public sealed partial class InteractionCoordinator
 
     private static InteractionSelectionOption FormatSessionChoice(SessionCatalogEntry entry, SessionId activeSessionId)
     {
+        // Build session labels without using them as durable identity.
         var current = entry.SessionId == activeSessionId ? " (current)" : string.Empty;
         var clone = entry.CloneSourceSessionId is null ? string.Empty : " (clone)";
         var preview = string.IsNullOrWhiteSpace(entry.Preview) ? "no visible messages" : entry.Preview;
         var model = entry.ModelSelection is null
             ? "unknown model"
             : $"{entry.ModelSelection.ProviderId}/{entry.ModelSelection.ProfileId.Value:D} ({entry.ModelSelection.ReasoningLevel.ToLowerInvariant()})";
+
+        // Keep durable identity separate from preview and model details.
         var id = entry.SessionId.Value.ToString("D");
         return new InteractionSelectionOption(id, $"{entry.State}{current}{clone} · {entry.UpdatedAt:u} · {id}\nPreview: {preview}")
         {
@@ -2842,6 +3343,7 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatToolChoice(ToolStateEntry state)
     {
+        // Include tool availability, source, and host-required state in the choice label.
         var availability = state.Enabled
             ? state.ConsentRequired ? "enabled with user consent" : "enabled"
             : state.ConsentRequired ? "consent required" : "disabled";
@@ -2854,8 +3356,11 @@ public sealed partial class InteractionCoordinator
         string commandText,
         CancellationToken cancellationToken)
     {
+        // Parse MCP arguments before selecting a management action.
         var argumentsText = commandText.Length == 4 ? string.Empty : commandText[4..].Trim();
         var parsedParts = SplitMcpArguments(argumentsText);
+
+        // Reject unmatched quotes before interpreting the command.
         if (parsedParts is null)
         {
             await _surface.WriteAsync(
@@ -2865,30 +3370,68 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Resolve the management action from validated MCP arguments.
         var parts = parsedParts;
         var actionText = parts.Length == 0 ? "list" : parts[0].ToLowerInvariant();
+
+        // Map supported verbs to host management operations.
         McpManagementAction? action = actionText switch
         {
+            // Read configured connection summaries.
             "list" => McpManagementAction.List,
+
+            // Read one profile's detailed state.
             "inspect" => McpManagementAction.Inspect,
+
+            // Start the selected profile's connection.
             "connect" => McpManagementAction.Connect,
+
+            // Stop the selected profile's connection.
             "disconnect" => McpManagementAction.Disconnect,
+
+            // Replace the selected profile's current connection.
             "reconnect" => McpManagementAction.Reconnect,
+
+            // Read the active capability catalog.
             "capabilities" => McpManagementAction.ListCapabilities,
+
+            // Read one exact capability contract.
             "capability" => McpManagementAction.InspectCapability,
+
+            // Enable the selected MCP tool.
             "enable" => McpManagementAction.EnableTool,
+
+            // Disable the selected MCP tool.
             "disable" => McpManagementAction.DisableTool,
+
+            // Admit the explicit resource-read action.
             "resource" when parts.ElementAtOrDefault(1)?.Equals("read", StringComparison.OrdinalIgnoreCase) is true
                 => McpManagementAction.ReadResource,
+
+            // Admit the explicit prompt-retrieval action.
             "prompt" when parts.ElementAtOrDefault(1)?.Equals("get", StringComparison.OrdinalIgnoreCase) is true
                 => McpManagementAction.GetPrompt,
+
+            // Authenticate the selected profile.
             "auth" => McpManagementAction.Authenticate,
+
+            // Remove the selected profile's local identity.
             "logout" => McpManagementAction.Logout,
+
+            // Revoke the selected profile's remote identity.
             "revoke" => McpManagementAction.Revoke,
+
+            // Replace the selected profile's authenticated account.
             "switch-account" => McpManagementAction.SwitchAccount,
+
+            // Run the selected profile's diagnostic operation.
             "diagnose" => McpManagementAction.Diagnose,
+
+            // Leave unknown actions unresolved for command validation.
             _ => null,
         };
+
+        // Report unknown MCP actions before constructing a request.
         if (action is null)
         {
             await _surface.WriteAsync(
@@ -2898,19 +3441,26 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Use connection toggles for the list action when supported.
         if (action == McpManagementAction.List && _surface.Surface is IInteractionToggleSurface connectionToggles)
         {
+            // Reject extra arguments for the connection list.
             if (parts.Length > 1)
             {
                 await _surface.WriteAsync("Usage: /mcp [list]\n", PresentationTextRole.Error, cancellationToken);
                 return;
             }
 
+            // Read profile state for the connection toggle view.
             var catalog = await controller.ManageMcpAsync(new McpManagementRequest { Action = McpManagementAction.List }, cancellationToken);
+
+            // Open toggles only for a successful nonempty profile list.
             if (catalog.Succeeded && catalog.Profiles.Count > 0)
             {
                 await ManageMcpConnectionTogglesAsync(controller, connectionToggles, catalog.Profiles, cancellationToken);
             }
+
+            // Show the catalog outcome when no toggle list can be opened.
             else
             {
                 await _surface.WriteAsync(FormatMcpResult(catalog), catalog.Succeeded ? PresentationTextRole.Status : PresentationTextRole.Error, cancellationToken);
@@ -2922,15 +3472,20 @@ public sealed partial class InteractionCoordinator
         // Resolve exact profile and capability identities before constructing the management request.
         var profileIndex = action is McpManagementAction.ReadResource or McpManagementAction.GetPrompt ? 2 : 1;
         var profileId = parts.ElementAtOrDefault(profileIndex);
+
+        // Ask for an exact profile when the command omits one.
         if (action != McpManagementAction.List && string.IsNullOrWhiteSpace(profileId))
         {
             profileId = await SelectMcpProfileAsync(controller, cancellationToken);
+
+            // Stop when profile selection is cancelled.
             if (profileId is null)
             {
                 return;
             }
         }
 
+        // Determine which actions need an exact capability identity.
         var requiresCapability = action is McpManagementAction.InspectCapability
             or McpManagementAction.EnableTool
             or McpManagementAction.DisableTool
@@ -2938,10 +3493,14 @@ public sealed partial class InteractionCoordinator
             or McpManagementAction.GetPrompt;
         var capabilityIndex = profileIndex + 1;
         McpManagedCapabilityKind? capabilityKind = null;
+
+        // Parse an optional capability-kind filter for the list action.
         if (action == McpManagementAction.ListCapabilities
             && parts.ElementAtOrDefault(capabilityIndex) is { } kindText)
         {
             capabilityKind = ParseMcpCapabilityKind(kindText);
+
+            // Reject an unknown capability kind.
             if (capabilityKind is null)
             {
                 await _surface.WriteAsync(
@@ -2952,14 +3511,25 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Read the exact capability identity only for actions that need one.
         var capabilityId = requiresCapability ? parts.ElementAtOrDefault(capabilityIndex) : null;
+
+        // Ask for an active capability when the action requires one.
         if (requiresCapability && string.IsNullOrWhiteSpace(capabilityId))
         {
+            // Limit selection to capability kinds supported by this action.
             McpManagedCapabilityKind? kind = action switch
             {
+                // Limit tool state changes to tool capabilities.
                 McpManagementAction.EnableTool or McpManagementAction.DisableTool => McpManagedCapabilityKind.Tool,
+
+                // Apply the separate resource-only selection filter.
                 McpManagementAction.ReadResource => null,
+
+                // Limit prompt retrieval to prompt capabilities.
                 McpManagementAction.GetPrompt => McpManagedCapabilityKind.Prompt,
+
+                // Allow inspection to select any capability kind.
                 _ => null,
             };
             var exactProfileId = profileId
@@ -2970,6 +3540,8 @@ public sealed partial class InteractionCoordinator
                 kind,
                 action == McpManagementAction.ReadResource,
                 cancellationToken);
+
+            // Stop when capability selection is cancelled.
             if (capabilityId is null)
             {
                 return;
@@ -2980,6 +3552,8 @@ public sealed partial class InteractionCoordinator
         var confirmed = false;
         const bool allowLocalCleanup = false;
         var revokeBeforeSwitch = false;
+
+        // Require confirmation before changing the selected profile's identity.
         if (action is McpManagementAction.Logout
             or McpManagementAction.Revoke
             or McpManagementAction.SwitchAccount)
@@ -2991,6 +3565,8 @@ public sealed partial class InteractionCoordinator
                     ProfileId = profileId,
                 },
                 cancellationToken);
+
+            // Stop if the exact profile cannot be inspected.
             if (!profileResult.Succeeded || profileResult.Profile is null)
             {
                 await _surface.WriteAsync(
@@ -3000,32 +3576,43 @@ public sealed partial class InteractionCoordinator
                 return;
             }
 
+            // Use the inspected endpoint identity in the confirmation prompt.
             var identity = profileResult.Profile.Summary.EndpointIdentity;
+
+            // Ask whether account replacement also needs remote revocation.
             if (action == McpManagementAction.SwitchAccount)
             {
                 var switchMode = await _surface.SelectAsync(
                     $"Replace the MCP identity for '{profileId}' ({identity})",
                     ["Local logout, then authenticate", "Remote revoke, then authenticate", "Cancel"],
                     cancellationToken);
+
+                // Preserve the identity when replacement is cancelled.
                 if (switchMode is < 0 or 2)
                 {
                     return;
                 }
 
+                // Retain whether the user requested remote revocation first.
                 revokeBeforeSwitch = switchMode == 1;
             }
+
+            // Confirm logout or revocation against the inspected endpoint.
             else
             {
                 var confirmation = await _surface.SelectAsync(
                     $"Confirm {action} for MCP profile '{profileId}' ({identity})",
                     ["Confirm exact profile", "Cancel"],
                     cancellationToken);
+
+                // Stop when the identity change is not confirmed.
                 if (confirmation != 0)
                 {
                     return;
                 }
             }
 
+            // Carry explicit identity confirmation into the management request.
             confirmed = true;
         }
 
@@ -3033,6 +3620,8 @@ public sealed partial class InteractionCoordinator
         var argumentStart = action == McpManagementAction.ListCapabilities && capabilityKind is not null
             ? capabilityIndex + 1
             : requiresCapability ? capabilityIndex + 1 : profileIndex + 1;
+
+        // Reject trailing arguments for actions that do not accept them.
         if (action is not (McpManagementAction.ReadResource or McpManagementAction.GetPrompt)
             && parts.Length > argumentStart)
         {
@@ -3043,10 +3632,15 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Keep argument keys exact and case-sensitive.
         var arguments = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // Collect exact argument pairs without duplicate keys.
         foreach (var argument in parts.Skip(argumentStart))
         {
             var pair = argument.Split('=', 2);
+
+            // Reject arguments that do not name a key and value.
             if (pair.Length != 2 || string.IsNullOrWhiteSpace(pair[0]))
             {
                 await _surface.WriteAsync(
@@ -3056,6 +3650,7 @@ public sealed partial class InteractionCoordinator
                 return;
             }
 
+            // Reject repeated keys rather than silently replace a value.
             if (!arguments.TryAdd(pair[0], pair[1]))
             {
                 await _surface.WriteAsync(
@@ -3066,6 +3661,7 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Execute the validated request with explicit identity choices.
         await _surface.WriteAsync(
             $"MCP: {action.Value} {profileId ?? "all"}\n",
             PresentationTextRole.Status,
@@ -3083,6 +3679,8 @@ public sealed partial class InteractionCoordinator
                 RevokeCurrentIdentityBeforeSwitch = revokeBeforeSwitch,
             },
             cancellationToken);
+
+        // Offer local cleanup only when remote revocation is unconfirmed.
         if (action is McpManagementAction.Revoke or McpManagementAction.SwitchAccount
             && result.FailureKind == McpManagementFailureKind.RemoteRevocationUnconfirmed)
         {
@@ -3090,6 +3688,8 @@ public sealed partial class InteractionCoordinator
                 "Remote revocation is unconfirmed",
                 ["Keep local identity and retry later", "Clear local identity only"],
                 cancellationToken);
+
+            // Clear local identity only after the user selects that fallback.
             if (cleanup == 1)
             {
                 result = await controller.ManageMcpAsync(
@@ -3105,6 +3705,7 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Open capability toggles when the surface and result support them.
         if (action == McpManagementAction.ListCapabilities && profileId is not null
             && _surface.Surface is IInteractionToggleSurface toggles
             && result.Capabilities.Any(capability => capability.Enabled is not null))
@@ -3113,6 +3714,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Show the management outcome when no toggle view was opened.
         await _surface.WriteAsync(
             FormatMcpResult(result),
             result.Succeeded ? PresentationTextRole.Status : PresentationTextRole.Error,
@@ -3123,15 +3725,19 @@ public sealed partial class InteractionCoordinator
         InteractionController controller,
         CancellationToken cancellationToken)
     {
+        // Load trusted profiles before offering an exact selection.
         var result = await controller.ManageMcpAsync(
             new McpManagementRequest { Action = McpManagementAction.List },
             cancellationToken);
+
+        // Stop when no configured profile can be selected.
         if (result.Profiles.Count == 0)
         {
             await _surface.WriteAsync("No trusted MCP profiles are configured.\n", PresentationTextRole.Status, cancellationToken);
             return null;
         }
 
+        // Return only a selected configured profile identity.
         var selected = await _surface.SelectAsync(
             "Select MCP profile",
             [.. result.Profiles.Select(profile =>
@@ -3147,6 +3753,7 @@ public sealed partial class InteractionCoordinator
         bool resourcesOnly,
         CancellationToken cancellationToken)
     {
+        // Load active capabilities and apply the requested kind filter.
         var result = await controller.ManageMcpAsync(
             new McpManagementRequest
             {
@@ -3160,12 +3767,15 @@ public sealed partial class InteractionCoordinator
             .. result.Capabilities.Where(capability => !resourcesOnly
                 || capability.Kind is McpManagedCapabilityKind.Resource or McpManagedCapabilityKind.ResourceTemplate),
         ];
+
+        // Stop when no active capability matches the required kind.
         if (capabilities.Length == 0)
         {
             await _surface.WriteAsync("No matching active MCP capabilities. Connect the profile first.\n", PresentationTextRole.Status, cancellationToken);
             return null;
         }
 
+        // Return only a selected active capability identity.
         var selected = await _surface.SelectAsync(
             "Select MCP capability",
             [.. capabilities.Select(capability =>
@@ -3177,23 +3787,33 @@ public sealed partial class InteractionCoordinator
 
     private static string[]? SplitMcpArguments(string value)
     {
+        // Preserve quoted text and supported escapes while splitting arguments.
         var parts = new List<string>();
         var current = new StringBuilder();
         var quote = '\0';
+
+        // Read each character without splitting quoted arguments.
         for (var index = 0; index < value.Length; index++)
         {
             var character = value[index];
+
+            // Handle closing quotes and supported escapes inside quoted text.
             if (quote != '\0')
             {
+                // End the quoted section at its matching delimiter.
                 if (character == quote)
                 {
                     quote = '\0';
                 }
+
+                // Retain the escaped character without its escape marker.
                 else if (character == '\\' && index + 1 < value.Length
                     && value[index + 1] is '\\' or '\'' or '"')
                 {
                     current.Append(value[++index]);
                 }
+
+                // Preserve ordinary characters inside the quote.
                 else
                 {
                     current.Append(character);
@@ -3202,58 +3822,81 @@ public sealed partial class InteractionCoordinator
                 continue;
             }
 
+            // Start a quoted section without retaining its delimiter.
             if (character is '\'' or '"')
             {
                 quote = character;
             }
+
+            // End the current argument at unquoted whitespace.
             else if (char.IsWhiteSpace(character))
             {
+                // Retain nonempty arguments and reset the character buffer.
                 if (current.Length > 0)
                 {
                     parts.Add(current.ToString());
                     current.Clear();
                 }
             }
+
+            // Append ordinary unquoted characters to the current argument.
             else
             {
                 current.Append(character);
             }
         }
 
+        // Reject unfinished quotes before retaining the final argument.
         if (quote != '\0')
         {
             return null;
         }
 
+        // Retain a final argument without trailing whitespace.
         if (current.Length > 0)
         {
             parts.Add(current.ToString());
         }
 
+        // Return the complete sequence of parsed arguments.
         return [.. parts];
     }
 
     private static McpManagedCapabilityKind? ParseMcpCapabilityKind(string value)
     {
+        // Map supported capability-kind names to the host enum.
         return value.ToLowerInvariant() switch
         {
+            // Accept singular and plural tool labels.
             "tool" or "tools" => McpManagedCapabilityKind.Tool,
+
+            // Accept singular and plural resource labels.
             "resource" or "resources" => McpManagedCapabilityKind.Resource,
+
+            // Keep resource templates distinct from concrete resources.
             "resource-template" or "resource-templates" => McpManagedCapabilityKind.ResourceTemplate,
+
+            // Accept singular and plural prompt labels.
             "prompt" or "prompts" => McpManagedCapabilityKind.Prompt,
+
+            // Leave unknown kind names unresolved for validation.
             _ => null,
         };
     }
 
     private string FormatMcpResult(McpManagementResult result)
     {
+        // Start the MCP result with its host-owned operation message.
         var output = new StringBuilder();
         output.AppendLine(result.Message);
+
+        // Show operation duration only when enabled and measured.
         if (_displayOptions.ShowOperationDurations && result.DurationMilliseconds is { } duration)
         {
             output.AppendLine($"Operation duration: {duration} ms");
         }
 
+        // List connection summaries before detailed profile inspection.
         foreach (var profile in result.Profiles)
         {
             output.AppendLine(
@@ -3262,6 +3905,7 @@ public sealed partial class InteractionCoordinator
                 + $"capabilities {profile.CapabilityCounts.Values.Sum()}; enabled tools {profile.EnabledToolCount}");
         }
 
+        // Include detailed state only when one profile was inspected.
         if (result.Profile is { } detail)
         {
             var profile = detail.Summary;
@@ -3270,6 +3914,8 @@ public sealed partial class InteractionCoordinator
             output.AppendLine($"Endpoint: {profile.EndpointIdentity}; auth: {profile.AuthenticationState}");
             output.AppendLine(
                 $"Timeouts ms: startup {detail.StartupTimeoutMilliseconds}; request {detail.RequestTimeoutMilliseconds}; drain {detail.DrainKillTimeoutMilliseconds}");
+
+            // Show retained latency measurements for the inspected profile.
             foreach (var latency in detail.Latencies)
             {
                 output.AppendLine(
@@ -3278,43 +3924,52 @@ public sealed partial class InteractionCoordinator
             }
         }
 
+        // Show capability contracts separately from retrieved content.
         foreach (var capability in result.Capabilities)
         {
             output.AppendLine(
                 $"[{capability.Kind}] {capability.Name} ({capability.CapabilityId}) — digest {capability.Digest}"
                 + (capability.Enabled is null ? string.Empty : capability.Enabled.Value ? "; enabled" : "; disabled"));
+
+            // Include the capability description only when it is present.
             if (!string.IsNullOrWhiteSpace(capability.Description))
             {
                 output.AppendLine($"  {capability.Description}");
             }
 
+            // Include resource identity and MIME type when available.
             if (!string.IsNullOrWhiteSpace(capability.ResourceIdentity))
             {
                 output.AppendLine($"  Resource: {capability.ResourceIdentity}; MIME: {capability.MimeType ?? "unknown"}");
             }
 
+            // Show each named capability argument and its requirement.
             foreach (var argument in capability.Arguments)
             {
                 output.AppendLine($"  Argument {argument.Name}{(argument.Required ? " (required)" : string.Empty)}: {argument.Description}");
             }
 
+            // Include the input schema when the capability provides one.
             if (!string.IsNullOrWhiteSpace(capability.InputSchemaJson))
             {
                 output.AppendLine($"  Input schema: {capability.InputSchemaJson}");
             }
         }
 
+        // Mark external content as untrusted and retain truncation notices.
         foreach (var item in result.Content)
         {
             output.AppendLine($"[UNTRUSTED MCP {item.Label}; {item.MimeType ?? "text"}{(item.IsTruncated ? "; truncated" : string.Empty)}]");
             output.AppendLine(item.Text);
         }
 
+        // Retain an overall truncation notice when no item carries one.
         if (result.IsTruncated && result.Content.All(item => !item.IsTruncated))
         {
             output.AppendLine("[UNTRUSTED MCP content truncated by host bounds]");
         }
 
+        // Keep diagnostic outcomes separate from external content.
         foreach (var check in result.Diagnostics)
         {
             output.AppendLine(
@@ -3322,6 +3977,7 @@ public sealed partial class InteractionCoordinator
                 + (check.DurationMilliseconds is null ? string.Empty : $" ({check.DurationMilliseconds} ms)"));
         }
 
+        // Return the combined host metadata and marked external content.
         return output.ToString();
     }
 
@@ -3331,21 +3987,28 @@ public sealed partial class InteractionCoordinator
         string commandText,
         CancellationToken cancellationToken)
     {
+        // Split the hook action from its optional identity.
         var arguments = commandText.Length == 6 ? string.Empty : commandText[6..].Trim();
         var parts = arguments.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var action = parts.Length == 0 ? "list" : parts[0].ToLowerInvariant();
         var id = parts.Length == 2 ? parts[1] : null;
+
+        // Handle hook operations within the interactive error boundary.
         try
         {
+            // List configured hooks without requiring an exact hook identity.
             if (action == "list")
             {
                 var handlers = await controller.ListHooksAsync(cancellationToken);
+
+                // Use hook toggles when the catalog and surface support them.
                 if (handlers.Count > 0 && _surface.Surface is IInteractionToggleSurface toggles)
                 {
                     await ManageHookTogglesAsync(controller, toggles, handlers, cancellationToken);
                     return;
                 }
 
+                // Show a text catalog when hook toggles are not available.
                 var output = handlers.Count == 0
                     ? "No lifecycle hooks are configured.\n"
                     : string.Join(
@@ -3358,6 +4021,7 @@ public sealed partial class InteractionCoordinator
                 return;
             }
 
+            // Show retained audit records for the optional hook identity.
             if (action == "audit")
             {
                 HookHandlerId? handlerId = string.IsNullOrWhiteSpace(id) ? null : new HookHandlerId(id);
@@ -3377,6 +4041,7 @@ public sealed partial class InteractionCoordinator
                 return;
             }
 
+            // Require a hook identity for operations other than list and audit.
             if (string.IsNullOrWhiteSpace(id))
             {
                 await _surface.WriteAsync(
@@ -3386,16 +4051,21 @@ public sealed partial class InteractionCoordinator
                 return;
             }
 
+            // Inspect the exact hook before applying a management action.
             var selectedId = new HookHandlerId(id);
             var descriptor = await controller.InspectHookAsync(selectedId, cancellationToken);
+
+            // Stop when the selected hook cannot be found.
             if (descriptor is null)
             {
                 await _surface.WriteAsync($"Hook '{id}' was not found.\n", PresentationTextRole.Error, cancellationToken);
                 return;
             }
 
+            // Dispatch the requested action against the inspected hook identity.
             switch (action)
             {
+                // Show the inspected hook's identity, scope, target, and digest.
                 case "inspect":
                     await _surface.WriteAsync(
                         $"Hook: {descriptor.Identity.Id.Value}@{descriptor.Identity.Version}\n"
@@ -3405,7 +4075,11 @@ public sealed partial class InteractionCoordinator
                         PresentationTextRole.Status,
                         cancellationToken);
                     break;
+
+                // Change the inspected hook's enabled state.
                 case "enable":
+
+                // Use the same state-change path for disabling a hook.
                 case "disable":
                     var enabled = action == "enable";
                     var changed = await controller.SetHookEnabledAsync(selectedId, enabled, cancellationToken);
@@ -3414,6 +4088,8 @@ public sealed partial class InteractionCoordinator
                         changed ? PresentationTextRole.Status : PresentationTextRole.Error,
                         cancellationToken);
                     break;
+
+                // Run the hook's explicit test operation and report its audit count.
                 case "test":
                     var result = await controller.TestHookAsync(
                         selectedId,
@@ -3424,7 +4100,11 @@ public sealed partial class InteractionCoordinator
                         PresentationTextRole.Status,
                         cancellationToken);
                     break;
+
+                // Approve the exact inspected repository hook configuration.
                 case "approve":
+
+                    // Limit approval to a repository-scoped hook in an open repository.
                     if (descriptor.Scope != HookHandlerScope.Repository || repositoryIdentity is null)
                     {
                         await _surface.WriteAsync(
@@ -3434,6 +4114,7 @@ public sealed partial class InteractionCoordinator
                         break;
                     }
 
+                    // Bind approval to the inspected hook version and configuration digest.
                     var approved = await controller.ApproveRepositoryHookAsync(
                         new HookRepositoryApproval
                         {
@@ -3450,21 +4131,30 @@ public sealed partial class InteractionCoordinator
                         approved ? PresentationTextRole.Status : PresentationTextRole.Error,
                         cancellationToken);
                     break;
+
+                // Revoke a repository-scoped hook approval.
                 case "revoke":
+
+                    // Require a repository identity before revoking hook approval.
                     if (repositoryIdentity is null)
                     {
                         await _surface.WriteAsync("Revocation requires an open repository.\n", PresentationTextRole.Error, cancellationToken);
                         break;
                     }
 
+                    // Revoke approval for the exact repository and hook pair.
                     _ = await controller.RevokeRepositoryHookAsync(repositoryIdentity, selectedId, cancellationToken);
                     await _surface.WriteAsync($"Hook '{id}' approval revoked.\n", PresentationTextRole.Status, cancellationToken);
                     break;
+
+                // Report hook actions that are not supported.
                 default:
                     await _surface.WriteAsync("Unknown /hooks action. Enter /help for commands.\n", PresentationTextRole.Error, cancellationToken);
                     break;
             }
         }
+
+        // Report lifecycle-hook failures without ending the command loop.
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await _surface.WriteAsync(
@@ -3476,26 +4166,34 @@ public sealed partial class InteractionCoordinator
 
     private async Task HandleToolStatisticsCommandAsync(SessionId sessionId, string? repositoryPath, string argument, CancellationToken cancellationToken)
     {
+        // Reject arguments other than the optional reset operation.
         if (argument.Length > 0 && !string.Equals(argument, "reset", StringComparison.OrdinalIgnoreCase))
         {
             await _surface.WriteAsync("Usage: /toolstats [reset]\n", PresentationTextRole.Warning, cancellationToken);
             return;
         }
 
+        // Require an open repository for statistics queries.
         if (string.IsNullOrWhiteSpace(repositoryPath))
         {
             await _surface.WriteAsync("Tool statistics require an open repository.\n", PresentationTextRole.Error, cancellationToken);
             return;
         }
 
+        // Bind statistics access to the opened repository identity.
         var identity = RepositoryIdentity.Create(repositoryPath);
+
+        // Read or reset statistics through the shared presenter path.
         try
         {
+            // Reset statistics only for the validated reset argument.
             if (argument.Length > 0)
             {
                 var refreshed = await _presenter.ResetToolStatisticsAsync(sessionId, identity, cancellationToken);
                 await _surface.WriteAsync("Tool statistics reset committed. Later completions can appear below.\n" + ToolStatisticsFormatter.Format(refreshed), PresentationTextRole.Status, cancellationToken);
             }
+
+            // Use the dedicated statistics view when it is available.
             else if (_surface.Surface is IToolStatisticsSurface statisticsSurface)
             {
                 await statisticsSurface.ShowToolStatisticsAsync(
@@ -3503,12 +4201,16 @@ public sealed partial class InteractionCoordinator
                     token => _presenter.ResetToolStatisticsAsync(sessionId, identity, token),
                     cancellationToken);
             }
+
+            // Show a text snapshot when the surface has no statistics view.
             else
             {
                 var snapshot = await _presenter.ListToolStatisticsAsync(sessionId, identity, cancellationToken);
                 await _surface.WriteAsync(ToolStatisticsFormatter.Format(snapshot), PresentationTextRole.Status, cancellationToken);
             }
         }
+
+        // Report failures without claiming a successful reset or exact snapshot.
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await _surface.WriteAsync($"Tool statistics request failed; no successful reset or exact snapshot is confirmed: {exception.Message}\n", PresentationTextRole.Error, cancellationToken);
@@ -3521,6 +4223,7 @@ public sealed partial class InteractionCoordinator
         string commandText,
         CancellationToken cancellationToken)
     {
+        // Require an open repository before accessing its memories.
         if (string.IsNullOrWhiteSpace(repositoryPath))
         {
             await _surface.WriteAsync(
@@ -3530,29 +4233,38 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Parse the repository-scoped memory operation before dispatch.
         var repositoryIdentity = RepositoryIdentity.Create(repositoryPath);
         var argument = commandText.Length == 7 ? "list" : commandText[7..].Trim();
         var separator = argument.IndexOf(' ');
         var operation = separator < 0 ? argument : argument[..separator];
         var remainder = separator < 0 ? string.Empty : argument[(separator + 1)..].Trim();
+
+        // Keep memory operation failures inside the interactive command boundary.
         try
         {
+            // Route the validated repository-scoped memory operation.
             switch (operation.ToLowerInvariant())
             {
+                // Delegate automatic-history commands to the existing handler.
                 case "automatic":
                     await HandleAutomaticHistoryCommandAsync(repositoryIdentity, remainder, cancellationToken);
                     return;
 
+                // Add a repository memory after parsing its metadata options.
                 case "remember":
                     var rememberText = remainder.StartsWith("repo ", StringComparison.OrdinalIgnoreCase)
                         ? remainder[5..].Trim()
                         : remainder;
                     var rememberOptions = ParseMemoryWriteOptions(rememberText);
+
+                    // Reject update-only revision checks on new memories.
                     if (rememberOptions.ExpectedRevision is not null)
                     {
                         throw new ArgumentException("expected-revision is valid only for update.");
                     }
 
+                    // Submit the memory with explicit metadata and distinctness confirmations.
                     var remembered = await _presenter.RememberRepositoryMemoryAsync(
                         new RememberRepositoryMemoryCommand(sessionId, repositoryIdentity, rememberOptions.Text, rememberOptions.MemoryType)
                         {
@@ -3561,6 +4273,8 @@ public sealed partial class InteractionCoordinator
                             ConfirmDistinctFrom = rememberOptions.Confirmations,
                         },
                         cancellationToken);
+
+                    // Show related revisions and require an explicit reconciliation choice.
                     if (remembered.Outcome == "reconciliationRequired")
                     {
                         var candidates = string.Concat(remembered.Entries.Take(20).Select(item =>
@@ -3574,12 +4288,15 @@ public sealed partial class InteractionCoordinator
                         return;
                     }
 
+                    // Report the memory write outcome without treating reconciliation as success.
                     await _surface.WriteAsync(
                         remembered.Outcome == "added"
                             ? $"Remembered repository memory {remembered.Id?.Value:D}.\n"
                             : $"Repository memory {remembered.Outcome}: {remembered.Id}.\n",
                         remembered.Entry is null ? PresentationTextRole.Warning : PresentationTextRole.Status,
                         cancellationToken);
+
+                    // Check preference volume only after a new entry is added.
                     if (remembered.Outcome == "added")
                     {
                         await WriteStandingPreferenceWarningAsync(sessionId, repositoryIdentity, cancellationToken);
@@ -3587,20 +4304,27 @@ public sealed partial class InteractionCoordinator
 
                     return;
 
+                // Show the current repository memories and optional management controls.
                 case "list":
+
+                    // Reject retired category and validity filters.
                     if (remainder.Length > 0 && !string.Equals(remainder, "repo", StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException("Memory category and validity filters have been retired. Use /memory list.");
                     }
 
+                    // Read the current repository memory snapshot before choosing a view.
                     var listed = await _presenter.ListRepositoryMemoryAsync(
                         sessionId,
                         repositoryIdentity,
                         cancellationToken);
+
+                    // Use the memory manager with refresh and edit callbacks when supported.
                     if (_surface.Surface is IRepositoryMemoryListSurface memorySurface)
                     {
                         async Task<RepositoryMemoryListSnapshot> RefreshMemoriesAsync(CancellationToken token)
                         {
+                            // Reload managed memories, warnings, and optional automatic history.
                             var refreshed = await _presenter.ListRepositoryMemoryAsync(sessionId, repositoryIdentity, token);
                             return new RepositoryMemoryListSnapshot(
                                 refreshed.Entries.Select(entry => new RepositoryMemoryListItem(entry.Id, entry.Text, entry.Origin, entry.MemoryType, entry.Ownership) { Revision = entry.Revision }).ToArray(),
@@ -3610,20 +4334,25 @@ public sealed partial class InteractionCoordinator
                             };
                         }
 
+                        // Keep automatic-history cleanup on the shared history service.
                         async Task<RepositoryMemoryListSnapshot> ClearAutomaticHistoryAsync(CancellationToken token)
                         {
+                            // Clear confirmed automatic history and refresh the memory view.
                             var operations = _automaticMemoryHistory ?? throw new InvalidOperationException("Automatic history is not available.");
                             await operations.ClearAsync(repositoryIdentity, confirmed: true, cancellationToken: token);
                             return await RefreshMemoriesAsync(token);
                         }
 
+                        // Keep automatic-summary edits on the shared history service.
                         async Task<AutomaticMemoryHistorySnapshot> ChangeAutomaticSummaryAsync(AutomaticTurnSummary entry, string? text, AutomaticHistoryCursor? cursor, CancellationToken token)
                         {
+                            // Change one automatic summary and reload its current page.
                             var operations = _automaticMemoryHistory ?? throw new InvalidOperationException("Automatic history is not available.");
                             await operations.ChangeAsync(repositoryIdentity, entry, text, token);
                             return await operations.LoadAsync(repositoryIdentity, cursor, token);
                         }
 
+                        // Bind memory editing and optional automatic-history controls to the surface.
                         Func<CancellationToken, Task<RepositoryMemoryListSnapshot>>? clearHistory = _automaticMemoryHistory is null ? null : ClearAutomaticHistoryAsync;
                         await memorySurface.ManageRepositoryMemoriesAsync(
                             new RepositoryMemoryListSnapshot(
@@ -3634,10 +4363,13 @@ public sealed partial class InteractionCoordinator
                             },
                             async (item, text, token) =>
                             {
+                                // Delete the selected entry when no replacement text is supplied.
                                 if (text is null)
                                 {
                                     await _presenter.ForgetRepositoryMemoryAsync(sessionId, repositoryIdentity, item.Id, token);
                                 }
+
+                                // Update only the revision displayed by the memory manager.
                                 else
                                 {
                                     await _presenter.UpdateRepositoryMemoryAsync(
@@ -3645,13 +4377,17 @@ public sealed partial class InteractionCoordinator
                                         token);
                                 }
 
+                                // Reload the list after deletion or revision-checked update.
                                 return await RefreshMemoriesAsync(token);
                             },
                             async (type, ownership, text, token) =>
                             {
+                                // Add a memory with the type and ownership selected in the manager.
                                 var result = await _presenter.RememberRepositoryMemoryAsync(
                                     new RememberRepositoryMemoryCommand(sessionId, repositoryIdentity, text, type) { Ownership = ownership },
                                     token);
+
+                                // Keep unresolved reconciliation or write failures visible to the user.
                                 if (result.Outcome is not ("added" or "duplicate"))
                                 {
                                     throw new InvalidOperationException(result.Outcome == "reconciliationRequired"
@@ -3659,6 +4395,7 @@ public sealed partial class InteractionCoordinator
                                         : $"Memory was not added: {result.Outcome}.");
                                 }
 
+                                // Reload the displayed list after the accepted memory write.
                                 return await RefreshMemoriesAsync(token);
                             },
                             clearHistory,
@@ -3666,6 +4403,8 @@ public sealed partial class InteractionCoordinator
                             _automaticMemoryHistory is null ? null : ChangeAutomaticSummaryAsync,
                             cancellationToken);
                     }
+
+                    // Use text output when the surface has no memory manager.
                     else
                     {
                         await _surface.WriteAsync(
@@ -3676,7 +4415,10 @@ public sealed partial class InteractionCoordinator
 
                     return;
 
+                // Show one retained memory entry without changing it.
                 case "inspect":
+
+                    // Require an exact memory identity for inspection.
                     if (!TryParseRepositoryMemoryId(remainder, out var inspectId))
                     {
                         await _surface.WriteAsync(
@@ -3686,6 +4428,7 @@ public sealed partial class InteractionCoordinator
                         return;
                     }
 
+                    // Read and display the selected memory without changing it.
                     var inspected = await _presenter.InspectRepositoryMemoryAsync(
                         sessionId,
                         repositoryIdentity,
@@ -3697,20 +4440,29 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Replace text or metadata with an optional revision check.
                 case "update":
+
+                // Use the update path for the supersede alias.
                 case "supersede":
                     var supersedeSeparator = remainder.IndexOf(' ');
+
+                    // Require a memory identity followed by replacement text or options.
                     if (supersedeSeparator < 0 || !TryParseRepositoryMemoryId(remainder[..supersedeSeparator], out var supersedeId))
                     {
                         throw new ArgumentException("Use /memory update <id> [--expected-revision <revision>] [--type standingPreference|situational] <text>.");
                     }
 
+                    // Parse replacement text and optional metadata for the selected entry.
                     var replacementOptions = ParseMemoryWriteOptions(remainder[(supersedeSeparator + 1)..].Trim());
+
+                    // Reject add-only distinctness confirmations on updates.
                     if (replacementOptions.Confirmations.Count > 0)
                     {
                         throw new ArgumentException("Distinctness confirmation is valid only for remember.");
                     }
 
+                    // Update the exact memory with the supplied revision and metadata.
                     var replacement = await _presenter.UpdateRepositoryMemoryAsync(
                         new UpdateRepositoryMemoryCommand(sessionId, repositoryIdentity, supersedeId, replacementOptions.Text, replacementOptions.MemoryType)
                         {
@@ -3723,6 +4475,8 @@ public sealed partial class InteractionCoordinator
                         $"Updated repository memory {replacement.Id.Value:D}.\n",
                         PresentationTextRole.Status,
                         cancellationToken);
+
+                    // Check preference volume after changing an entry to a standing preference.
                     if (replacementOptions.MemoryType == RepositoryMemoryType.StandingPreference)
                     {
                         await WriteStandingPreferenceWarningAsync(sessionId, repositoryIdentity, cancellationToken);
@@ -3730,7 +4484,10 @@ public sealed partial class InteractionCoordinator
 
                     return;
 
+                // Delete one memory by its exact identity.
                 case "forget":
+
+                    // Require an exact memory identity before deletion.
                     if (!TryParseRepositoryMemoryId(remainder, out var forgetId))
                     {
                         await _surface.WriteAsync(
@@ -3740,6 +4497,7 @@ public sealed partial class InteractionCoordinator
                         return;
                     }
 
+                    // Delete the validated memory identity and report whether it existed.
                     var forgotten = await _presenter.ForgetRepositoryMemoryAsync(
                         sessionId,
                         repositoryIdentity,
@@ -3751,9 +4509,11 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Explain the replacement workflow for retired memory validation.
                 case "validate":
                     throw new InvalidOperationException("Memory validation has been retired. Use /memory inspect <id> and /memory update <id> <text> to correct an entry.");
 
+                // Show supported repository-memory command syntax.
                 default:
                     await _surface.WriteAsync(
                         "Usage: /memory [remember [--type standingPreference|situational] <text>|list|inspect <id>|update <id> [--type standingPreference|situational] <text>|forget <id>]\n",
@@ -3762,6 +4522,8 @@ public sealed partial class InteractionCoordinator
                     return;
             }
         }
+
+        // Report memory command failures while preserving cancellation.
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await _surface.WriteAsync(
@@ -3776,26 +4538,35 @@ public sealed partial class InteractionCoordinator
         string commandText,
         CancellationToken cancellationToken)
     {
+        // Require an active session before reading or changing context state.
         if (controller.SessionId is not { } sessionId)
         {
             await _surface.WriteAsync("No active session.\n", PresentationTextRole.Status, cancellationToken);
             return;
         }
 
+        // Select frozen usage, inspection, or conversation mode management.
         var argument = commandText.Length == 8 ? "mode" : commandText[8..].Trim();
+
+        // Show the frozen request usage for the selected session.
         if (string.Equals(argument, "map", StringComparison.OrdinalIgnoreCase))
         {
             var inspection = await _presenter.GetContextInspectionAsync(controller.LatestRunId ?? default, sessionId, cancellationToken);
             var usage = inspection?.RequestUsage;
+
+            // Attach the captured model's display name without changing accounting.
             if (usage is not null && _modelCatalog?.Profiles.FirstOrDefault(profile => profile.Id == usage.ModelProfileId) is { } capturedProfile)
             {
                 usage = usage with { ModelName = capturedProfile.Name };
             }
 
+            // Use the dedicated usage view when it is available.
             if (_surface.Surface is IContextUsageSurface contextSurface)
             {
                 await contextSurface.ShowContextUsageAsync(usage, cancellationToken);
             }
+
+            // Use text output when the surface has no context usage view.
             else
             {
                 await _surface.WriteAsync(ContextUsageFormatter.Format(usage), PresentationTextRole.Status, cancellationToken);
@@ -3804,6 +4575,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Show the current session conversation mode.
         if (string.Equals(argument, "mode", StringComparison.OrdinalIgnoreCase))
         {
             var state = await _presenter.GetConversationStateAsync(
@@ -3816,9 +4588,12 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Apply an explicit conversation mode for the next turn.
         if (argument.StartsWith("mode ", StringComparison.OrdinalIgnoreCase))
         {
             var value = argument[5..].Trim();
+
+            // Reject unknown modes before changing session state.
             if (!TryParseConversationMode(value, out var mode))
             {
                 await _surface.WriteAsync(
@@ -3828,6 +4603,7 @@ public sealed partial class InteractionCoordinator
                 return;
             }
 
+            // Apply the validated mode to session state and report its effect.
             var changed = await _presenter.SetConversationModeAsync(
                 sessionId,
                 mode,
@@ -3841,23 +4617,29 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Show context accounting and inclusion reasons for the latest run.
         if (string.Equals(argument, "inspect", StringComparison.OrdinalIgnoreCase))
         {
+            // Require a retained run identity for inspection.
             if (controller.LatestRunId is not { } runId)
             {
                 await _surface.WriteAsync("No run context is available to inspect.\n", PresentationTextRole.Status, cancellationToken);
                 return;
             }
 
+            // Load the latest run's retained context inspection.
             var inspection = await _presenter.GetContextInspectionAsync(
                 runId,
                 cancellationToken);
+
+            // Stop when the latest run has no retained inspection.
             if (inspection is null)
             {
                 await _surface.WriteAsync("No context inspection is available for the latest run.\n", PresentationTextRole.Status, cancellationToken);
                 return;
             }
 
+            // Combine retained context accounting and inclusion reasons for display.
             var activeTurnOutput = FormatActiveTurnInspection(inspection.ActiveTurnCompaction);
             var output = $"Context logical {inspection.LogicalTokens}, wire "
                 + $"{inspection.WireInputTokens}/{inspection.TokenBudget} tokens; "
@@ -3879,6 +4661,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Explain the retired compaction command instead of changing history.
         if (string.Equals(argument, "compact", StringComparison.OrdinalIgnoreCase))
         {
             await _surface.WriteAsync(
@@ -3888,6 +4671,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Show usage for context arguments that did not match an operation.
         await _surface.WriteAsync(
             "Usage: /context [mode [conversation-aware|governed-memory|stateless]|inspect|map|compact (retired)]\n",
             PresentationTextRole.Warning,
@@ -3901,29 +4685,38 @@ public sealed partial class InteractionCoordinator
         string commandText,
         CancellationToken cancellationToken)
     {
+        // Separate the skill operation from selector or invocation arguments.
         var arguments = commandText.Length == 7 ? string.Empty : commandText[7..].Trim();
         string operation;
         string remainder;
         var separator = arguments.IndexOf(' ');
+
+        // Use the whole argument as the operation when no separator is present.
         if (separator < 0)
         {
             operation = string.IsNullOrWhiteSpace(arguments) ? "manage" : arguments;
             remainder = string.Empty;
         }
+
+        // Preserve the remaining text as selector or invocation arguments.
         else
         {
             operation = arguments[..separator];
             remainder = arguments[(separator + 1)..].Trim();
         }
 
+        // Keep skill management failures inside the interactive command boundary.
         try
         {
+            // Dispatch the parsed skill operation through the controller.
             switch (operation.ToLowerInvariant())
             {
+                // Open the shared interactive skill manager.
                 case "manage":
                     await ManageSkillsAsync(controller, cancellationToken);
                     return;
 
+                // List matching candidates with distinct selectors and verification state.
                 case "list":
                     var candidates = await controller.ListSkillsAsync(
                         new SkillCatalogQuery
@@ -3935,6 +4728,7 @@ public sealed partial class InteractionCoordinator
                         ? "No skills matched.\n"
                         : string.Concat(candidates.Select(candidate =>
                         {
+                            // Keep native and Claude selectors distinct in the catalog listing.
                             var claude = candidate.Provenance.Source.StartsWith(
                                 "claude:",
                                 StringComparison.Ordinal);
@@ -3948,6 +4742,7 @@ public sealed partial class InteractionCoordinator
                     await _surface.WriteAsync(listing, PresentationTextRole.Status, cancellationToken);
                     return;
 
+                // Refresh discovery and report native and Claude candidate counts.
                 case "refresh":
                     var refreshed = await controller.RefreshSkillsAsync(cancellationToken);
                     var claudeCount = refreshed.Candidates.Count(candidate =>
@@ -3960,7 +4755,10 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Show package details and session-specific compatibility.
                 case "inspect":
+
+                // Use the inspection path to show package provenance.
                 case "provenance":
                     var inspectSelector = RequireSkillArgument(remainder);
                     var inspected = await controller.GetSkillAsync(
@@ -3980,6 +4778,7 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Install the archive with its explicit provenance source.
                 case "install":
                     (var archivePath, var source) = ParseSkillInstall(remainder);
                     var installed = await controller.InstallSkillAsync(
@@ -3992,6 +4791,7 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Remove the selected installed package.
                 case "uninstall":
                     var removed = await controller.UninstallSkillAsync(
                         RequireSkillArgument(remainder),
@@ -4002,6 +4802,7 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Verify the selected package and show its verification state.
                 case "verify":
                     var verified = await controller.VerifySkillAsync(
                         RequireSkillArgument(remainder),
@@ -4015,7 +4816,10 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Change the selected skill's enabled state.
                 case "enable":
+
+                // Use the same state-change path for disabling a skill.
                 case "disable":
                     var changed = await controller.SetSkillEnabledAsync(
                         RequireSkillArgument(remainder),
@@ -4027,6 +4831,7 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Retain the selected package identity and digest as a pin.
                 case "pin":
                     var pinned = await controller.PinSkillAsync(
                         RequireSkillArgument(remainder),
@@ -4038,6 +4843,7 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Invoke the selected skill through the cancellable controller path.
                 case "use":
                     (var selector, var input) = ParseSkillUse(remainder);
                     var invocationId = SkillInvocationId.New();
@@ -4057,11 +4863,14 @@ public sealed partial class InteractionCoordinator
                             },
                             token),
                         cancellationToken);
+
+                    // Stop when the cancellable invocation has no result to show.
                     if (invoked is null)
                     {
                         return;
                     }
 
+                    // Distinguish a failed invocation from other retained outcomes.
                     var invocationRole = invoked.Status == SkillInvocationStatus.Failed
                         ? PresentationTextRole.Warning
                         : PresentationTextRole.Status;
@@ -4071,11 +4880,14 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Continue a skill with an explicit host-result payload.
                 case "continue":
                     (var continueId, var hostResult) = ParseSkillContinuation(remainder);
                     var continued = await RunCancellableSkillOperationAsync(
                         token => controller.ContinueSkillAsync(continueId, hostResult, token),
                         cancellationToken);
+
+                    // Stop when the continuation has no result to show.
                     if (continued is null)
                     {
                         return;
@@ -4087,15 +4899,21 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Resume a retained skill invocation by identity.
                 case "resume":
+
+                    // Require an exact invocation identity before resuming.
                     if (!Guid.TryParse(remainder, out var resumeId))
                     {
                         throw new ArgumentException("Skill resume requires an invocation GUID.");
                     }
 
+                    // Resume through the shared cancellable skill path.
                     var resumed = await RunCancellableSkillOperationAsync(
                         token => controller.ResumeSkillAsync(new SkillInvocationId(resumeId), token),
                         cancellationToken);
+
+                    // Stop when the resumable operation has no result to show.
                     if (resumed is null)
                     {
                         return;
@@ -4107,12 +4925,16 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Show the retained checkpoint for an exact invocation.
                 case "status":
+
+                    // Require an exact invocation identity for status lookup.
                     if (!Guid.TryParse(remainder, out var statusId))
                     {
                         throw new ArgumentException("Skill status requires an invocation GUID.");
                     }
 
+                    // Read the retained checkpoint for the validated invocation.
                     var checkpoint = await controller.GetSkillInvocationAsync(
                         new SkillInvocationId(statusId),
                         cancellationToken);
@@ -4126,7 +4948,10 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Request cancellation for an exact skill invocation.
                 case "cancel":
+
+                    // Require an exact invocation identity for cancellation.
                     if (!Guid.TryParse(remainder, out var cancelId))
                     {
                         throw new ArgumentException("Skill cancellation requires an invocation GUID.");
@@ -4141,6 +4966,7 @@ public sealed partial class InteractionCoordinator
                         cancellationToken);
                     return;
 
+                // Show supported skill operations when the verb is unknown.
                 default:
                     await _surface.WriteAsync(
                         "Usage: /skills [list [text]|refresh|inspect <selector>|provenance <selector>|"
@@ -4152,6 +4978,8 @@ public sealed partial class InteractionCoordinator
                     return;
             }
         }
+
+        // Report skill command failures without suppressing cancellation.
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await _surface.WriteAsync(
@@ -4163,7 +4991,10 @@ public sealed partial class InteractionCoordinator
 
     private ClaudeSkillCandidate ResolveClaudeSkill(string selector)
     {
+        // Split the Claude selector before checking its scope and name.
         var parts = selector.Split(':', 3, StringSplitOptions.TrimEntries);
+
+        // Require a complete Claude selector and an available catalog.
         if (parts.Length != 3
             || !Enum.TryParse(parts[1], true, out SkillScope scope)
             || _claudeSkills is null)
@@ -4173,6 +5004,7 @@ public sealed partial class InteractionCoordinator
                 nameof(selector));
         }
 
+        // Resolve the exact scope and name from the Claude catalog.
         return _claudeSkills.Candidates.SingleOrDefault(candidate =>
                 candidate.Identity.Scope == scope
                 && string.Equals(candidate.Identity.Name, parts[2], StringComparison.Ordinal))
@@ -4181,6 +5013,7 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatClaudeCompatibility(ClaudeSkillCandidate candidate)
     {
+        // Summarize available tools, unavailable tools, and restrictions.
         var mapped = candidate.MappedTools.Count == 0
             ? "none"
             : string.Join(", ", candidate.MappedTools);
@@ -4190,6 +5023,8 @@ public sealed partial class InteractionCoordinator
         var reasons = candidate.ReasonCodes.Count == 0
             ? "none"
             : string.Join(", ", candidate.ReasonCodes);
+
+        // Present compatibility facts without invoking the candidate.
         return $"  Claude contract: {candidate.Version}\n"
             + $"  Claude compatibility: {candidate.Status}\n"
             + $"  mapped tools: {mapped}\n"
@@ -4199,6 +5034,7 @@ public sealed partial class InteractionCoordinator
 
     private static string RequireSkillArgument(string argument)
     {
+        // Reject an omitted selector instead of choosing a skill implicitly.
         return string.IsNullOrWhiteSpace(argument)
             ? throw new ArgumentException("The skill command requires an explicit selector.")
             : argument;
@@ -4206,31 +5042,42 @@ public sealed partial class InteractionCoordinator
 
     private static (string ArchivePath, string Source) ParseSkillInstall(string arguments)
     {
+        // Split the provenance source from a path that can contain spaces.
         var separator = arguments.LastIndexOf(' ');
+
+        // Require an archive path followed by a provenance source.
         if (separator < 1 || separator == arguments.Length - 1)
         {
             throw new ArgumentException(
                 "Skill install requires an archive path followed by a provenance source.");
         }
 
+        // Return the archive path separately from its provenance source.
         return (arguments[..separator].Trim().Trim('"'), arguments[(separator + 1)..].Trim());
     }
 
     private static (string Selector, string InputJson) ParseSkillUse(string arguments)
     {
+        // Locate the boundary between selector and invocation input.
         var separator = arguments.IndexOf(' ');
+
+        // Require a selector followed by nonempty JSON input.
         if (separator < 1 || separator == arguments.Length - 1)
         {
             throw new ArgumentException("Skill use requires an explicit selector and JSON input.");
         }
 
+        // Preserve selector identity and the remaining JSON payload.
         return (arguments[..separator], arguments[(separator + 1)..].Trim());
     }
 
     private static (SkillInvocationId InvocationId, string HostResultJson) ParseSkillContinuation(
         string arguments)
     {
+        // Locate the boundary between invocation identity and host-result JSON.
         var separator = arguments.IndexOf(' ');
+
+        // Require both an invocation GUID and host-result JSON.
         if (separator < 1
             || separator == arguments.Length - 1
             || !Guid.TryParse(arguments[..separator], out var invocationId))
@@ -4239,6 +5086,7 @@ public sealed partial class InteractionCoordinator
                 "Skill continuation requires an invocation GUID and host-result JSON.");
         }
 
+        // Retain the validated invocation identity and host-result payload.
         return (new SkillInvocationId(invocationId), arguments[(separator + 1)..].Trim());
     }
 
@@ -4247,6 +5095,7 @@ public sealed partial class InteractionCoordinator
         RepositoryTrustLevel trust,
         string selector)
     {
+        // Create host-owned input for compatibility checks without running the skill.
         return new SkillInvocationRequest
         {
             InvocationId = SkillInvocationId.New(),
@@ -4264,13 +5113,18 @@ public sealed partial class InteractionCoordinator
         SkillCatalogCandidate candidate,
         SkillCompatibilityResult? compatibility = null)
     {
+        // Build requirement and compatibility details without invoking the skill.
         var requirements = $"  tools={string.Join(',', candidate.Metadata.Requirements.RequiredTools)}; "
             + $"trust={candidate.Metadata.Requirements.MinimumTrust}; "
             + $"models={string.Join(',', candidate.Metadata.Requirements.Model.Workloads)}\n";
+
+        // Include compatibility details only when a check result was supplied.
         var compatibilityText = compatibility is null
             ? string.Empty
             : $"  compatible={compatibility.IsCompatible}; denials="
                 + $"{string.Join(',', compatibility.DenialReasons)}\n";
+
+        // Combine package identity, provenance, verification, and compatibility for display.
         return $"{candidate.Provenance.Scope}:{candidate.Metadata.SkillId.Value}"
             + $"@{candidate.Metadata.Version}\n"
             + $"  {candidate.Metadata.DisplayName}: {candidate.Metadata.Description}\n"
@@ -4284,16 +5138,21 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatSkillInvocation(SkillInvocationResult result)
     {
+        // Format retained skill output and proposed host actions.
         var response = InteractionPresentationFormatter.FormatSkillOutput(result);
         var output = string.IsNullOrWhiteSpace(response)
             ? string.Empty
             : $"\n{response}";
+
+        // List proposed host actions separately from the skill's response text.
         var actions = result.HostActions.Count == 0
             ? string.Empty
             : "\n" + string.Join(
                 "\n",
                 result.HostActions.Select(item =>
                     $"  proposed {item.Kind} ({item.StepId}): {item.PayloadJson}"));
+
+        // Show the invocation state and next action with the retained output.
         return $"Skill invocation {result.InvocationId.Value:D}: {result.Status}; "
             + $"{result.Package.SkillId.Value}@{result.Package.Version}; "
             + $"{result.Reason}; next={result.Checkpoint.NextAction}{actions}{output}\n";
@@ -4306,8 +5165,11 @@ public sealed partial class InteractionCoordinator
         string commandText,
         CancellationToken cancellationToken)
     {
+        // Split the agent command into action and identity arguments.
         var arguments = commandText[7..]
             .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        // Show the session summary when no delegation action is supplied.
         if (arguments.Length == 0)
         {
             await _surface.WriteAsync(
@@ -4317,13 +5179,17 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Route package management before interpreting delegation identifiers.
         var verb = arguments[0].ToLowerInvariant();
+
+        // Dispatch package actions before parsing a delegation GUID.
         if (verb is "manage" or "verify" or "enable" or "disable")
         {
             await HandleAgentPackageCommandAsync(controller, verb, arguments, cancellationToken);
             return;
         }
 
+        // Require an exact delegation identity for inspection or cancellation.
         if (!Guid.TryParse(arguments[0], out var delegationValue))
         {
             await _surface.WriteAsync(
@@ -4333,7 +5199,10 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Bind following actions to the validated delegation identity.
         var delegationId = new DelegationId(delegationValue);
+
+        // Cancel the selected delegation when requested.
         if (arguments.Length >= 2 && string.Equals(arguments[1], "cancel", StringComparison.OrdinalIgnoreCase))
         {
             var cancelled = await controller.CancelDelegationAsync(delegationId, cancellationToken);
@@ -4344,6 +5213,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Cancel one child only when both exact identities are supplied.
         if (arguments.Length == 3
             && string.Equals(arguments[1], "cancel-child", StringComparison.OrdinalIgnoreCase)
             && Guid.TryParse(arguments[2], out var assignmentValue))
@@ -4359,15 +5229,19 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Inspect retained outcomes when no cancellation action was requested.
         var checkpoint = await controller.GetDelegationAsync(
             delegationId,
             cancellationToken);
+
+        // Report an unknown delegation without formatting an empty checkpoint.
         if (checkpoint is null)
         {
             await _surface.WriteAsync("Delegation was not found.\n", PresentationTextRole.Warning, cancellationToken);
             return;
         }
 
+        // Show retained child outcomes, usage, and model provenance.
         var output = $"Delegation {checkpoint.DelegationId.Value:D}: {checkpoint.Phase}; "
             + $"generation {checkpoint.Provenance.Generation}; next: {checkpoint.NextAction}\n"
             + string.Concat(checkpoint.ChildOutcomes.Select(outcome =>
@@ -4379,11 +5253,13 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatAgentModelSelection(AgentModelProvenance? selection)
     {
+        // Omit model details when no provenance was retained.
         if (selection is null)
         {
             return string.Empty;
         }
 
+        // Show the effective model identity and any fallback reason.
         return $"    model {selection.EffectiveProviderId}/{selection.EffectiveProfileId.Value:D}; "
             + $"reasoning {selection.EffectiveReasoningLevel}; source {selection.Source}\n"
             + (selection.FallbackReason is null ? string.Empty : $"    fallback: {selection.FallbackReason}\n");
@@ -4391,6 +5267,7 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatRepositoryMemorySnapshot(RepositoryMemoryReadSnapshot snapshot)
     {
+        // Format recalled memories together with recall warnings.
         var warnings = string.Concat(snapshot.Warnings.Select(warning => $"  warning: {warning}\n"));
         var items = snapshot.Entries.Count == 0
             ? "  no repository memory entries\n"
@@ -4414,9 +5291,13 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatRepositoryMemoryType(RepositoryMemoryType memoryType)
     {
+        // Use a readable label for the memory retention type.
         return memoryType switch
         {
+            // Identify memories retained as standing preferences.
             RepositoryMemoryType.StandingPreference => "standing preference",
+
+            // Use the situational label for other memory types.
             _ => "situational",
         };
     }
@@ -4426,6 +5307,7 @@ public sealed partial class InteractionCoordinator
         string repositoryIdentity,
         CancellationToken cancellationToken)
     {
+        // Check preference volume after a successful memory write.
         try
         {
             var snapshot = await _presenter.ListRepositoryMemoryAsync(
@@ -4435,6 +5317,8 @@ public sealed partial class InteractionCoordinator
             var count = snapshot.Entries.Count(entry => entry.MemoryType == RepositoryMemoryType.StandingPreference);
             var threshold = _standingPreferenceWarningThresholdProvider?.Invoke(repositoryIdentity)
                 ?? _standingPreferenceWarningThreshold;
+
+            // Warn when standing preferences exceed the configured threshold.
             if (count > threshold)
             {
                 await _surface.WriteAsync(
@@ -4443,10 +5327,14 @@ public sealed partial class InteractionCoordinator
                     cancellationToken);
             }
         }
+
+        // Preserve cancellation from the memory query.
         catch (OperationCanceledException)
         {
             throw;
         }
+
+        // Report unavailable preference counts without failing the memory command.
         catch (Exception)
         {
             await _surface.WriteAsync(
@@ -4458,25 +5346,31 @@ public sealed partial class InteractionCoordinator
 
     private static bool TryParseRepositoryMemoryId(string value, out RepositoryMemoryId memoryId)
     {
+        // Create a memory identity only from a valid GUID.
         if (Guid.TryParse(value, out var guid))
         {
             memoryId = new RepositoryMemoryId(guid);
             return true;
         }
 
+        // Clear the identity when GUID parsing fails.
         memoryId = default;
         return false;
     }
 
     private static MemoryWriteOptions ParseMemoryWriteOptions(string value)
     {
+        // Collect optional metadata without changing unspecified fields.
         RepositoryMemoryType? memoryType = null;
         ManagedRepositoryMemoryKind? kind = null;
         IReadOnlyList<string>? concepts = null;
         long? revision = null;
         var confirmations = new List<RepositoryMemoryInclusion>();
+
+        // Consume option pairs while preserving the remaining memory text.
         while (value.StartsWith("--", StringComparison.Ordinal))
         {
+            // Stop option parsing at the literal-text delimiter.
             if (value.StartsWith("-- ", StringComparison.Ordinal))
             {
                 value = value[3..];
@@ -4484,22 +5378,37 @@ public sealed partial class InteractionCoordinator
             }
 
             var split = value.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+
+            // Require both an option value and the remaining memory text.
             if (split.Length != 3)
             {
                 throw new ArgumentException("Memory options require a value followed by complete memory text. Use -- before literal option-like text.");
             }
 
+            // Apply the current option to its matching metadata field.
             switch (split[0])
             {
+                // Set the requested retention type.
                 case "--type":
+
+                    // Map the two supported memory-type values.
                     memoryType = split[1] switch
                     {
+                        // Select standing-preference retention explicitly.
                         "standingPreference" => RepositoryMemoryType.StandingPreference,
+
+                        // Select situational retention explicitly.
                         "situational" => RepositoryMemoryType.Situational,
+
+                        // Reject unrecognized memory-type values.
                         _ => throw new ArgumentException("Memory type is standingPreference or situational."),
                     };
                     break;
+
+                // Validate the requested memory classification.
                 case "--kind":
+
+                    // Admit only defined memory-kind values.
                     if (!Enum.TryParse<ManagedRepositoryMemoryKind>(split[1], true, out var parsedKind) || !Enum.IsDefined(parsedKind))
                     {
                         throw new ArgumentException("Memory kind is unspecified, constraint, decision, convention, requirement or finding.");
@@ -4507,10 +5416,16 @@ public sealed partial class InteractionCoordinator
 
                     kind = parsedKind;
                     break;
+
+                // Normalize concept labels or an explicit empty list.
                 case "--concepts":
                     concepts = MemoryConcepts.Normalize(split[1] == "[]" ? [] : split[1].Split(','));
                     break;
+
+                // Bind an update to the revision last inspected by the user.
                 case "--expected-revision":
+
+                    // Reject revision values that cannot identify a stored revision.
                     if (!long.TryParse(split[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedRevision) || parsedRevision <= 0)
                     {
                         throw new ArgumentException("Expected revision must be a positive integer.");
@@ -4518,8 +5433,12 @@ public sealed partial class InteractionCoordinator
 
                     revision = parsedRevision;
                     break;
+
+                // Record the exact related revision declared distinct by the user.
                 case "--confirm-distinct-from":
                     var parts = split[1].Split('@');
+
+                    // Require an exact memory identity and a positive revision.
                     if (parts.Length != 2 || !Guid.TryParse(parts[0], out var id) || id == Guid.Empty
                         || !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var confirmedRevision) || confirmedRevision <= 0)
                     {
@@ -4528,13 +5447,17 @@ public sealed partial class InteractionCoordinator
 
                     confirmations.Add(new RepositoryMemoryInclusion(new RepositoryMemoryId(id), confirmedRevision));
                     break;
+
+                // Reject unknown options instead of consuming memory text.
                 default:
                     throw new ArgumentException("Unknown memory option. Use -- before literal option-like text.");
             }
 
+            // Continue parsing from the unconsumed memory text.
             value = split[2].Trim();
         }
 
+        // Require memory text after consuming all metadata options.
         ArgumentException.ThrowIfNullOrWhiteSpace(value);
         return new MemoryWriteOptions(value, memoryType, kind, concepts, revision, confirmations);
     }
@@ -4549,11 +5472,19 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatConversationMode(ConversationContextMode mode)
     {
+        // Convert conversation modes to their command-line names.
         return mode switch
         {
+            // Name the mode that includes conversation history.
             ConversationContextMode.ConversationAware => "conversation-aware",
+
+            // Name the mode restricted to governed memory.
             ConversationContextMode.GovernedMemoryOnly => "governed-memory",
+
+            // Name the mode that omits retained context.
             ConversationContextMode.Stateless => "stateless",
+
+            // Preserve a readable name for other enum values.
             _ => mode.ToString(),
         };
     }
@@ -4562,12 +5493,14 @@ public sealed partial class InteractionCoordinator
         string value,
         out ConversationContextMode mode)
     {
+        // Accept the mode that uses conversation history.
         if (string.Equals(value, "conversation-aware", StringComparison.OrdinalIgnoreCase))
         {
             mode = ConversationContextMode.ConversationAware;
             return true;
         }
 
+        // Accept either supported name for governed memory mode.
         if (string.Equals(value, "governed-memory", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "governed-memory-only", StringComparison.OrdinalIgnoreCase))
         {
@@ -4575,18 +5508,21 @@ public sealed partial class InteractionCoordinator
             return true;
         }
 
+        // Accept the mode that omits conversation history.
         if (string.Equals(value, "stateless", StringComparison.OrdinalIgnoreCase))
         {
             mode = ConversationContextMode.Stateless;
             return true;
         }
 
+        // Clear the output when the supplied mode is unknown.
         mode = default;
         return false;
     }
 
     private async Task HandlePolicyCommandAsync(string commandText, CancellationToken cancellationToken)
     {
+        // Stop when mutation policy management is unavailable.
         if (_mutationApprovalPolicy is null)
         {
             await _surface.WriteAsync(
@@ -4596,11 +5532,14 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Describe any trusted permission limit before presenting policy choices.
         var restriction = _mutationApprovalPolicy.SecurityPolicy is { HasExplicitMutationCeiling: true } authority
             ? $" Current permission restrictions limit this repository to {authority.MutationCeiling}."
                 + " Per-repository choices cannot raise that limit; change the explicit trusted restriction and reopen."
             : string.Empty;
         var argument = commandText.Length == 7 ? string.Empty : commandText[7..].Trim();
+
+        // Show requested and effective policy without changing consent.
         if (string.Equals(argument, "current", StringComparison.OrdinalIgnoreCase))
         {
             await _surface.WriteAsync(
@@ -4612,14 +5551,20 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Resolve a policy from either an explicit argument or a menu choice.
         MutationApprovalPolicy? selectedPolicy = null;
+
+        // Parse an explicit policy value before offering a menu.
         if (!string.IsNullOrWhiteSpace(argument))
         {
+            // Accept only defined policy values that remain available.
             if (Enum.TryParse(argument, ignoreCase: true, out MutationApprovalPolicy parsed)
                 && Enum.IsDefined(parsed) && parsed != MutationApprovalPolicy.TrustPlan)
             {
                 selectedPolicy = parsed;
             }
+
+            // Reject unknown or retired policy names.
             else
             {
                 await _surface.WriteAsync(
@@ -4629,6 +5574,8 @@ public sealed partial class InteractionCoordinator
                 return;
             }
         }
+
+        // Ask for a policy when the command has no explicit value.
         else
         {
             var policies = Enum.GetValues<MutationApprovalPolicy>().Where(policy => policy != MutationApprovalPolicy.TrustPlan).ToArray();
@@ -4643,6 +5590,8 @@ public sealed partial class InteractionCoordinator
                 $"Mutation policy (requested: {_mutationApprovalPolicy.RequestedPolicy}; effective: {_mutationApprovalPolicy.CurrentPolicy}; Up/Down, Enter):",
                 choices,
                 cancellationToken);
+
+            // Leave policy unchanged when the menu is cancelled.
             if (selected < 0 || selected >= policies.Length)
             {
                 await _surface.WriteAsync(
@@ -4655,12 +5604,16 @@ public sealed partial class InteractionCoordinator
             selectedPolicy = policies[selected];
         }
 
+        // Save the policy before reporting effective permissions.
         var policy = selectedPolicy.Value;
+
+        // Stop before reporting success when the policy cannot be saved.
         if (!await SaveMutationChoiceAsync(policy, cancellationToken))
         {
             return;
         }
 
+        // Explain the effective policy, persistence scope, and permission limit.
         var warning = _mutationApprovalPolicy.CurrentPolicy is MutationApprovalPolicy.TrustSession
             or MutationApprovalPolicy.AlwaysTrustRepo
             ? " Warning: eligible diffs will apply without a separate mutation prompt; hard guardrails and validation remain active."
@@ -4676,12 +5629,15 @@ public sealed partial class InteractionCoordinator
 
     private async Task<bool> SaveMutationChoiceAsync(MutationApprovalPolicy policy, CancellationToken cancellationToken)
     {
+        // Persist the selected policy through the existing policy service.
         try
         {
             await (_mutationApprovalPolicy ?? throw new InvalidOperationException("Mutation policy is unavailable."))
                 .SetPolicyAsync(policy, cancellationToken);
             return true;
         }
+
+        // Report that local consent could not be saved.
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await _surface.WriteAsync(
@@ -4694,19 +5650,32 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatPolicyChoice(MutationApprovalPolicy policy, bool isCurrent)
     {
+        // Describe the mutation approval behavior for each policy choice.
         var description = policy switch
         {
+            // Describe approval of every staged change.
             MutationApprovalPolicy.ReviewAll => "review every staged diff",
+
+            // Describe approval reserved for risky changes.
             MutationApprovalPolicy.ReviewRisky => "auto-apply ordinary edits; review risky changes",
+
+            // Describe consent limited to the current session.
             MutationApprovalPolicy.TrustSession => "auto-apply in-repository changes this session",
+
+            // Describe remembered consent for repository edits.
             MutationApprovalPolicy.AlwaysTrustRepo => "persistently auto-apply in-repository changes",
+
+            // Reject policies that have no supported menu description.
             _ => throw new ArgumentOutOfRangeException(nameof(policy)),
         };
+
+        // Mark the current policy in its readable menu label.
         return $"{policy} — {description}{(isCurrent ? " [current]" : string.Empty)}";
     }
 
     private async Task<RepositoryTrustLevel?> ReadTrustAsync(CancellationToken cancellationToken)
     {
+        // Present trust choices with their code-execution scope.
         string[] choices =
         [
             "Trusted Read (safe default: read and index only)",
@@ -4720,13 +5689,26 @@ public sealed partial class InteractionCoordinator
             "Repository trust (Up/Down, Enter):",
             choices,
             cancellationToken);
+
+        // Convert the selected menu entry to a trust level or cancellation.
         return selected switch
         {
+            // Select read and index access without repository execution.
             0 => RepositoryTrustLevel.TrustedRead,
+
+            // Select trust that permits repository build execution.
             1 => RepositoryTrustLevel.TrustedBuild,
+
+            // Select trust that permits approved source changes.
             2 => RepositoryTrustLevel.TrustedMutation,
+
+            // Select inspection without trusted execution.
             3 => RepositoryTrustLevel.UntrustedInspection,
+
+            // Select the highest offered automation trust level.
             4 => RepositoryTrustLevel.FullyTrustedAutomation,
+
+            // Treat cancellation and invalid menu indices as no selection.
             _ => null,
         };
     }
@@ -4735,10 +5717,13 @@ public sealed partial class InteractionCoordinator
         string repositoryPath,
         CancellationToken cancellationToken)
     {
+        // Limit the repository prompt to printable display characters.
         var repositoryName = SessionStatusAssembler.GetRepositoryDisplayName(repositoryPath);
         repositoryName = new string([.. repositoryName
             .Where(character => !char.IsControl(character))
             .Take(40)]);
+
+        // Use the standard prompt name when the sanitized repository name is empty.
         await _surface.SetPromptAsync(
             $"{(string.IsNullOrWhiteSpace(repositoryName) ? "threadsmith" : repositoryName)} > ",
             cancellationToken);
@@ -4748,6 +5733,7 @@ public sealed partial class InteractionCoordinator
         RepositoryTrustState persistedTrust,
         CancellationToken cancellationToken)
     {
+        // Offer the supported upgrade from remembered read trust.
         string[] choices =
         [
             "Keep Trusted Read",
@@ -4758,10 +5744,17 @@ public sealed partial class InteractionCoordinator
             $"Repository trust is {persistedTrust.Level} (Up/Down, Enter):",
             choices,
             cancellationToken);
+
+        // Return only an explicit trust choice from the upgrade menu.
         return selected switch
         {
+            // Retain the existing read trust level.
             0 => RepositoryTrustLevel.TrustedRead,
+
+            // Upgrade to trust that permits repository build execution.
             1 => RepositoryTrustLevel.TrustedBuild,
+
+            // Leave the upgrade unresolved when the user cancels.
             _ => null,
         };
     }
@@ -4771,6 +5764,7 @@ public sealed partial class InteractionCoordinator
         IReadOnlyList<string> candidates,
         CancellationToken cancellationToken)
     {
+        // Display repository-relative solution paths with a cancel choice.
         string[] choices =
         [
             .. candidates
@@ -4781,6 +5775,8 @@ public sealed partial class InteractionCoordinator
             "Select a solution (Up/Down, Enter):",
             choices,
             cancellationToken);
+
+        // Return an exact solution path only for a valid menu selection.
         return selected >= 0 && selected < candidates.Count
             ? candidates[selected]
             : null;
@@ -4792,6 +5788,7 @@ public sealed partial class InteractionCoordinator
     /// <param name="cancellationToken">A token that cancels the interaction.</param>
     private async Task ManageExtensionsAsync(InteractionController controller, CancellationToken cancellationToken)
     {
+        // Stop when extension management is unavailable.
         if (_extensionManager is null)
         {
             await _surface.WriteAsync(
@@ -4801,7 +5798,10 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Discover extensions before choosing retained or inline management.
         var summaries = await _extensionManager.DiscoverAsync(cancellationToken);
+
+        // Stop when discovery returns no extension packages.
         if (summaries.Count == 0)
         {
             await _surface.WriteAsync(
@@ -4811,12 +5811,14 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Use extension toggles when the surface supports them.
         if (_surface.Surface is IInteractionToggleSurface toggles)
         {
             await ManageExtensionTogglesAsync(_extensionManager, controller.SessionId ?? SessionId.New(), toggles, summaries, cancellationToken);
             return;
         }
 
+        // Keep the inline extension menu open until exit or cancellation.
         while (!cancellationToken.IsCancellationRequested)
         {
             // Refresh state each iteration so the list reflects the latest load/unload outcome.
@@ -4830,11 +5832,14 @@ public sealed partial class InteractionCoordinator
                 "Extensions (Up/Down, Enter; Back to return):",
                 choices,
                 cancellationToken);
+
+            // Return when the user leaves the extension menu.
             if (selected < 0 || selected >= summaries.Count)
             {
                 return;
             }
 
+            // Request an action for the selected extension.
             var summary = summaries[selected];
             await ChooseExtensionActionAsync(controller, summary, cancellationToken);
         }
@@ -4845,6 +5850,7 @@ public sealed partial class InteractionCoordinator
         ExtensionSummary summary,
         CancellationToken cancellationToken)
     {
+        // Offer only the action that matches the extension's current state.
         string[] actions = summary.IsLoaded
             ? [$"Unload {summary.Name}", "Cancel"]
             : [$"Load {summary.Name}", "Cancel"];
@@ -4852,14 +5858,20 @@ public sealed partial class InteractionCoordinator
             $"{summary.Name} ({summary.Version}) — {summary.State} — {summary.ToolCount} tool(s)",
             actions,
             cancellationToken);
+
+        // Leave the extension unchanged when its action is cancelled.
         if (action != 0)
         {
             return;
         }
 
+        // Bind the extension operation to the current session identity.
         var sessionId = controller.SessionId ?? SessionId.New();
+
+        // Apply the selected extension action and report its outcome.
         try
         {
+            // Unload only the selected extension generation.
             if (summary.IsLoaded)
             {
                 var unloaded = summary.GenerationId is { } generationId
@@ -4871,6 +5883,8 @@ public sealed partial class InteractionCoordinator
                     PresentationTextRole.Status,
                     cancellationToken);
             }
+
+            // Load a discovered extension that is not currently loaded.
             else
             {
                 var loaded = await _extensionManager!.LoadAsync(summary.ExtensionId, sessionId, cancellationToken);
@@ -4882,6 +5896,8 @@ public sealed partial class InteractionCoordinator
                     cancellationToken);
             }
         }
+
+        // Report extension failures while preserving requested cancellation.
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             await _surface.WriteAsync(
@@ -4893,6 +5909,7 @@ public sealed partial class InteractionCoordinator
 
     private static string FormatExtensionChoice(ExtensionSummary summary)
     {
+        // Build the extension label from state, trust, and declared access.
         var marker = summary.IsLoaded ? "[loaded]  " : "[unloaded]";
         var tools = summary.ToolCount > 0 ? $" — {summary.ToolCount} tool(s)" : string.Empty;
         var trust = summary.RequiredTrust is { } required ? $" — requires {required}" : string.Empty;
@@ -4909,23 +5926,29 @@ public sealed partial class InteractionCoordinator
         bool isStartup,
         CancellationToken cancellationToken)
     {
+        // Complete repository initialization and opening under one error boundary.
         try
         {
             var initialization =
                 await controller.GetRepositoryInitializationStatusAsync(
                     repositoryPath,
                     cancellationToken);
+
+            // Preserve the configuration state from before runtime storage was created.
             if (configurationDirectoryExistedBeforeRuntimeStorage is false)
             {
                 initialization = initialization with { HasConfigurationDirectory = false };
             }
 
+            // Offer initialization when configuration and solutions are absent.
             if (initialization.ShouldOfferInitialization)
             {
                 var initialize = await _surface.SelectAsync(
                     "No .threadsmith configuration or .NET solutions found. Initialize a new Threadsmith repository?",
                     ["Initialize", "Continue without configuration"],
                     cancellationToken);
+
+                // Create repository configuration only when the user selects initialization.
                 if (initialize == 0)
                 {
                     var initialized =
@@ -4948,8 +5971,11 @@ public sealed partial class InteractionCoordinator
                 requestedTrust,
                 requestedSolutionPath,
                 cancellationToken);
+
+            // Report warnings from the shared repository-opening workflow.
             if (result.Repository is { Warnings.Count: > 0 } repository)
             {
+                // Show each repository warning without changing the open result.
                 foreach (var warning in repository.Warnings)
                 {
                     await _surface.WriteAsync(
@@ -4959,11 +5985,14 @@ public sealed partial class InteractionCoordinator
                 }
             }
 
+            // Report reuse of a remembered solution when both results are available.
             if (result.UsedRememberedSolution
                 && result.Repository is not null
                 && result.Solution is not null)
             {
                 var detail = $"Remembered: {Path.GetFileName(result.Solution.SolutionPath)}";
+
+                // Avoid duplicate remembered-solution output during startup progress.
                 if (!isStartup || _surface.Surface is not IStartupProgressSurface)
                 {
                     await _surface.WriteAsync(
@@ -4975,6 +6004,8 @@ public sealed partial class InteractionCoordinator
 
             return result;
         }
+
+        // Report interactive open failures without suppressing startup failures.
         catch (Exception exception) when (!isStartup && exception is not OperationCanceledException)
         {
             await _surface.WriteAsync(
@@ -4987,14 +6018,26 @@ public sealed partial class InteractionCoordinator
 
     private static RepositoryTrustLevel? ParseInteractiveTrust(string value)
     {
+        // Map supported trust aliases to host-owned trust levels.
         return value.Trim().ToLowerInvariant() switch
         {
+            // Accept the supported inspection aliases.
             "inspect" or "inspection" or "untrustedinspection" =>
                 RepositoryTrustLevel.UntrustedInspection,
+
+            // Accept the supported read-trust aliases.
             "read" or "trustedread" => RepositoryTrustLevel.TrustedRead,
+
+            // Accept the supported build-trust aliases.
             "build" or "trustedbuild" => RepositoryTrustLevel.TrustedBuild,
+
+            // Accept the supported mutation-trust aliases.
             "mutation" or "trustedmutation" => RepositoryTrustLevel.TrustedMutation,
+
+            // Accept the supported automation-trust aliases.
             "automation" or "fullytrustedautomation" => RepositoryTrustLevel.FullyTrustedAutomation,
+
+            // Leave unknown trust names unresolved.
             _ => null,
         };
     }
@@ -5004,15 +6047,20 @@ public sealed partial class InteractionCoordinator
         InteractiveDecision decision,
         CancellationToken cancellationToken)
     {
+        // Require both mutation and approval identities from the review event.
         var mutationSetId = decision.MutationSetId
             ?? throw new InvalidOperationException("The mutation review has no mutation set.");
         var approvalId = decision.ApprovalId
             ?? throw new InvalidOperationException("The mutation review has no approval id.");
         StagedMutationSet staged;
+
+        // Load the retained mutation review before showing a decision.
         try
         {
             staged = await controller.LoadMutationReviewAsync(mutationSetId, cancellationToken);
         }
+
+        // Keep waiting when the review is no longer available.
         catch (SourceEditReviewUnavailableException)
         {
             return InteractiveDecisionResult.ContinueWaiting;
@@ -5026,13 +6074,17 @@ public sealed partial class InteractionCoordinator
                 "The staged mutation review does not match its review-ready event.");
         }
 
+        // Show the exact staged diff before requesting a decision.
         var selected = await _surface.SelectAsync(
             $"Mutation review: apply {staged.MutationSet.Mutations.Count} staged changes?",
             ["Apply approved set", "Discard"],
             staged.Preview.UnifiedDiff,
             cancellationToken);
+
+        // Apply the staged set only after explicit approval.
         if (selected == 0)
         {
+            // Commit only the reviewed mutation set with its approval identity.
             try
             {
                 _ = await controller.CommitMutationSetAsync(
@@ -5044,6 +6096,8 @@ public sealed partial class InteractionCoordinator
                     },
                     cancellationToken);
             }
+
+            // Leave terminal failure reporting to the edit tool.
             catch (SourceEditReviewUnavailableException)
             {
                 // The edit tool supplies the terminal non-applied receipt and compiler feedback.
@@ -5052,6 +6106,7 @@ public sealed partial class InteractionCoordinator
             return InteractiveDecisionResult.ContinueWaiting;
         }
 
+        // Reject the staged set when the user does not approve it.
         _ = await controller.RejectSourceEditAsync(mutationSetId, cancellationToken);
         return InteractiveDecisionResult.ContinueWaiting;
     }
@@ -5060,6 +6115,7 @@ public sealed partial class InteractionCoordinator
         string commandText,
         CancellationToken cancellationToken)
     {
+        // Stop when reasoning configuration services are unavailable.
         if (_modelCatalog is null || _sessionPreferences is null)
         {
             await _surface.WriteAsync(
@@ -5069,6 +6125,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Resolve active model capabilities before changing reasoning.
         var activeSelection = !_activeModelSelectionAvailable
             ? null
             : await _presenter.GetActiveModelSelectionAsync(cancellationToken);
@@ -5078,6 +6135,7 @@ public sealed partial class InteractionCoordinator
         var activeProfile = activeSelection?.Profile
             ?? (activeProfileId is null ? null : _modelCatalog.Get(activeProfileId.Value));
 
+        // Stop when no active model profile can be resolved.
         if (activeProfile is null || activeProfileId is null)
         {
             await _surface.WriteAsync(
@@ -5087,17 +6145,25 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Build the capability details used by status and validation messages.
         var levels = activeProfile.SupportedReasoningLevels
             .Select(level => level.Value);
         var supportedList = string.Join(", ", levels);
         var capability = activeProfile.ReasoningCapability;
 
+        // Show the current reasoning state when no level is supplied.
         if (commandText.Length == 10)
         {
+            // Describe whether the active model allows reasoning changes.
             var control = capability.Controllability switch
             {
+                // List levels when reasoning is user-selectable.
                 ReasoningControllability.Selectable => $"selectable ({supportedList})",
+
+                // Explain reasoning that cannot be disabled by the user.
                 ReasoningControllability.AlwaysOn => "always on (not user-controllable)",
+
+                // Mark models without a supported reasoning control.
                 _ => "unsupported",
             };
             await _surface.WriteAsync(
@@ -5110,6 +6176,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Keep fixed or unsupported reasoning settings unchanged.
         if (capability.Controllability != ReasoningControllability.Selectable)
         {
             await _surface.WriteAsync(
@@ -5121,7 +6188,10 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Admit only levels supported by the selected model.
         var arg = commandText[10..].Trim();
+
+        // Reject an unknown reasoning level before changing preferences.
         if (!ReasoningLevel.TryParse(arg, out var level))
         {
             await _surface.WriteAsync(
@@ -5131,6 +6201,7 @@ public sealed partial class InteractionCoordinator
             return;
         }
 
+        // Reject reasoning levels outside the active model's capabilities.
         if (!activeProfile.SupportsReasoningLevel(level))
         {
             await _surface.WriteAsync(
@@ -5145,11 +6216,14 @@ public sealed partial class InteractionCoordinator
         var result = !_activeModelSelectionAvailable
             ? null
             : await _presenter.SetActiveReasoningAsync(level, cancellationToken);
+
+        // Use session preferences when active model selection is unavailable.
         if (result is null)
         {
             _sessionPreferences.SetReasoning(activeProfileId.Value, level);
         }
 
+        // Report the effective level and any persistence failure separately.
         var persistence = result is { Persisted: false }
             ? " The session changed, but restart persistence failed."
             : string.Empty;
@@ -5161,21 +6235,29 @@ public sealed partial class InteractionCoordinator
 
     private async Task<RepositoryGitStatus?> ResolveWorkingTreeStatusAsync(string path, CancellationToken cancellationToken)
     {
+        // Skip status work when Git queries are unavailable.
         if (_gitQueries is null)
         {
             return null;
         }
 
+        // Bound optional Git status work without cancelling the caller.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
+
+        // Query Git with the bounded status token.
         try
         {
             return await _gitQueries.GetWorkingTreeStatusAsync(path, timeout.Token);
         }
+
+        // Omit optional status when its local time limit expires.
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return null;
         }
+
+        // Omit optional status after an expected Git query failure.
         catch (Exception exception) when (exception is IOException or InvalidOperationException or ArgumentException or TimeoutException)
         {
             return null;
@@ -5184,11 +6266,14 @@ public sealed partial class InteractionCoordinator
 
     private SessionStatusSnapshot WithAgentStatus(SessionStatusSnapshot status, SessionId sessionId)
     {
+        // Match retained usage to the current model selection.
         var request = _sessionUsage?.GetRequestStatus(sessionId);
         var profile = request is null ? null : _modelCatalog?.Profiles.FirstOrDefault(profile => profile.Id == request.ProfileId);
         var useRequestIdentity = _sessionPreferences is null && request is not null;
         var useRequestContext = request is not null
             && (_sessionPreferences?.CurrentProfileId is not { } selectedProfile || request.ProfileId == selectedProfile);
+
+        // Apply usage only when its model identity matches the selected context.
         return status with
         {
             FooterEnabled = _showSessionStatus,

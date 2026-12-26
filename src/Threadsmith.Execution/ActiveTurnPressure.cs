@@ -49,6 +49,8 @@ internal readonly record struct ActiveTurnPressure(
         // Children can independently disable either trigger or supply an earlier absolute threshold.
         var percent = child?.TriggerPercent ?? policy.PressureTargetPercent;
         var target = percent > 0 ? Math.Max(1, (long)inputBudget * percent / 100) : int.MaxValue;
+
+        // Apply the child token limit when it is set.
         if (child is { TriggerTokens: > 0 })
         {
             target = Math.Min(target, child.TriggerTokens);
@@ -71,6 +73,7 @@ internal readonly record struct ActiveTurnPressure(
     /// <summary>Do not spend a model call on too little newly eligible activity.</summary>
     public bool CanSummarize(IReadOnlyList<ActiveTurnContinuationGroup> prefix, string? modelId)
     {
+        // Allow required compaction without an optional savings threshold.
         if (IsRequired)
         {
             return true;
@@ -78,9 +81,13 @@ internal readonly record struct ActiveTurnPressure(
 
         // Count only the new content, not repeated rewrites of the prior checkpoint.
         long available = 0;
+
+        // Add the pressure estimate for each eligible group.
         foreach (var group in prefix)
         {
             available += ModelWireEstimator.EstimatePressureInputTokens(group.EstimatedTokens, group.Messages, modelId);
+
+            // Stop when the available content meets the savings limit.
             if (available >= MinimumSavingsTokens)
             {
                 return true;

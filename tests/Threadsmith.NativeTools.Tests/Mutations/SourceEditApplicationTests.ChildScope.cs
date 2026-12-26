@@ -16,6 +16,7 @@ public sealed partial class SourceEditApplicationTests
     [InlineData(false)]
     public async Task ChildScope_PipelineHonorsExactApproval(bool approve)
     {
+        // Arrange: connect the scoped child request to exact review.
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
         await using var scope = new ToolOperationScope(ct);
@@ -33,6 +34,7 @@ public sealed partial class SourceEditApplicationTests
         var review = new TaskCompletionSource<MutationSetProposed>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var subscription = fixture.Events.Subscribe((item, _) =>
         {
+            // Capture the exact review request.
             if (item is MutationSetProposed proposed)
             {
                 review.TrySetResult(proposed);
@@ -40,6 +42,8 @@ public sealed partial class SourceEditApplicationTests
 
             return Task.CompletedTask;
         });
+
+        // Bind the request to the assigned file and declared tools.
         var request = new ToolInvocationRequest
         {
             SessionId = fixture.SessionId,
@@ -93,6 +97,8 @@ public sealed partial class SourceEditApplicationTests
 
         Assert.False(review.Task.IsCompleted);
         Assert.Equal(0, fixture.Commits.Count);
+
+        // Act: submit the permitted request and resolve its exact review.
         var invocation = pipeline.InvokeAsync(request, ct);
         var reviewResolved = false;
         try
@@ -101,16 +107,21 @@ public sealed partial class SourceEditApplicationTests
             Assert.True(review.Task.IsCompletedSuccessfully, "The invocation terminated without requesting exact review.");
             var proposed = await review.Task.WaitAsync(ct);
             Assert.False(invocation.IsCompleted);
+
+            // Approve the exact mutation set when consent is given.
             if (approve)
             {
                 var consent = new AuthorizeSourceEditCommand(fixture.SessionId, proposed.MutationSetId, new() { Level = MutationApprovalLevel.EntireSet, ApprovalId = proposed.ApprovalId });
                 await fixture.Application.HandleAsync(consent, ct);
             }
+
+            // Reject the mutation set when consent is not given.
             else
             {
                 Assert.True(await fixture.Application.HandleAsync(new RejectSourceEditCommand(fixture.SessionId, proposed.MutationSetId), ct));
             }
 
+            // Assert: the receipt and disk effects match the review decision.
             reviewResolved = true;
             var result = await invocation.WaitAsync(ct);
             Assert.True(result.Succeeded, result.Error);
@@ -137,6 +148,7 @@ public sealed partial class SourceEditApplicationTests
     [Fact]
     public async Task ChildScope_MoveChecksBothEndpointsAndBindsReplay()
     {
+        // Arrange: grant only the move source.
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
         var command = fixture.Replace("unused", "unused", false);
@@ -149,6 +161,7 @@ public sealed partial class SourceEditApplicationTests
             },
         };
 
+        // Act and assert: either missing endpoint prevents the move.
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Application.HandleAsync(command, ct));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Application.HandleAsync(
             command with { MutationScope = new(fixture.Repository, ["Moved.cs"]) }, ct));
@@ -156,6 +169,7 @@ public sealed partial class SourceEditApplicationTests
         Assert.False(File.Exists(Path.Combine(fixture.Repository, "Moved.cs")));
         Assert.Equal(0, fixture.Commits.Count);
 
+        // Grant both endpoints and verify that replay retains the original scope.
         var permitted = command with { MutationScope = new(fixture.Repository, ["Example.cs", "Moved.cs"]) };
         Assert.Equal(SourceEditStatus.Applied, (await fixture.Application.HandleAsync(permitted, ct)).Status);
         Assert.Equal("class Example { }", await File.ReadAllTextAsync(Path.Combine(fixture.Repository, "Moved.cs"), ct));

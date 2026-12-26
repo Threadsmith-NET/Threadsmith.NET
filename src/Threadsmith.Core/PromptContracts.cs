@@ -67,13 +67,19 @@ public static class PromptAssetRenderer
         string promptFileName,
         IReadOnlyDictionary<string, string> tokens)
     {
+        // Validate the template identity and supplied token map.
         ArgumentNullException.ThrowIfNull(prompts);
         ArgumentException.ThrowIfNullOrWhiteSpace(promptFileName);
         ArgumentNullException.ThrowIfNull(tokens);
+
+        // Load the code-owned contract before admitting token values.
         var definition = PromptAssetCatalog.Get(promptFileName);
         var supplied = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // Admit each supplied token exactly once under the declared contract.
         foreach (var token in tokens)
         {
+            // Reject duplicate names and null token values.
             if (!supplied.TryAdd(
                 token.Key,
                 token.Value ?? throw new ArgumentException("Prompt token values cannot be null.", nameof(tokens))))
@@ -81,6 +87,7 @@ public static class PromptAssetRenderer
                 throw new ArgumentException("Duplicate prompt token names are not allowed.", nameof(tokens));
             }
 
+            // Reject names outside the template token contract.
             if (!definition.RequiredTokens.Contains(token.Key)
                 && !definition.OptionalTokens.Contains(token.Key))
             {
@@ -90,8 +97,10 @@ public static class PromptAssetRenderer
             }
         }
 
+        // Verify that all mandatory substitutions are available.
         foreach (var requiredToken in definition.RequiredTokens)
         {
+            // Stop before rendering a template with a missing required value.
             if (!supplied.ContainsKey(requiredToken))
             {
                 throw new ArgumentException(
@@ -104,24 +113,34 @@ public static class PromptAssetRenderer
         var template = prompts.Get(promptFileName).ReplaceLineEndings(Environment.NewLine);
         var rendered = new StringBuilder(template.Length);
         var cursor = 0;
+
+        // Scan only template markers so inserted token text remains unchanged.
         while (cursor < template.Length)
         {
             var start = template.IndexOf("{{", cursor, StringComparison.Ordinal);
+
+            // Append the remaining literal text when no marker remains.
             if (start < 0)
             {
                 rendered.Append(template, cursor, template.Length - cursor);
                 break;
             }
 
+            // Copy the literal prefix and find the end of this marker.
             rendered.Append(template, cursor, start - cursor);
             var close = template.IndexOf("}}", start + 2, StringComparison.Ordinal);
+
+            // Reject incomplete markers rather than returning partial prompt text.
             if (close < 0)
             {
                 throw new InvalidOperationException(
                     $"Prompt asset '{promptFileName}' contains an invalid token marker.");
             }
 
+            // Extract the exact token name from this marker.
             var name = template[(start + 2)..close];
+
+            // Insert supplied values and omit absent optional values.
             if (supplied.TryGetValue(name, out var value))
             {
                 rendered.Append(value);
@@ -130,6 +149,7 @@ public static class PromptAssetRenderer
             cursor = close + 2;
         }
 
+        // Publish the complete rendered prompt after all markers are processed.
         return rendered.ToString();
     }
 }
@@ -1423,6 +1443,7 @@ public static class PromptAssetCatalog
 
     private static IReadOnlyDictionary<string, PromptAssetDefinition> BuildDefinitions()
     {
+        // Classify context-owned assets without changing their deployed identities.
         var contextAssets = new HashSet<string>(StringComparer.Ordinal)
         {
             PromptFileNames.SystemSystemPrompt,
@@ -1449,6 +1470,8 @@ public static class PromptAssetCatalog
             PromptFileNames.ContextActiveTurnSummaryHostFileLists,
             PromptFileNames.SystemToolInventoryNativeSeparate,
         };
+
+        // Classify execution policy and child-agent assets.
         var executionAssets = new HashSet<string>(StringComparer.Ordinal)
         {
             PromptFileNames.ToolSourceEditDescription,
@@ -1517,6 +1540,8 @@ public static class PromptAssetCatalog
             PromptFileNames.ToolReadAgentEvidenceDescription,
             PromptFileNames.ToolReadActiveTurnEvidenceDescription,
         };
+
+        // Classify semantic guidance and compiler-feedback assets.
         var dotNetAssets = new HashSet<string>(
             PromptFileNames.All
                 .Where(fileName => !string.Equals(
@@ -1543,6 +1568,7 @@ public static class PromptAssetCatalog
             PromptFileNames.ContextSourceEditCompilerOriginsUnavailable,
         ]);
 
+        // Classify skill discovery and workflow assets.
         var skillAssets = new HashSet<string>(StringComparer.Ordinal)
         {
             PromptFileNames.ToolInvokeSkillDescription,
@@ -1565,14 +1591,20 @@ public static class PromptAssetCatalog
             PromptFileNames.SkillWorkflowNextActionResumeAfterCompletePackageHostPolicyRevalidation,
             PromptFileNames.SkillWorkflowNextActionInspectFailureThenRevalidate,
         };
+
+        // Classify provider-neutral model assets.
         var modelAssets = new HashSet<string>(StringComparer.Ordinal)
         {
             PromptFileNames.SystemToolInventoryTextFallback,
         };
+
+        // Classify Codex provider instructions.
         var codexAssets = new HashSet<string>(StringComparer.Ordinal)
         {
             PromptFileNames.ProviderOpenAiCodexInstructions,
         };
+
+        // Classify MCP adapter assets.
         var mcpAssets = new HashSet<string>(StringComparer.Ordinal)
         {
             PromptFileNames.AdapterMcpExplicitReadPolicyDescription,
@@ -1596,36 +1628,43 @@ public static class PromptAssetCatalog
 
         string ResolveOwner(string fileName)
         {
+            // Route context assets to their owning project.
             if (contextAssets.Contains(fileName))
             {
                 return "Threadsmith.Context";
             }
 
+            // Route execution assets to their owning project.
             if (executionAssets.Contains(fileName))
             {
                 return "Threadsmith.Execution";
             }
 
+            // Route semantic assets to their owning project.
             if (dotNetAssets.Contains(fileName))
             {
                 return "Threadsmith.DotNet";
             }
 
+            // Route skill assets to their owning project.
             if (skillAssets.Contains(fileName))
             {
                 return "Threadsmith.Skills";
             }
 
+            // Route shared model assets to their owning project.
             if (modelAssets.Contains(fileName))
             {
                 return "Threadsmith.Models";
             }
 
+            // Route Codex assets to their owning project.
             if (codexAssets.Contains(fileName))
             {
                 return "Threadsmith.Models.OpenAiCodex";
             }
 
+            // Route MCP assets to their owning project.
             if (mcpAssets.Contains(fileName))
             {
                 return "Threadsmith.Mcp";

@@ -72,6 +72,7 @@ public static class RepositoryMemoryModalTests
         Assert.DoesNotContain(edited.Summary, refreshed, StringComparison.Ordinal);
     }
 
+    /// <summary>Checks that history navigation requests one page at a time and replaces the visible rows.</summary>
     [Fact]
     public static void History_scroll_requests_one_page_at_a_time_and_replaces_visible_rows()
     {
@@ -106,6 +107,7 @@ public static class RepositoryMemoryModalTests
         Assert.Equal(newer, previous.Cursor);
     }
 
+    /// <summary>Checks that only visible, explicit confirmation clears history and that refresh preserves the selected tab.</summary>
     [Fact]
     public static void Automatic_history_clear_requires_explicit_yes_and_refresh_keeps_the_tab()
     {
@@ -168,6 +170,8 @@ public static class RepositoryMemoryModalTests
     }
 
     /// <summary>Long memories remain readable, scroll independently and reflow on terminal resize.</summary>
+    /// <param name="width">The initial terminal width in cells.</param>
+    /// <param name="height">The initial terminal height in cells.</param>
     [Theory]
     [InlineData(40, 12)]
     [InlineData(80, 24)]
@@ -209,6 +213,9 @@ public static class RepositoryMemoryModalTests
     }
 
     /// <summary>Each tab sends the selected stable identity and reconciles changes in place.</summary>
+    /// <param name="tab">The index of the ordinary memory tab to select.</param>
+    /// <param name="type">The memory type shown on the selected tab.</param>
+    /// <param name="ownership">The ownership assigned to the test memories.</param>
     [Theory]
     [InlineData(0, RepositoryMemoryType.StandingPreference, RepositoryMemoryOwnership.Ordinary)]
     [InlineData(1, RepositoryMemoryType.Situational, RepositoryMemoryOwnership.Ordinary)]

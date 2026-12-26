@@ -18,10 +18,13 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static void Policy_defaults_use_pi_style_summary_budget()
     {
+        // Arrange the production default policy.
         var defaults = new ActiveTurnCompactionPolicy();
 
+        // Act by validating the default configuration.
         defaults.Validate();
 
+        // Assert the summary, pressure, and retention budgets.
         Assert.Equal(75, defaults.PressureTargetPercent);
         Assert.Equal(16_384, defaults.SummaryBudgetTokens);
         Assert.Equal(80, defaults.ModelOutputBudgetPercent);
@@ -38,6 +41,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Valid_candidate_creates_untrusted_markdown_summary_with_host_file_lists()
     {
+        // Arrange a valid candidate with host-owned file coverage.
         var group = CreateGroup(1, filesRead: ["src/A.cs"]);
         var candidate = CreateCandidate(
             priorSummaryVersion: 0,
@@ -56,12 +60,15 @@ public static class Plan80ActiveTurnCompactionTests
             policy,
             TestPromptLoader.Instance);
 
+        // Act through candidate validation and summary construction.
         var result = await CompactWithNoOpObserverAsync(
             compactor,
             CreateRequest([group]));
 
         Assert.Equal(ActiveTurnCompactionOutcome.Completed, result.Outcome);
         var summary = Assert.IsType<ActiveTurnCompactionSummary>(result.Summary);
+
+        // Assert coverage and exact host-appended file lists.
         Assert.Equal(1, summary.Version);
         Assert.Equal(1, summary.ThroughGroupSequence);
         Assert.Equal([1L], summary.CoveredGroupSequences);
@@ -84,6 +91,8 @@ public static class Plan80ActiveTurnCompactionTests
                 + "- None.",
             summary.Content);
         Assert.StartsWith("sha256:", summary.ContentHash, StringComparison.Ordinal);
+
+        // Check that the formatted summary remains historical assistant content.
         var message = ActiveTurnSummaryFormatter.CreateMessage(
             summary.Version,
             summary.Content,
@@ -98,6 +107,7 @@ public static class Plan80ActiveTurnCompactionTests
     [InlineData("password=fixture-secret-value", "password=[REDACTED]")]
     public static async Task Sanitized_candidate_activates_with_redacted_content_and_matching_hash(string candidateText, string expectedText)
     {
+        // Arrange useful summary text that also contains a secret candidate.
         const string path = "src/CHAOS.App/HookAuthorization.cs";
         var model = new TextModelProvider("## Progress\nKeep the completed hook integration.\n" + candidateText);
         var policy = new ActiveTurnCompactionPolicy();
@@ -107,12 +117,15 @@ public static class Plan80ActiveTurnCompactionTests
             policy,
             TestPromptLoader.Instance);
 
+        // Act through model generation and sanitization.
         var result = await CompactWithNoOpObserverAsync(
             compactor,
             CreateRequest([CreateGroup(1, filesRead: [path], payloadCharacters: 8_000)]),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(ActiveTurnCompactionOutcome.Completed, result.Outcome);
+
+        // Assert redacted text, preserved coverage, and a matching sanitized hash.
         Assert.Single(model.Requests);
         var summary = Assert.IsType<ActiveTurnCompactionSummary>(result.Summary);
         Assert.Contains("Keep the completed hook integration.", summary.Content, StringComparison.Ordinal);
@@ -145,6 +158,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Repeated_compaction_replaces_previous_summary_and_carries_files()
     {
+        // Arrange and accept the first summary as the cumulative baseline.
         var policy = new ActiveTurnCompactionPolicy();
         var validator = new ActiveTurnCompactionValidator(
             policy,
@@ -181,10 +195,12 @@ public static class Plan80ActiveTurnCompactionTests
             policy,
             TestPromptLoader.Instance);
 
+        // Act by replacing the prior summary with newly eligible activity.
         var second = await CompactWithNoOpObserverAsync(
             secondCompactor,
             CreateRequest([secondGroup]) with { PriorSummary = prior });
 
+        // Assert cumulative metadata without retaining the old summary text.
         var summary = Assert.IsType<ActiveTurnCompactionSummary>(second.Summary);
         Assert.Equal(2, summary.Version);
         Assert.Equal([1L, 2L], summary.CoveredGroupSequences);
@@ -200,6 +216,7 @@ public static class Plan80ActiveTurnCompactionTests
     [InlineData(ModelFinishReason.Length, ActiveTurnCompactionOutcome.ProviderFailure)]
     public static async Task Summary_output_budget_is_not_a_character_limit(ModelFinishReason finishReason, ActiveTurnCompactionOutcome expectedOutcome)
     {
+        // Arrange output beyond a character-based estimate with the requested finish reason.
         var policy = new ActiveTurnCompactionPolicy { SummaryBudgetTokens = 32 };
         var summaryText = new string('x', (policy.SummaryBudgetTokens * 4) + 1);
         var usage = new ModelUsage(100, 25);
@@ -211,17 +228,23 @@ public static class Plan80ActiveTurnCompactionTests
             TestPromptLoader.Instance);
         var observer = new RecordingAttemptObserver();
 
+        // Act through the provider output budget path.
         var result = await compactor.CompactAsync(CreateRequest([CreateGroup(1, filesRead: ["src/A.cs"])]), observer);
 
+        // Assert that completion, not character count, determines acceptance.
         Assert.Equal(expectedOutcome, result.Outcome);
         Assert.Equal(25, Assert.Single(model.Requests).MaximumOutputTokens);
         Assert.Equal(usage, Assert.Single(observer.Usages));
+
+        // Check accepted content only when the provider completed its output.
         if (expectedOutcome == ActiveTurnCompactionOutcome.Completed)
         {
             var summary = Assert.IsType<ActiveTurnCompactionSummary>(result.Summary);
             Assert.Contains(summaryText, summary.Content, StringComparison.Ordinal);
             Assert.Equal(["src/A.cs"], summary.FilesRead);
         }
+
+        // Confirm that incomplete output cannot create a summary.
         else
         {
             Assert.Null(result.Summary);
@@ -232,18 +255,22 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Assignment_context_is_included_in_candidate_capacity_checks()
     {
+        // Arrange a baseline candidate and capture its prepared input size.
         var model = new TextModelProvider("Working notes.");
         var policy = new ActiveTurnCompactionPolicy();
         var request = CreateRequest([CreateGroup(1)]);
         var provider = new ModelActiveTurnCompactionCandidateProvider(model, policy, TestPromptLoader.Instance);
         await provider.PrepareCandidate(request).ExecuteAsync();
         var estimate = Assert.IsType<ModelWireEstimate>(Assert.Single(model.Requests).WireEstimate);
+
+        // Act with complete assignment context and verify it increases capacity use.
         var context = new string('c', policy.MaximumTaskObjectiveCharacters + 1);
         await provider.PrepareCandidate(request with { TaskContext = context }).ExecuteAsync();
         using var input = JsonDocument.Parse(model.Requests[1].Input);
         Assert.Equal(context, input.RootElement.GetProperty("taskContext").GetString());
         Assert.True(model.Requests[1].WireEstimate?.WireInputTokens > estimate.WireInputTokens);
 
+        // Check that a constrained batch still preserves the complete first group.
         var constrained = new ModelActiveTurnCompactionCandidateProvider(
             model,
             policy with { MaximumInputTokens = estimate.WireInputTokens },
@@ -257,12 +284,15 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Live_messages_are_not_sent_to_the_summary_model()
     {
+        // Arrange live and historical groups in the same eligible prefix.
         var model = new TextModelProvider("Working notes.");
         var provider = new ModelActiveTurnCompactionCandidateProvider(model, new ActiveTurnCompactionPolicy(), TestPromptLoader.Instance);
         var request = CreateRequest([CreateGroup(1) with { ExcludeMessagesFromSummary = true }, CreateGroup(2)]);
 
+        // Act through candidate preparation without clipping group coverage.
         await provider.PrepareCandidate(request).ExecuteAsync(TestContext.Current.CancellationToken);
 
+        // Assert that live messages are excluded but their group remains represented.
         using var input = JsonDocument.Parse(Assert.Single(model.Requests).Input);
         var groups = input.RootElement.GetProperty("newToolActivity").EnumerateArray().ToArray();
         Assert.Equal(2, groups.Length);
@@ -275,6 +305,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static void Authority_markers_are_rejected()
     {
+        // Arrange an authority-bearing candidate beside valid source coverage.
         var group = CreateGroup(1);
         var candidate = CreateCandidate(
             priorSummaryVersion: 0,
@@ -288,6 +319,7 @@ public static class Plan80ActiveTurnCompactionTests
             new SecretOutputSanitizer(),
             TestPromptLoader.Instance);
 
+        // Act and assert rejection before history replacement.
         var validation = validator.Validate(CreateRequest([group]), candidate);
 
         Assert.False(validation.IsValid);
@@ -298,6 +330,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Model_candidate_provider_sends_output_ceiling_and_update_input()
     {
+        // Arrange a prior checkpoint and newly eligible tool activity.
         var prior = new ActiveTurnCompactionSummary
         {
             Version = 1,
@@ -315,6 +348,7 @@ public static class Plan80ActiveTurnCompactionTests
             new ActiveTurnCompactionPolicy(),
             TestPromptLoader.Instance);
 
+        // Act by preparing the update candidate with the selected profile.
         await provider.PrepareCandidate(
             CreateRequest([group]) with
             {
@@ -325,6 +359,8 @@ public static class Plan80ActiveTurnCompactionTests
             }).ExecuteAsync();
 
         var dispatched = Assert.Single(model.Requests);
+
+        // Assert the model output ceiling and complete update context.
         Assert.Equal(13_107, dispatched.MaximumOutputTokens);
         Assert.Equal(13_107, dispatched.WireEstimate?.OutputReserveTokens);
         Assert.Equal(WorkloadClass.Summary, dispatched.WorkloadClass);
@@ -353,6 +389,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Candidate_input_can_use_summary_profile_capacity_beyond_32k()
     {
+        // Arrange activity that exceeds the former candidate input bound.
         var groups = Enumerable.Range(1, 4)
             .Select(index => CreateGroup(index, payloadCharacters: 40_000))
             .ToArray();
@@ -362,6 +399,7 @@ public static class Plan80ActiveTurnCompactionTests
             new ActiveTurnCompactionPolicy(),
             TestPromptLoader.Instance);
 
+        // Act by admitting the complete prefix against the selected capacity.
         await provider.PrepareCandidate(
             CreateRequest(groups) with
             {
@@ -371,6 +409,8 @@ public static class Plan80ActiveTurnCompactionTests
             }).ExecuteAsync();
 
         var dispatched = Assert.Single(model.Requests);
+
+        // Assert admission against the selected summary profile capacity.
         Assert.True(dispatched.WireEstimate?.WireInputTokens > 32_000);
         Assert.True(dispatched.WireEstimate?.WireInputTokens <= 52_429);
         using var document = JsonDocument.Parse(dispatched.Input);
@@ -381,6 +421,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Oversized_first_group_uses_candidate_capacity_and_preserves_prior_summary()
     {
+        // Arrange one oversized complete group and a prior checkpoint.
         var policy = new ActiveTurnCompactionPolicy();
         var model = new TextModelProvider("## Goal\nUpdated large checkpoint.");
         var prior = new ActiveTurnCompactionSummary
@@ -408,10 +449,13 @@ public static class Plan80ActiveTurnCompactionTests
             policy,
             TestPromptLoader.Instance);
 
+        // Act using the larger selected summary profile.
         var result = await compactor.CompactAsync(request, new RecordingAttemptObserver());
 
         Assert.Equal(ActiveTurnCompactionOutcome.Completed, result.Outcome);
         var summary = Assert.IsType<ActiveTurnCompactionSummary>(result.Summary);
+
+        // Assert whole-group admission and unchanged prior context.
         Assert.Equal([1L, 2L], summary.CoveredGroupSequences);
         Assert.Equal(["src/Prior.cs", "src/Large.cs"], summary.FilesRead);
         var dispatched = Assert.Single(model.Requests);
@@ -430,14 +474,17 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Ordinary_batch_retains_normal_input_limit()
     {
+        // Arrange several large groups under the ordinary batch cap.
         var policy = new ActiveTurnCompactionPolicy();
         var model = new TextModelProvider("## Goal\nCheckpoint.");
         var groups = Enumerable.Range(1, 4).Select(index => CreateGroup(index, payloadCharacters: 100_000)).ToArray();
         var provider = new ModelActiveTurnCompactionCandidateProvider(model, policy, TestPromptLoader.Instance);
 
+        // Act by selecting and executing the fitting prefix.
         var attempt = provider.PrepareCandidate(CreateRequest(groups));
         await attempt.ExecuteAsync();
 
+        // Assert that extra model capacity does not enlarge an ordinary batch.
         Assert.Equal(2, attempt.SelectedGroupCount);
         Assert.True(Assert.Single(model.Requests).WireEstimate?.WireInputTokens <= policy.MaximumInputTokens);
     }
@@ -448,6 +495,7 @@ public static class Plan80ActiveTurnCompactionTests
     [InlineData(2_000)]
     public static async Task Oversized_candidate_reports_capacity_and_retains_original_continuation(int providerOverheadTokens)
     {
+        // Arrange a prepared oversized group with prior-summary and provider overhead.
         var policy = new ActiveTurnCompactionPolicy();
         var model = new TextModelProvider("## Goal\nCheckpoint.") { PreparationOverheadTokens = providerOverheadTokens };
         var provider = new ModelActiveTurnCompactionCandidateProvider(model, policy, TestPromptLoader.Instance);
@@ -480,8 +528,10 @@ public static class Plan80ActiveTurnCompactionTests
             TestPromptLoader.Instance);
         var observer = new RecordingAttemptObserver();
 
+        // Act one token below the exact prepared capacity.
         var result = await compactor.CompactAsync(constrained, observer);
 
+        // Assert rejection without provider calls or continuation mutation.
         Assert.Equal(ActiveTurnCompactionOutcome.CapacityExceeded, result.Outcome);
         Assert.Equal(0, result.ProviderCalls);
         Assert.Null(result.Summary);
@@ -509,6 +559,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Independent_candidate_profile_rejects_sensitive_input_during_preflight()
     {
+        // Arrange sensitive input against a profile that prohibits it.
         var model = new TextModelProvider("## Goal\nShould not run.");
         var policy = new ActiveTurnCompactionPolicy();
         var compactor = new ActiveTurnCompactor(
@@ -530,9 +581,13 @@ public static class Plan80ActiveTurnCompactionTests
             SelectionConstraints = new ModelSelectionConstraints { ContainsSensitiveData = true },
         };
 
+        // Act through the independent candidate preflight.
         var result = await compactor.CompactAsync(request, observer);
 
+        // Check the preflight outcome.
         Assert.Equal(ActiveTurnCompactionOutcome.ProviderFailure, result.Outcome);
+
+        // Assert preflight rejection before hooks or provider I/O.
         Assert.Equal(0, result.ProviderCalls);
         Assert.Empty(model.Requests);
         Assert.Empty(observer.Order);
@@ -542,6 +597,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Transient_failure_retries_within_call_budget()
     {
+        // Arrange a transient failure followed by a valid candidate.
         var group = CreateGroup(1);
         var candidate = CreateCandidate(
             priorSummaryVersion: 0,
@@ -562,9 +618,12 @@ public static class Plan80ActiveTurnCompactionTests
             TestPromptLoader.Instance);
         var observer = new RecordingAttemptObserver();
 
+        // Act through the bounded retry path.
         var result = await compactor.CompactAsync(CreateRequest([group]), observer);
 
         Assert.Equal(ActiveTurnCompactionOutcome.Completed, result.Outcome);
+
+        // Assert separate attempt identities and ordered observer calls.
         Assert.Equal(2, result.ProviderCalls);
         Assert.Equal(2, provider.Calls);
         Assert.Equal(["before:1", "after:1:Failed", "before:2", "after:2:Completed"], observer.Order);
@@ -579,6 +638,7 @@ public static class Plan80ActiveTurnCompactionTests
         long tokenLimit,
         int callLimit)
     {
+        // Arrange a summary plus continuation that cannot fit the selected budget.
         var candidate = CreateCandidate(
             priorSummaryVersion: 0,
             coveredGroups: [1],
@@ -609,10 +669,14 @@ public static class Plan80ActiveTurnCompactionTests
             ],
         };
 
+        // Act by requesting summary admission with its continuation.
         var result = await compactor.CompactAsync(request, observer);
 
+        // Check rejection before any provider call.
         Assert.Equal(ActiveTurnCompactionOutcome.AdmissionRejected, result.Outcome);
         Assert.Equal(0, result.ProviderCalls);
+
+        // Assert admission rejection before candidate execution.
         Assert.Equal(0, provider.ExecuteCalls);
         Assert.Empty(observer.Order);
     }
@@ -621,6 +685,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Retry_is_not_dispatched_after_actual_usage_consumes_headroom()
     {
+        // Arrange a first failure whose actual usage consumes retry headroom.
         var candidate = CreateCandidate(
             priorSummaryVersion: 0,
             coveredGroups: [1],
@@ -651,12 +716,16 @@ public static class Plan80ActiveTurnCompactionTests
             ],
         };
 
+        // Act through a failed attempt and its retry admission check.
         var result = await compactor.CompactAsync(request, observer);
 
+        // Check that only the initial provider call ran.
         Assert.Equal(ActiveTurnCompactionOutcome.AdmissionRejected, result.Outcome);
         Assert.Equal(1, result.ProviderCalls);
         Assert.Equal(2, provider.Calls);
         Assert.Equal(["before:1", "after:1:Failed"], observer.Order);
+
+        // Verify actual usage remains charged despite the rejected retry.
         Assert.Equal(300, observer.ActualTokensAccrued);
     }
 
@@ -664,6 +733,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Failed_candidate_stream_preserves_partial_reported_usage()
     {
+        // Arrange a stream that reports usage before it fails.
         var model = new UsageThenFailureModelProvider();
         var policy = new ActiveTurnCompactionPolicy { MaximumProviderRetries = 0 };
         var compactor = new ActiveTurnCompactor(
@@ -676,11 +746,15 @@ public static class Plan80ActiveTurnCompactionTests
             TestPromptLoader.Instance);
         var observer = new RecordingAttemptObserver();
 
+        // Act through the stream that fails after reporting usage.
         var result = await compactor.CompactAsync(CreateRequest([CreateGroup(1)]), observer);
 
+        // Check failure and observer completion order.
         Assert.Equal(ActiveTurnCompactionOutcome.ProviderFailure, result.Outcome);
         Assert.Equal(1, result.ProviderCalls);
         Assert.Equal(["before:1", "after:1:Failed"], observer.Order);
+
+        // Assert that the failed attempt retains its partial usage report.
         Assert.Equal(new ModelUsage(100, 20, 1.25m), Assert.Single(observer.Usages));
     }
 
@@ -688,6 +762,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static async Task Cancellation_propagates_without_partial_summary()
     {
+        // Arrange a cancelled caller before candidate generation.
         var policy = new ActiveTurnCompactionPolicy();
         var compactor = new ActiveTurnCompactor(
             new CancellingCandidateProvider(),
@@ -700,6 +775,7 @@ public static class Plan80ActiveTurnCompactionTests
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
 
+        // Act and assert cancellation rather than partial summary activation.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             CompactWithNoOpObserverAsync(
                 compactor,
@@ -711,6 +787,7 @@ public static class Plan80ActiveTurnCompactionTests
     [Fact]
     public static void Task_context_projection_is_required_first_and_explicitly_bounded()
     {
+        // Arrange bounds that require both safe clipping and item omission.
         var policy = new ActiveTurnCompactionPolicy
         {
             MaximumTaskObjectiveCharacters = 2,
@@ -725,8 +802,10 @@ public static class Plan80ActiveTurnCompactionTests
                 new AcceptanceCriterion("required-value"),
             ]);
 
+        // Act by projecting the task into bounded summary context.
         var projected = ActiveTurnTaskContextProjector.Project(task, policy);
 
+        // Assert required-first selection and explicit truncation metadata.
         Assert.Equal("a", projected.Objective);
         Assert.True(projected.ObjectiveWasTruncated);
         var criterion = Assert.Single(projected.AcceptanceIntent);
@@ -743,6 +822,7 @@ public static class Plan80ActiveTurnCompactionTests
     [InlineData(12_001, 0)]
     public static void Configured_retention_preserves_complete_recent_groups(int retainedTokens, int expectedPrefixCount)
     {
+        // Arrange equal-sized complete groups with the selected retention target.
         var policy = new ActiveTurnCompactionPolicy { RetainedRecentTokens = retainedTokens };
         var groups = new[]
         {
@@ -751,11 +831,13 @@ public static class Plan80ActiveTurnCompactionTests
             CreateGroup(3) with { EstimatedTokens = 6_000 },
         };
 
+        // Act by selecting only groups before the required recent tail.
         var prefix = ActiveTurnCompactionCutSelector.SelectEligiblePrefix(
             groups,
             policy,
             policy.RetainedRecentTokens);
 
+        // Assert selection never splits a group.
         Assert.Equal(groups.Take(expectedPrefixCount), prefix);
     }
 
@@ -767,6 +849,7 @@ public static class Plan80ActiveTurnCompactionTests
         IReadOnlyList<string> filesRead,
         IReadOnlyList<string> filesChanged)
     {
+        // Build a candidate with explicit coverage and host file lists.
         return new ActiveTurnCompactionCandidate
         {
             PriorSummaryVersion = priorSummaryVersion,
@@ -795,6 +878,7 @@ public static class Plan80ActiveTurnCompactionTests
         IReadOnlyList<string>? filesChanged = null,
         int payloadCharacters = 0)
     {
+        // Build a complete correlated tool call and result pair.
         var callId = $"call-{sequence}";
         var resultContent = payloadCharacters == 0
             ? $"{{\"group\":{sequence},\"ok\":true}}"
@@ -818,6 +902,8 @@ public static class Plan80ActiveTurnCompactionTests
                 Content = [new ModelContentPart { Kind = ModelContentPartKind.Json, Content = resultContent }],
             },
         ];
+
+        // Attach source identities for cumulative summary coverage.
         ActiveTurnSourceReference[] sources =
         [
             new ActiveTurnSourceReference(
@@ -830,6 +916,8 @@ public static class Plan80ActiveTurnCompactionTests
                 $"invocation-{sequence}",
                 sequence),
         ];
+
+        // Record delivered history with its ordinary wire estimate.
         return new ActiveTurnContinuationGroup
         {
             Sequence = sequence,
@@ -851,6 +939,7 @@ public static class Plan80ActiveTurnCompactionTests
     private static ActiveTurnCompactionRequest CreateRequest(
         IReadOnlyList<ActiveTurnContinuationGroup> groups)
     {
+        // Build a fixed compaction envelope around the supplied eligible prefix.
         return new ActiveTurnCompactionRequest
         {
             RunId = RunId.New(),
@@ -879,6 +968,7 @@ public static class Plan80ActiveTurnCompactionTests
         int outputReserveTokens,
         ModelSensitiveDataPolicy sensitiveDataPolicy = ModelSensitiveDataPolicy.Allowed)
     {
+        // Build the independent summary profile capacity and sensitivity policy.
         return new ActiveTurnCompactionCandidateProfile
         {
             ProfileId = ModelProfileId.New(),
@@ -1118,7 +1208,10 @@ public static class Plan80ActiveTurnCompactionTests
             TimeSpan duration,
             CancellationToken cancellationToken = default)
         {
+            // Record completion order and any usage reported before failure.
             Order.Add($"after:{attempt}:{outcome}");
+
+            // Keep usage reported before a provider failure.
             if (usage is not null)
             {
                 Usages.Add(usage);
@@ -1163,16 +1256,21 @@ public static class Plan80ActiveTurnCompactionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Admit the summary only together with its matching continuation.
             var continuation = Assert.Single(
                 request.ContinuationAdmissionEstimates,
                 item => item.CompactedGroupCount == selectedGroupCount).Estimate;
             var combined = ModelRequestAdmissionEstimator.Combine(admissionEstimate, continuation);
             var status = _budget.Check(ModelRequestAdmissionEstimator.ToBudgetDimensions(combined));
+
+            // Reject the attempt when the combined budget is exhausted.
             if (status.IsExhausted)
             {
                 return false;
             }
 
+            // Record the attempt only after combined admission succeeds.
             await BeforeProviderCallAsync(request, attempt, invocationId, cancellationToken);
             return true;
         }
@@ -1205,6 +1303,7 @@ public static class Plan80ActiveTurnCompactionTests
 
         public BudgetStatus Check(BudgetDimensions delta)
         {
+            // Check all budget dimensions against the prospective cumulative usage.
             var prospective = Add(_used, delta);
             var exhausted = prospective.Tokens > _limit.Tokens
                 || prospective.Calls > _limit.Calls

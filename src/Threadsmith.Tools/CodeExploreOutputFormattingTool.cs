@@ -21,9 +21,12 @@ public sealed class CodeExploreOutputFormattingTool : ITool, IPostSanitizationTo
         IPromptLoader prompts,
         CodeExploreOptions? operationalOptions = null)
     {
+        // Validate the wrapped tool and its rendering dependencies.
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(prompts);
+
+        // Bind the wrapped tool and resolve shared rendering limits.
         _inner = inner;
         _options = options;
         _prompts = prompts;
@@ -93,21 +96,28 @@ public sealed class CodeExploreOutputFormattingTool : ITool, IPostSanitizationTo
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        // Execute through the wrapped tool before selecting a model projection.
         var outputFormat = _options.GetOutputFormat(context.SessionId);
         var execution = await _inner.ExecuteAsync(input, context, cancellationToken);
+
+        // Keep the structured format when Markdown is not selected.
         if (outputFormat != CodeExploreOutputFormat.Markdown)
         {
             return execution;
         }
 
+        // Render Markdown only for a typed exploration result.
         var query = input is CodeExploreInput codeExploreInput
             ? codeExploreInput.Query
             : null;
+
+        // Leave other result types unchanged.
         if (execution.Value is not CodeExploreResult result)
         {
             return execution;
         }
 
+        // Apply the model display budget without replacing structured evidence.
         var markdown = _renderer.Render(
             result,
             query,
@@ -145,12 +155,15 @@ public sealed class CodeExploreOutputFormattingTool : ITool, IPostSanitizationTo
         if (resultWasTruncated || markdownWasTruncated)
         {
             var prompts = new SanitizedCodeExplorePrompts(_prompts, sanitizer);
+
+            // Fit structured evidence to its byte limit.
             if (resultWasTruncated)
             {
                 sanitizedResult = CodeExploreTool.BoundResultToMaximumBytes(sanitizedResult, maximumBytes, prompts, _operationalOptions);
                 resultJson = JsonSerializer.Serialize(sanitizedResult);
             }
 
+            // Fit the existing Markdown projection after sanitization.
             if (modelResultContent is not null)
             {
                 var renderer = new CodeExploreMarkdownRenderer(prompts, _operationalOptions);
@@ -227,9 +240,14 @@ internal sealed class CodeExploreMarkdownRenderer
         string sanitizedMarkdown,
         int maximumUtf8Bytes)
     {
+        // Require a typed result and the sanitized Markdown projection.
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(sanitizedMarkdown);
+
+        // Render the sanitized query through the existing projection path.
         var rendered = Render(result, ExtractExplorationQuery(sanitizedMarkdown), maximumUtf8Bytes);
+
+        // Skip the second sanitization when no sanitizer is present.
         if (_prompts is not SanitizedCodeExplorePrompts sanitizedPrompts)
         {
             return rendered;
@@ -247,17 +265,25 @@ internal sealed class CodeExploreMarkdownRenderer
         int? maximumUtf8Bytes,
         out bool wasTruncated)
     {
+        // Require a result before applying the display budget.
         ArgumentNullException.ThrowIfNull(result);
+
+        // Return the full projection when it fits the effective display ceiling.
         var maximumBytes = ResolveRenderedMarkdownMaximumBytes(result, maximumUtf8Bytes);
         var projected = result;
         var markdown = RenderUnbounded(projected, query);
         wasTruncated = Encoding.UTF8.GetByteCount(markdown) > maximumBytes;
+
+        // Return complete content when no reduction is needed.
         if (!wasTruncated)
         {
             return markdown;
         }
 
+        // Reserve the omission notice before reducing evidence.
         var contentMaximumBytes = GetModelBudgetContentMaximumBytes(maximumBytes);
+
+        // Return only the notice when no content space remains.
         if (contentMaximumBytes <= 0)
         {
             return AppendModelBudgetOmission(string.Empty, maximumBytes);
@@ -270,18 +296,21 @@ internal sealed class CodeExploreMarkdownRenderer
             markdown = RenderUnbounded(projected, query);
         }
 
+        // Reduce secondary evidence when the projection is still too large.
         if (Encoding.UTF8.GetByteCount(markdown) > contentMaximumBytes)
         {
             projected = CompactSecondaryEvidenceForMarkdown(projected, contentMaximumBytes);
             markdown = RenderUnbounded(projected, query);
         }
 
+        // Reduce source sections only after secondary evidence.
         if (Encoding.UTF8.GetByteCount(markdown) > contentMaximumBytes
             && projected.FileSections.Count > 0)
         {
             (projected, markdown) = FitSourceSections(projected, query, contentMaximumBytes);
         }
 
+        // Keep recovery information in the final bounded projection.
         var boundedContent = Encoding.UTF8.GetByteCount(markdown) > contentMaximumBytes
             ? BoundMarkdownPreservingContinuations(projected, query, contentMaximumBytes)
             : markdown;
@@ -299,16 +328,20 @@ internal sealed class CodeExploreMarkdownRenderer
         CodeExploreResult result,
         int? modelMaximumBytes)
     {
+        // Combine the configured display ceiling with the adaptive tier.
         var maximumBytes = Math.Min(_operationalOptions.MaximumMarkdownBytes, result.EffectiveMaximumMarkdownBytes ?? int.MaxValue);
         var tier = _operationalOptions.AdaptiveSizingEnabled
             && result.AdaptiveBudget?.AdaptiveDefaultsApplied == true
             ? _operationalOptions.GetTier(result.AdaptiveBudget.RepositoryScale.Tier)
             : null;
+
+        // Apply the repository tier when the display limit is bounded.
         if (tier is not null && maximumBytes != int.MaxValue)
         {
             maximumBytes = Math.Min(maximumBytes, tier.MaximumMarkdownBytes);
         }
 
+        // Apply the model limit after configured and adaptive limits.
         return modelMaximumBytes is > 0 ? Math.Min(maximumBytes, modelMaximumBytes.Value) : maximumBytes;
     }
 
@@ -321,13 +354,18 @@ internal sealed class CodeExploreMarkdownRenderer
         var sections = result.FileSections.OrderByDescending(section => section.Source.NumberedLines.Count > 0).ToArray();
         var separator = Environment.NewLine + Environment.NewLine;
         var separatorBytes = Encoding.UTF8.GetByteCount(separator);
+
+        // Try progressively smaller source prefixes with recovery details.
         for (var retainedCount = sections.Length; retainedCount >= 1; retainedCount--)
         {
+            // Measure this source prefix without its continuation footer.
             var candidate = retainedCount == sections.Length
                 ? result
                 : ProjectSourceSectionPrefix(result, sections, retainedCount);
             var body = RenderUnbounded(RemoveContinuationTargets(candidate), query).TrimEnd();
             var remaining = maximumBytes - Encoding.UTF8.GetByteCount(body);
+
+            // Reject prefixes that leave no space for recovery.
             if (remaining < 0)
             {
                 continue;
@@ -335,6 +373,8 @@ internal sealed class CodeExploreMarkdownRenderer
 
             // Shorten the follow-up list before dropping useful source. Keep a detailed retry if one is needed.
             var footer = CreateBoundedContinuationMarkdown(candidate, query, remaining - separatorBytes, requireDetails: true);
+
+            // Keep the first prefix that fits with its recovery footer.
             if (footer is not null)
             {
                 return (candidate, CombineMarkdownBodyAndContinuations(body, footer, separator));
@@ -351,6 +391,7 @@ internal sealed class CodeExploreMarkdownRenderer
         IReadOnlyList<CodeExploreFileSection> sections,
         int retainedCount)
     {
+        // Keep the selected prefix in its existing order.
         var retained = sections.Take(retainedCount).ToArray();
 
         // Reuse structured final-fit recovery; visible source and existing exact replay remain disjoint.
@@ -359,6 +400,8 @@ internal sealed class CodeExploreMarkdownRenderer
             retained,
             sections.Skip(retainedCount).ToArray(),
             RenderPrompt(PromptFileNames.ToolCodeExploreMarkdownSourceOmissionReason));
+
+        // Update visible sections and coverage with their replay targets.
         return result with
         {
             FileSections = retained,
@@ -373,8 +416,11 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private CodeExploreResult CompactSecondaryEvidenceForMarkdown(CodeExploreResult result, int maximumBytes)
     {
+        // Record ambiguity evidence removed from the compact projection.
         var omittedAlternatives = result.ResolvedAnchors.Sum(resolution => resolution.Alternatives.Count);
         var omissions = result.Omissions.ToList();
+
+        // Record the count only when alternatives were removed.
         if (omittedAlternatives > 0)
         {
             omissions.Add(ModelVisibleStructuredFact.Exact($"{omittedAlternatives} ambiguity alternatives omitted to fit the result."));
@@ -382,6 +428,8 @@ internal sealed class CodeExploreMarkdownRenderer
 
         // Keep replay targets for removed relationships through the existing cursor path.
         var blastRadius = result.BlastRadius;
+
+        // Replace removed impact items with distinct recovery targets.
         if (blastRadius is not null)
         {
             var targets = blastRadius.Items.Select(item => new CodeExploreContinuationTarget(
@@ -408,6 +456,8 @@ internal sealed class CodeExploreMarkdownRenderer
 
         // Retain one artifact relationship and its first content line, plus exact recovery targets.
         var artifacts = result.AssociatedArtifacts;
+
+        // Preserve one requested artifact and recovery for the rest.
         if (RequestsArtifacts(result) && artifacts is { Count: > 0 })
         {
             result = RemoveArtifactsWithContinuations(result);
@@ -417,6 +467,8 @@ internal sealed class CodeExploreMarkdownRenderer
                     ? Encoding.UTF8.GetByteCount(artifactContent.NumberedLines[0])
                     : 0)).First();
             var content = first.Content;
+
+            // Limit the retained artifact to its first content line.
             if (content is { NumberedLines.Count: > 1 })
             {
                 content = content with
@@ -433,6 +485,8 @@ internal sealed class CodeExploreMarkdownRenderer
 
         // Select small rendered flow items before removing any alternative evidence.
         var flow = result.Flow;
+
+        // Keep a small sample of requested flow evidence.
         if (flow is not null)
         {
             var edges = flow.Edges
@@ -445,6 +499,8 @@ internal sealed class CodeExploreMarkdownRenderer
 
             // A boundary must not displace a proven edge, including the section separator.
             var separatorBytes = Encoding.UTF8.GetByteCount(Environment.NewLine + Environment.NewLine);
+
+            // Remove boundaries when they would displace the retained edge.
             if (edges.Length > 0 && GetFlowMarkdownByteCount(flow) + separatorBytes > maximumBytes)
             {
                 flow = flow with { Boundaries = [] };
@@ -465,6 +521,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private CodeExploreResult RemoveArtifactsWithContinuations(CodeExploreResult result)
     {
+        // Replace omitted artifacts with distinct replay targets and incomplete coverage.
         var artifacts = result.AssociatedArtifacts ?? [];
         var addedTargets = CreateArtifactContinuationTargets(
             artifacts,
@@ -474,6 +531,8 @@ internal sealed class CodeExploreMarkdownRenderer
             .Concat(addedTargets)
             .DistinctBy(ArtifactContinuationIdentity, StringComparer.Ordinal)
             .ToArray();
+
+        // Preserve recovery targets while marking artifact content incomplete.
         var coverage = existingCoverage is null
             ? new CodeExploreArtifactCoverage(
                 0,
@@ -499,6 +558,8 @@ internal sealed class CodeExploreMarkdownRenderer
                 FileLimitReached = existingCoverage.FileLimitReached || artifacts.Count > 0,
                 ContinuationTargets = targets,
             };
+
+        // Remove visible artifacts without losing their coverage record.
         return result with
         {
             AssociatedArtifacts = [],
@@ -510,13 +571,16 @@ internal sealed class CodeExploreMarkdownRenderer
         IReadOnlyList<CodeExploreAssociatedArtifact> artifacts,
         long workspaceGeneration)
     {
+        // Create exact recovery targets only for file-backed artifacts.
         foreach (var artifact in artifacts)
         {
+            // Skip logical artifacts that have no file replay target.
             if (artifact.FilePath is not { } filePath)
             {
                 continue;
             }
 
+            // Carry file and origin metadata into the recovery target.
             yield return new CodeExploreArtifactContinuationTarget(
                 filePath,
                 artifact.Content?.Range.StartLine,
@@ -539,23 +603,32 @@ internal sealed class CodeExploreMarkdownRenderer
     {
         // Reserve one complete requested item before fitting recovery cursors or optional source.
         var requested = new StringBuilder();
+
+        // Preserve requested impact evidence as a complete section.
         if (result.RequestedMode == CodeExploreMode.Impact && result.BlastRadius is { Items.Count: > 0 })
         {
             AppendBlastRadius(requested, result.BlastRadius);
         }
+
+        // Preserve requested flow evidence instead of impact evidence.
         else if (result.RequestedMode == CodeExploreMode.Flow)
         {
             AppendFlow(requested, result.Flow);
         }
+
+        // Preserve artifact evidence when artifacts are the requested output.
         else if (RequestsArtifacts(result))
         {
             AppendAssociatedArtifacts(requested, result.AssociatedArtifacts);
         }
 
+        // Measure the requested section before assigning the remaining budget.
         var separator = Environment.NewLine + Environment.NewLine;
         var separatorBytes = Encoding.UTF8.GetByteCount(separator);
         var requestedMarkdown = requested.ToString().TrimEnd();
         var requestedBytes = Encoding.UTF8.GetByteCount(requestedMarkdown);
+
+        // Drop a requested section that cannot fit as a complete unit.
         if (requestedBytes + separatorBytes > maximumBytes)
         {
             requestedMarkdown = string.Empty;
@@ -569,6 +642,8 @@ internal sealed class CodeExploreMarkdownRenderer
             Flow = result.RequestedMode == CodeExploreMode.Flow ? null : result.Flow,
             AssociatedArtifacts = RequestsArtifacts(result) ? [] : result.AssociatedArtifacts,
         };
+
+        // Fit recovery and optional content in the remaining space.
         var remainingBytes = maximumBytes - requestedBytes - (requestedBytes > 0 ? separatorBytes : 0);
         var continuationMarkdown = CreateBoundedContinuationMarkdown(result, query, remainingBytes, requireDetails: false) ?? string.Empty;
         var continuationBytes = Encoding.UTF8.GetByteCount(continuationMarkdown);
@@ -585,11 +660,13 @@ internal sealed class CodeExploreMarkdownRenderer
         string continuationMarkdown,
         string separator)
     {
+        // Return the body alone when no recovery footer is present.
         if (string.IsNullOrWhiteSpace(continuationMarkdown))
         {
             return body.TrimEnd();
         }
 
+        // Add a separator only when both body and footer contain text.
         return string.IsNullOrWhiteSpace(body)
             ? continuationMarkdown
             : body.TrimEnd() + separator + continuationMarkdown;
@@ -597,6 +674,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static CodeExploreResult RemoveContinuationTargets(CodeExploreResult result)
     {
+        // Remove all retry sections when measuring body content alone.
         return result with
         {
             ContinuationTargets = [],
@@ -616,13 +694,19 @@ internal sealed class CodeExploreMarkdownRenderer
         int maximumBytes,
         bool requireDetails)
     {
+        // Skip the footer when no omitted evidence requires recovery.
         var continuations = CreateMarkdownContinuations(result, query);
+
+        // Return an empty footer when no recovery count or target remains.
         if (continuations.Count == 0 && result.OmittedSourceContinuationCount == 0)
         {
             return string.Empty;
         }
 
+        // Fit complete retry details before falling back to compact pointers.
         var selected = SelectVisibleContinuations(continuations, result);
+
+        // Try smaller target lists while retaining full cursor details.
         for (var retainedCount = selected.Count; retainedCount >= 1; retainedCount--)
         {
             var builder = new StringBuilder();
@@ -633,6 +717,8 @@ internal sealed class CodeExploreMarkdownRenderer
                 result.OmittedSourceContinuationCount,
                 includeCursorDetails: true);
             var markdown = builder.ToString();
+
+            // Keep the first complete footer that fits.
             if (Encoding.UTF8.GetByteCount(markdown) <= maximumBytes)
             {
                 return markdown;
@@ -645,6 +731,7 @@ internal sealed class CodeExploreMarkdownRenderer
             return null;
         }
 
+        // Try compact pointers when full retry details are not required.
         for (var retainedCount = selected.Count; retainedCount >= 0; retainedCount--)
         {
             var builder = new StringBuilder();
@@ -655,6 +742,8 @@ internal sealed class CodeExploreMarkdownRenderer
                 result.OmittedSourceContinuationCount,
                 includeCursorDetails: false);
             var markdown = builder.ToString();
+
+            // Keep the first compact footer that fits.
             if (Encoding.UTF8.GetByteCount(markdown) <= maximumBytes)
             {
                 return markdown;
@@ -690,21 +779,26 @@ internal sealed class CodeExploreMarkdownRenderer
         int maximumBytes,
         string? modelBudgetOmission)
     {
+        // Keep complete Markdown when it already fits.
         if (Encoding.UTF8.GetByteCount(markdown) <= maximumBytes)
         {
             return markdown;
         }
 
+        // Reserve the optional omission footer before admitting complete lines.
         var newline = Environment.NewLine;
         var omission = modelBudgetOmission is null
             ? string.Empty
             : modelBudgetOmission + newline;
+
+        // Clip the notice itself when it exceeds the full budget.
         if (modelBudgetOmission is not null
             && Encoding.UTF8.GetByteCount(omission) > maximumBytes)
         {
             return BoundTextToUtf8Bytes(modelBudgetOmission, maximumBytes);
         }
 
+        // Track the admitted bytes and any open code fence.
         var builder = new StringBuilder();
         var usedBytes = 0;
         string? openFence = null;
@@ -715,12 +809,16 @@ internal sealed class CodeExploreMarkdownRenderer
             var segment = line + newline;
             var nextOpenFence = GetOpenFenceAfterLine(line, openFence);
             var reservedSuffix = omission;
+
+            // Reserve the closing delimiter before admitting this line.
             if (nextOpenFence is not null)
             {
                 reservedSuffix = nextOpenFence + newline + reservedSuffix;
             }
 
             var segmentBytes = Encoding.UTF8.GetByteCount(segment);
+
+            // Stop before the next complete line would exceed the budget.
             if (usedBytes + segmentBytes + Encoding.UTF8.GetByteCount(reservedSuffix) > maximumBytes)
             {
                 break;
@@ -731,18 +829,21 @@ internal sealed class CodeExploreMarkdownRenderer
             openFence = nextOpenFence;
         }
 
+        // Close any admitted fence before the omission notice.
         if (openFence is not null)
         {
             builder.Append(openFence);
             builder.Append(newline);
         }
 
+        // Append the reserved notice after all admitted content and fences.
         builder.Append(omission);
         return builder.ToString();
     }
 
     private string RenderUnbounded(CodeExploreResult result, string? query)
     {
+        // Preserve section order in the complete model projection.
         var builder = new StringBuilder();
         AppendHeader(builder, result, query);
         AppendAvailability(builder, result);
@@ -759,20 +860,27 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private string AppendModelBudgetOmission(string markdown, int maximumBytes)
     {
+        // Keep a complete omission notice even when no content fits.
         var newline = Environment.NewLine;
         var omission = GetModelBudgetOmission();
         var omissionLine = omission + newline;
+
+        // Bound the notice when it is larger than the entire budget.
         if (Encoding.UTF8.GetByteCount(omissionLine) > maximumBytes)
         {
             return BoundTextToUtf8Bytes(omission, maximumBytes);
         }
 
+        // Return the notice alone when no body content remains.
         var trimmedMarkdown = markdown.TrimEnd();
+
+        // Skip the separator for an empty body.
         if (trimmedMarkdown.Length == 0)
         {
             return omissionLine;
         }
 
+        // Fit content in the space left after the notice and separator.
         var separator = newline + newline;
         var contentMaximumBytes = maximumBytes
             - Encoding.UTF8.GetByteCount(separator)
@@ -795,18 +903,25 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static string? GetOpenFenceAfterLine(string line, string? openFence)
     {
+        // Recognize opening backtick runs before matching an existing closing fence.
         var fenceLength = 0;
+
+        // Count the leading backticks that can form a fence.
         while (fenceLength < line.Length && line[fenceLength] == '`')
         {
             fenceLength++;
         }
 
+        // Ignore backtick runs that are too short for a code fence.
         if (fenceLength < 3)
         {
             return openFence;
         }
 
+        // Close only the exact delimiter that opened the current fence.
         var fence = line[..fenceLength];
+
+        // Open a new fence when no delimiter is active.
         if (openFence is null)
         {
             return fence;
@@ -819,11 +934,16 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static string BoundTextToUtf8Bytes(string text, int maximumBytes)
     {
+        // Track output bytes without splitting Unicode characters.
         var builder = new StringBuilder();
         var usedBytes = 0;
+
+        // Admit complete Unicode runes within the UTF-8 ceiling.
         foreach (var rune in text.EnumerateRunes())
         {
             var runeBytes = rune.Utf8SequenceLength;
+
+            // Stop before a complete rune would exceed the byte limit.
             if (usedBytes + runeBytes > maximumBytes)
             {
                 break;
@@ -838,6 +958,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private void AppendHeader(StringBuilder builder, CodeExploreResult result, string? query)
     {
+        // Use the source location as the query for continuation results.
         if (result.IsSourceContinuation)
         {
             query = result.FileSections.Count > 0
@@ -845,23 +966,30 @@ internal sealed class CodeExploreMarkdownRenderer
                 : result.ResolvedAnchors.Count > 0 ? result.ResolvedAnchors[0].Input : null;
         }
 
+        // Count distinct semantic identities across anchors and source sections.
         var symbols = new HashSet<string>(StringComparer.Ordinal);
+
+        // Collect selected anchor symbols without duplicates.
         foreach (var resolution in result.ResolvedAnchors)
         {
+            // Count only anchors with a selected symbol.
             if (resolution.SelectedSymbol is { } symbol)
             {
                 _ = symbols.Add(symbol.Id);
             }
         }
 
+        // Include semantic identities from all returned sections.
         foreach (var section in result.FileSections)
         {
+            // Add each section identity to the shared distinct set.
             foreach (var symbol in section.SemanticIdentities)
             {
                 _ = symbols.Add(symbol.Id);
             }
         }
 
+        // Render bounded query text with distinct symbol and file counts.
         var fileCount = result.FileSections
             .Select(section => section.FilePath)
             .Distinct(PathComparer)
@@ -881,12 +1009,14 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private void AppendAvailability(StringBuilder builder, CodeExploreResult result)
     {
+        // Show availability details only when exploration is limited.
         if (result.Availability is not { } availability
             || availability.Status == CodeExploreAvailabilityStatus.Available)
         {
             return;
         }
 
+        // Render the limited availability status and its reason.
         AppendPromptBlock(
             builder,
             PromptFileNames.ToolCodeExploreAvailabilitySection,
@@ -897,18 +1027,23 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private void AppendBlastRadius(StringBuilder builder, CodeExploreBlastRadius? blastRadius)
     {
+        // Skip impact output when no blast-radius result is present.
         if (blastRadius is null)
         {
             return;
         }
 
+        // Choose representative relationships before computing shown-row totals.
         var impactItems = new StringBuilder();
         var visibleItems = SelectRepresentativeImpactItems(blastRadius.Items);
+
+        // Render each selected impact relationship.
         foreach (var item in visibleItems)
         {
             impactItems.AppendLine(FormatImpactItem(item));
         }
 
+        // Keep hidden-row counts separate from distinct search totals.
         AppendHiddenCount(
             impactItems,
             blastRadius.Items.Count,
@@ -952,6 +1087,7 @@ internal sealed class CodeExploreMarkdownRenderer
     private IReadOnlyList<CodeExploreBlastRadiusItem> SelectRepresentativeImpactItems(
         IReadOnlyList<CodeExploreBlastRadiusItem> items)
     {
+        // Preserve input rank within each prioritized impact kind.
         return items
             .Select((item, index) => new { Item = item, Index = index })
             .GroupBy(entry => entry.Item.Kind)
@@ -966,6 +1102,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static int GetImpactKindPriority(ImpactKind kind)
     {
+        // Rank direct semantic evidence before project and test summaries.
         return kind switch
         {
             ImpactKind.Caller => 0,
@@ -985,6 +1122,8 @@ internal sealed class CodeExploreMarkdownRenderer
     {
         // Only source-bearing sections belong under the source heading.
         var sourceSections = sections.Where(section => section.Source.NumberedLines.Count > 0).ToArray();
+
+        // Omit the source heading when no section contains source lines.
         if (sourceSections.Length == 0)
         {
             return;
@@ -992,11 +1131,15 @@ internal sealed class CodeExploreMarkdownRenderer
 
         // The numbered source contains the declaration; do not repeat its signature or selection reason.
         var items = new StringBuilder();
+
+        // Render each source section with its location and balanced fence.
         foreach (var section in sourceSections)
         {
             items.AppendLine($"**{FormatCodeSpan(section.FilePath)}:{FormatRange(section.Source.Range)}**");
             var fence = CreateFence(section.Source.NumberedLines);
             items.AppendLine(fence + "csharp");
+
+            // Preserve each numbered source line unchanged.
             foreach (var line in section.Source.NumberedLines)
             {
                 items.AppendLine(line);
@@ -1004,6 +1147,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
             items.AppendLine(fence);
 
+            // Show the completeness state for partial source.
             if (section.Source.Completeness != CodeExploreSourceCompleteness.Complete)
             {
                 items.AppendLine(RenderPrompt(
@@ -1013,19 +1157,24 @@ internal sealed class CodeExploreMarkdownRenderer
                         ("SourceRange", FormatRange(section.Source.Range)))));
             }
 
+            // Identify generated or linked source separately from its content.
             if (section.IsGenerated || section.IsLinked)
             {
                 var classifications = new List<string>();
+
+                // Label source created by a generator.
                 if (section.IsGenerated)
                 {
                     classifications.Add("generated");
                 }
 
+                // Label source linked from another project.
                 if (section.IsLinked)
                 {
                     classifications.Add("linked");
                 }
 
+                // Publish the combined generated and linked labels.
                 items.AppendLine(RenderPrompt(
                     PromptFileNames.ToolCodeExploreSourceClassification,
                     Tokens(("Classifications", string.Join(", ", classifications)))));
@@ -1034,6 +1183,7 @@ internal sealed class CodeExploreMarkdownRenderer
             items.AppendLine();
         }
 
+        // Publish the assembled source sections.
         AppendPromptBlock(
             builder,
             PromptFileNames.ToolCodeExploreSourceSection,
@@ -1049,12 +1199,16 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private void AppendFlow(StringBuilder builder, CodeExploreFlow? flow)
     {
+        // Skip flow output when no edges or boundaries are present.
         if (flow is null or { Edges.Count: 0, Boundaries.Count: 0 })
         {
             return;
         }
 
+        // Render proven edges with their available call-site evidence.
         var items = new StringBuilder();
+
+        // Render the bounded list of proven call edges.
         foreach (var edge in flow.Edges.Take(_operationalOptions.MarkdownMaximumFlowEdges))
         {
             var promptFileName = edge.CallSite is null
@@ -1067,6 +1221,8 @@ internal sealed class CodeExploreMarkdownRenderer
                 ("DispatchKind", edge.DispatchKind.ToString()),
                 ("Proof", BoundInline(edge.Proof, _operationalOptions.MarkdownMaximumDetailCharacters)),
             };
+
+            // Add source coordinates when a call site is available.
             if (edge.CallSite is { } callSite)
             {
                 tokens.Add(("CallSiteFile", FormatCodeSpan(callSite.FilePath)));
@@ -1076,11 +1232,14 @@ internal sealed class CodeExploreMarkdownRenderer
             items.AppendLine(RenderPrompt(promptFileName, Tokens([.. tokens])));
         }
 
+        // Follow edge evidence with traversal boundaries and omission counts.
         AppendHiddenCount(
             items,
             flow.Edges.Count,
             _operationalOptions.MarkdownMaximumFlowEdges,
             PromptFileNames.ToolCodeExploreHiddenFlowEdges);
+
+        // Explain where proven flow traversal stopped.
         foreach (var boundary in flow.Boundaries.Take(_operationalOptions.MarkdownMaximumFlowBoundaries))
         {
             items.AppendLine(RenderPrompt(
@@ -1091,6 +1250,7 @@ internal sealed class CodeExploreMarkdownRenderer
                     ("Reason", BoundInline(boundary.Reason, _operationalOptions.MarkdownMaximumDetailCharacters)))));
         }
 
+        // Publish the flow section with hidden-boundary counts.
         AppendHiddenCount(
             items,
             flow.Boundaries.Count,
@@ -1106,11 +1266,13 @@ internal sealed class CodeExploreMarkdownRenderer
         StringBuilder builder,
         IReadOnlyList<CodeExploreAssociatedArtifact>? artifacts)
     {
+        // Skip the artifact section when no artifacts were returned.
         if (artifacts is not { Count: > 0 })
         {
             return;
         }
 
+        // Prefer the most complete entry for each physical or logical artifact.
         var distinctArtifacts = artifacts
             .GroupBy(
                 artifact => artifact.FilePath ?? "logical:" + artifact.LogicalName,
@@ -1121,6 +1283,8 @@ internal sealed class CodeExploreMarkdownRenderer
                 .First())
             .ToArray();
         var items = new StringBuilder();
+
+        // Render each selected artifact with its origin and available content.
         foreach (var artifact in distinctArtifacts.Take(_operationalOptions.MarkdownMaximumAssociatedArtifacts))
         {
             var identity = artifact.FilePath
@@ -1132,10 +1296,14 @@ internal sealed class CodeExploreMarkdownRenderer
                     ("Identity", FormatCodeSpan(identity)),
                     ("Relationship", artifact.Relationship.ToString()),
                     ("OriginFile", FormatCodeSpan(artifact.OriginFilePath)))));
+
+            // Include a fenced content block only when lines are available.
             if (artifact.Content is { } content && content.NumberedLines.Count > 0)
             {
                 var fence = CreateFence(content.NumberedLines);
                 items.AppendLine(fence + "text");
+
+                // Preserve each numbered artifact line unchanged.
                 foreach (var line in content.NumberedLines)
                 {
                     items.AppendLine(line);
@@ -1148,6 +1316,7 @@ internal sealed class CodeExploreMarkdownRenderer
             items.AppendLine();
         }
 
+        // Report hidden artifacts before publishing the section.
         AppendHiddenCount(
             items,
             distinctArtifacts.Length,
@@ -1163,12 +1332,16 @@ internal sealed class CodeExploreMarkdownRenderer
         StringBuilder builder,
         CodeExploreAssociatedArtifact artifact)
     {
+        // Collect content and artifact completeness notes.
         var details = CreateArtifactCompletenessDetails(artifact);
+
+        // Skip the note list when there is nothing to explain.
         if (details.Count == 0)
         {
             return;
         }
 
+        // Bound visible completeness notes independently of artifact content.
         foreach (var detail in details.Take(_operationalOptions.MarkdownMaximumArtifactOmissions))
         {
             builder.AppendLine(RenderPrompt(
@@ -1176,6 +1349,7 @@ internal sealed class CodeExploreMarkdownRenderer
                 Tokens(("Detail", BoundInline(detail, _operationalOptions.MarkdownMaximumDetailCharacters)))));
         }
 
+        // Report any notes omitted by the display limit.
         AppendHiddenCount(
             builder,
             details.Count,
@@ -1186,19 +1360,27 @@ internal sealed class CodeExploreMarkdownRenderer
     private IReadOnlyList<string> CreateArtifactCompletenessDetails(
         CodeExploreAssociatedArtifact artifact)
     {
+        // Explain missing or partial content before adding artifact-level omissions.
         var details = new List<string>();
         var content = artifact.Content;
+
+        // Explain absent content unless an artifact omission already does so.
         if (content is null)
         {
+            // Add the default notice only when no omission reason exists.
             if (artifact.Omissions.Count == 0)
             {
                 details.Add(RenderPrompt(PromptFileNames.ToolCodeExploreArtifactContentOmitted));
             }
         }
+
+        // Describe empty or partial content when a source record exists.
         else
         {
+            // Select an explanation for a content record with no lines.
             if (content.NumberedLines.Count == 0)
             {
+                // Map the source state to the empty-content notice.
                 details.Add(content.Completeness switch
                 {
                     CodeExploreSourceCompleteness.Complete => RenderPrompt(PromptFileNames.ToolCodeExploreArtifactContentEmpty),
@@ -1207,8 +1389,11 @@ internal sealed class CodeExploreMarkdownRenderer
                     _ => RenderPrompt(PromptFileNames.ToolCodeExploreArtifactContentPartial),
                 });
             }
+
+            // Explain content that has lines but is not complete.
             else if (content.Completeness != CodeExploreSourceCompleteness.Complete)
             {
+                // Map the source state to the remaining-content notice.
                 details.Add(content.Completeness switch
                 {
                     CodeExploreSourceCompleteness.Omitted => RenderPrompt(PromptFileNames.ToolCodeExploreArtifactAdditionalContentOmitted),
@@ -1217,15 +1402,19 @@ internal sealed class CodeExploreMarkdownRenderer
                 });
             }
 
+            // Include exact omitted-range explanations.
             details.AddRange(content.OmittedRanges.Select(omission => RenderPrompt(
                 PromptFileNames.ToolCodeExploreArtifactOmittedRange,
                 Tokens(("Omission", omission)))));
+
+            // Identify content that has an available continuation.
             if (!string.IsNullOrWhiteSpace(content.ContinuationAnchor))
             {
                 details.Add(RenderPrompt(PromptFileNames.ToolCodeExploreArtifactContinuationAvailable));
             }
         }
 
+        // Remove duplicate explanations from the final note list.
         var contentOmissions = content?.OmittedRanges ?? [];
         details.AddRange(artifact.Omissions.Where(omission =>
             !IsDuplicateArtifactContentOmission(omission, contentOmissions)));
@@ -1239,6 +1428,7 @@ internal sealed class CodeExploreMarkdownRenderer
         string omission,
         IReadOnlyList<string> contentOmissions)
     {
+        // Compare both raw and rendered content-omission forms.
         var normalized = omission.Trim();
         return contentOmissions.Any(contentOmission =>
             string.Equals(normalized, contentOmission.Trim(), StringComparison.OrdinalIgnoreCase)
@@ -1254,12 +1444,16 @@ internal sealed class CodeExploreMarkdownRenderer
         StringBuilder builder,
         IReadOnlyList<CodeExploreBackReference>? backReferences)
     {
+        // Skip back-reference output when no prior evidence is referenced.
         if (backReferences is not { Count: > 0 })
         {
             return;
         }
 
+        // Point to source evidence already present in the model context.
         var items = new StringBuilder();
+
+        // Render the bounded set of prior source references.
         foreach (var reference in backReferences.Take(_operationalOptions.MarkdownMaximumBackReferences))
         {
             items.AppendLine(RenderPrompt(
@@ -1271,6 +1465,7 @@ internal sealed class CodeExploreMarkdownRenderer
                     ("Reason", BoundInline(reference.Reason, _operationalOptions.MarkdownMaximumDetailCharacters)))));
         }
 
+        // Publish the references with the hidden-reference count.
         AppendHiddenCount(
             items,
             backReferences.Count,
@@ -1287,12 +1482,16 @@ internal sealed class CodeExploreMarkdownRenderer
         CodeExploreResult result,
         string? query)
     {
+        // Collect recovery targets for this projection.
         var continuations = CreateMarkdownContinuations(result, query);
+
+        // Omit the section when no recovery targets were removed or retained.
         if (continuations.Count == 0 && result.OmittedSourceContinuationCount == 0)
         {
             return;
         }
 
+        // Choose recoverable targets before rendering their retry details.
         var visibleContinuations = SelectVisibleContinuations(continuations, result);
         AppendContinuationSection(
             builder,
@@ -1309,37 +1508,48 @@ internal sealed class CodeExploreMarkdownRenderer
         int omittedSourceContinuationCount,
         bool includeCursorDetails)
     {
+        // Allocate limited retry-detail slots across visible targets.
         var cursorSlots = includeCursorDetails
             ? SelectContinuationCursorSlots(visibleContinuations)
             : [];
         var omittedCursorCount = 0;
         var items = new StringBuilder();
+
+        // Render each pointer with its admitted retry details.
         for (var index = 0; index < visibleContinuations.Count; index++)
         {
             var continuation = visibleContinuations[index];
             AppendContinuationPointer(items, continuation);
+
+            // Keep only the pointer in the compact projection.
             if (!includeCursorDetails)
             {
                 continue;
             }
 
+            // Show retry text when this cursor has a display slot.
             if (continuation.Cursor is { } cursor && cursorSlots.Contains(index))
             {
                 items.AppendLine(RenderPrompt(
                     PromptFileNames.ToolCodeExploreContinuationRetryQuery,
                     Tokens(("Cursor", FormatCodeSpan(cursor)))));
             }
+
+            // Explain targets that have no replay cursor.
             else if (continuation.Cursor is null)
             {
                 items.AppendLine(RenderPrompt(
                     PromptFileNames.ToolCodeExploreContinuationCursorUnavailable));
             }
+
+            // Count available cursors hidden by the detail limit.
             else
             {
                 omittedCursorCount++;
             }
         }
 
+        // Report cursor and target omissions without hiding their distinct counts.
         if (omittedCursorCount > 0)
         {
             items.AppendLine(RenderPrompt(
@@ -1364,6 +1574,7 @@ internal sealed class CodeExploreMarkdownRenderer
         StringBuilder builder,
         MarkdownContinuationTarget continuation)
     {
+        // Render source recovery as a path and optional line range.
         if (IsSourceContinuation(continuation))
         {
             var sourcePath = string.IsNullOrWhiteSpace(continuation.FilePath)
@@ -1374,6 +1585,8 @@ internal sealed class CodeExploreMarkdownRenderer
             builder.Append(":** ");
             builder.Append(FormatCodeSpan(sourcePath));
             builder.Append(FormatOptionalRange(continuation.StartLine, continuation.EndLine));
+
+            // Show the required reason when no source replay cursor exists.
             if (continuation.Cursor is null && !string.IsNullOrWhiteSpace(continuation.Reason))
             {
                 builder.Append(" — ");
@@ -1384,6 +1597,7 @@ internal sealed class CodeExploreMarkdownRenderer
             return;
         }
 
+        // Show semantic or artifact identity with its optional source location.
         var location = string.IsNullOrWhiteSpace(continuation.FilePath)
             ? string.Empty
             : $" — {FormatCodeSpan(continuation.FilePath)}{FormatOptionalRange(continuation.StartLine, continuation.EndLine)}";
@@ -1392,6 +1606,8 @@ internal sealed class CodeExploreMarkdownRenderer
         builder.Append(":** ");
         builder.Append(FormatCodeSpan(continuation.Anchor));
         builder.Append(location);
+
+        // Show the recovery reason when no semantic or artifact cursor exists.
         if (continuation.Cursor is null && !string.IsNullOrWhiteSpace(continuation.Reason))
         {
             builder.Append(" — ");
@@ -1418,10 +1634,13 @@ internal sealed class CodeExploreMarkdownRenderer
         IReadOnlyList<MarkdownContinuationTarget> continuations,
         CodeExploreResult result)
     {
+        // Retain source recovery before selecting optional continuation kinds.
         var sourceContinuations = continuations
             .Where(IsSourceContinuation)
             .ToArray();
         var optionalContinuations = new List<MarkdownContinuationTarget>();
+
+        // Select replayable targets for each optional evidence kind.
         foreach (var group in continuations
             .Where(continuation => !IsSourceContinuation(continuation))
             .GroupBy(continuation => continuation.Kind))
@@ -1430,16 +1649,21 @@ internal sealed class CodeExploreMarkdownRenderer
                 .Where(continuation => continuation.Cursor is not null)
                 .Take(_operationalOptions.MarkdownMaximumOptionalContinuationsPerKind)
                 .ToArray();
+
+            // Prefer targets that have complete retry cursors.
             if (replayable.Length > 0)
             {
                 optionalContinuations.AddRange(replayable);
             }
+
+            // Keep one pointer when the kind has no replayable target.
             else
             {
                 optionalContinuations.Add(group.First());
             }
         }
 
+        // Give explicitly requested evidence priority in the visible list.
         return sourceContinuations
             .Concat(optionalContinuations.OrderBy(target => GetContinuationPriority(target, result))
                 .Take(_operationalOptions.MarkdownMaximumOptionalContinuations))
@@ -1450,13 +1674,17 @@ internal sealed class CodeExploreMarkdownRenderer
     private HashSet<int> SelectContinuationCursorSlots(
         IReadOnlyList<MarkdownContinuationTarget> continuations)
     {
+        // Give each continuation kind a retry slot before filling spare slots.
         var slots = new HashSet<int>();
         var cursorCandidates = continuations
             .Select((continuation, index) => new { Continuation = continuation, Index = index })
             .Where(item => item.Continuation.Cursor is not null)
             .ToArray();
+
+        // Reserve one cursor slot for each available evidence kind.
         foreach (var group in cursorCandidates.GroupBy(item => item.Continuation.Kind))
         {
+            // Stop reserving slots at the configured cursor limit.
             if (slots.Count >= _operationalOptions.MarkdownMaximumContinuationCursors)
             {
                 return slots;
@@ -1465,8 +1693,10 @@ internal sealed class CodeExploreMarkdownRenderer
             _ = slots.Add(group.First().Index);
         }
 
+        // Use remaining cursor capacity in the original candidate order.
         foreach (var item in cursorCandidates)
         {
+            // Stop filling slots when cursor capacity is exhausted.
             if (slots.Count >= _operationalOptions.MarkdownMaximumContinuationCursors)
             {
                 break;
@@ -1487,7 +1717,10 @@ internal sealed class CodeExploreMarkdownRenderer
         CodeExploreResult result,
         string? query)
     {
+        // Convert source targets into replayable Markdown pointers.
         var continuations = new List<MarkdownContinuationTarget>();
+
+        // Create source replay pointers from the structured targets.
         foreach (var continuation in result.ContinuationTargets)
         {
             continuations.Add(new MarkdownContinuationTarget(
@@ -1500,6 +1733,7 @@ internal sealed class CodeExploreMarkdownRenderer
                 CodeExploreContinuationCursor.CreateSource(continuation, _operationalOptions)));
         }
 
+        // Add relationship recovery without treating it as source recovery.
         foreach (var continuation in result.BlastRadius?.ContinuationTargets ?? [])
         {
             continuations.Add(new MarkdownContinuationTarget(
@@ -1512,6 +1746,7 @@ internal sealed class CodeExploreMarkdownRenderer
                 CodeExploreContinuationCursor.CreateImpact(continuation, _operationalOptions)));
         }
 
+        // Retain artifact origin information in each retry cursor.
         foreach (var continuation in result.ArtifactCoverage?.ContinuationTargets ?? [])
         {
             var artifact = FindArtifactForContinuation(result.AssociatedArtifacts, continuation);
@@ -1525,6 +1760,7 @@ internal sealed class CodeExploreMarkdownRenderer
                 CodeExploreContinuationCursor.CreateArtifact(continuation, artifact, query, _operationalOptions)));
         }
 
+        // Remove repeated pointers while preserving distinct replay cursors.
         return continuations
             .DistinctBy(static continuation => $"{continuation.Kind}:{continuation.Anchor}:{continuation.FilePath}:{continuation.StartLine}:{continuation.EndLine}:{continuation.Cursor}")
             .ToArray();
@@ -1542,17 +1778,22 @@ internal sealed class CodeExploreMarkdownRenderer
         StringBuilder builder,
         IReadOnlyList<CodeExploreNextActionHint>? actions)
     {
+        // Skip recommendations when no actions are available.
         if (actions is not { Count: > 0 })
         {
             return;
         }
 
+        // Bound action messages before reporting the hidden remainder.
         var items = new StringBuilder();
+
+        // Render the bounded recommendation list.
         foreach (var action in actions.Take(_operationalOptions.MarkdownMaximumNextActions))
         {
             items.AppendLine($"- {BoundInline(action.Message, _operationalOptions.MarkdownMaximumDetailCharacters)}");
         }
 
+        // Publish recommendations with the hidden-action count.
         AppendHiddenCount(
             items,
             actions.Count,
@@ -1566,6 +1807,7 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private void AppendOmissions(StringBuilder builder, CodeExploreResult result)
     {
+        // Collect unresolved file anchors for separate omission rows.
         var unresolvedFiles = result.ResolvedAnchors
             .Where(resolution => resolution.Outcome != CodeExploreResolutionOutcome.Resolved
                 && (resolution.Kind == CodeExploreAnchorKind.Path
@@ -1583,6 +1825,8 @@ internal sealed class CodeExploreMarkdownRenderer
                 .Select(reason => new { Reason = reason, Section = section }))
             .GroupBy(item => item.Reason, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First().Section, StringComparer.Ordinal);
+
+        // Merge distinct omission reasons without repeating unresolved-file reasons.
         var omissions = result.Omissions
             .Concat(result.Coverage.Omissions)
             .Concat(result.FileSections.SelectMany(section => section.Source.OmittedRanges))
@@ -1593,6 +1837,8 @@ internal sealed class CodeExploreMarkdownRenderer
                 && !unresolvedFiles.Any(resolution => resolution.Reason == omission))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+
+        // Omit the section when all evidence is complete.
         if (omissions.Length == 0 && unresolvedFiles.Length == 0 && omittedSections.Length == 0)
         {
             return;
@@ -1600,11 +1846,16 @@ internal sealed class CodeExploreMarkdownRenderer
 
         // Keep existing coverage and recovery notes ahead of compact declaration locations.
         var items = new StringBuilder();
+
+        // Render unresolved files with their available alternative locations.
         foreach (var resolution in unresolvedFiles)
         {
             items.AppendLine($"- {FormatCodeSpan(resolution.Input)}: {resolution.Outcome}. {BoundInline(resolution.Reason, _operationalOptions.MarkdownMaximumDetailCharacters)}");
+
+            // List source locations that can help resolve the file anchor.
             foreach (var alternative in resolution.Alternatives)
             {
+                // Show only alternatives with a known location.
                 if (alternative.Location is { } location)
                 {
                     items.AppendLine($"  - {FormatCodeSpan(location.FilePath)}");
@@ -1615,21 +1866,28 @@ internal sealed class CodeExploreMarkdownRenderer
         // Put a located row at its first coverage reason, not after all other notes.
         List<(string? Reason, CodeExploreFileSection? Section)> rows = [];
         var locatedSections = new HashSet<CodeExploreFileSection>();
+
+        // Associate each reason with its first omitted source section.
         foreach (var omission in omissions)
         {
+            // Use a located row when a section explains this reason.
             if (sectionsByReason.TryGetValue(omission, out var section))
             {
+                // Add each source section only once.
                 if (locatedSections.Add(section))
                 {
                     rows.Add((null, section));
                 }
             }
+
+            // Keep reasons that have no source location as plain rows.
             else
             {
                 rows.Add((omission, null));
             }
         }
 
+        // Add source locations that have no matched omission reason.
         foreach (var section in omittedSections.Where(locatedSections.Add))
         {
             rows.Add((null, section));
@@ -1637,14 +1895,18 @@ internal sealed class CodeExploreMarkdownRenderer
 
         // Apply one display cap after grouping reasons with their locations.
         var shownReasons = new HashSet<string>(StringComparer.Ordinal);
+
+        // Render the bounded rows and avoid repeated source reasons.
         foreach (var row in rows.Take(_operationalOptions.MarkdownMaximumOmissions))
         {
+            // Render plain reasons without source metadata.
             if (row.Section is not { } section)
             {
                 items.AppendLine("- " + BoundInline(row.Reason ?? string.Empty, _operationalOptions.MarkdownMaximumDetailCharacters));
                 continue;
             }
 
+            // Combine source identity, completeness, and distinct reasons.
             var symbols = string.Join(", ", section.SemanticIdentities
                 .Take(_operationalOptions.MarkdownMaximumSemanticIdentities)
                 .Select(symbol => symbol.DisplayName));
@@ -1659,6 +1921,7 @@ internal sealed class CodeExploreMarkdownRenderer
             items.AppendLine($"- {FormatCodeSpan(section.FilePath)}:{FormatRange(section.Source.Range)} — {section.Source.Completeness}.{label}{detail}");
         }
 
+        // Publish omissions with the count of rows hidden by the limit.
         AppendHiddenCount(
             items,
             rows.Count,
@@ -1672,11 +1935,13 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static string FormatOptionalRange(int? startLine, int? endLine)
     {
+        // Leave the location suffix empty when no start line is known.
         if (startLine is null)
         {
             return string.Empty;
         }
 
+        // Choose a single-line suffix or an inclusive line range.
         return endLine is null || endLine == startLine
             ? $":L{startLine.Value.ToString(CultureInfo.InvariantCulture)}"
             : $":L{startLine.Value.ToString(CultureInfo.InvariantCulture)}-L{endLine.Value.ToString(CultureInfo.InvariantCulture)}";
@@ -1698,22 +1963,29 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static string FormatCodeSpan(string value)
     {
+        // Choose a delimiter longer than any backtick run in the display text.
         var clean = CleanInline(value);
         var maximumRun = 0;
         var currentRun = 0;
+
+        // Measure the longest backtick run in the display text.
         foreach (var character in clean)
         {
+            // Extend the current delimiter run for a backtick.
             if (character == '`')
             {
                 currentRun++;
                 maximumRun = Math.Max(maximumRun, currentRun);
             }
+
+            // Start a new delimiter run after other characters.
             else
             {
                 currentRun = 0;
             }
         }
 
+        // Pad edge backticks so they cannot join the delimiter.
         var delimiter = new string('`', Math.Max(1, maximumRun + 1));
         return clean.StartsWith('`') || clean.EndsWith('`')
             ? $"{delimiter} {clean} {delimiter}"
@@ -1722,30 +1994,42 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private string? ExtractExplorationQuery(string markdown)
     {
+        // Locate the literal exploration header prefix.
         var prefixIndex = markdown.IndexOf(_explorationPrefix, StringComparison.Ordinal);
+
+        // Stop when the projection does not contain the expected header.
         if (prefixIndex < 0)
         {
             return null;
         }
 
+        // Determine the exact code-span delimiter used for the query.
         var codeSpanStart = prefixIndex + _explorationPrefix.Length;
         var delimiterLength = 0;
+
+        // Count the query code-span delimiter without reading past the text.
         while (codeSpanStart + delimiterLength < markdown.Length
             && markdown[codeSpanStart + delimiterLength] == '`')
         {
             delimiterLength++;
         }
 
+        // Reject a header with no code-span delimiter.
         if (delimiterLength == 0)
         {
             return null;
         }
 
+        // Accept a closing delimiter only when the literal header suffix follows it.
         var delimiter = new string('`', delimiterLength);
         var closingIndex = markdown.IndexOf(delimiter, codeSpanStart + delimiterLength, StringComparison.Ordinal);
+
+        // Check delimiter candidates until the header suffix matches.
         while (closingIndex >= 0)
         {
             var suffixIndex = closingIndex + delimiterLength;
+
+            // Extract the query only at the verified header boundary.
             if (markdown.AsSpan(suffixIndex).StartsWith(_explorationSuffix, StringComparison.Ordinal))
             {
                 var query = markdown[(codeSpanStart + delimiterLength)..closingIndex];
@@ -1767,6 +2051,8 @@ internal sealed class CodeExploreMarkdownRenderer
         string promptFileName)
     {
         var hidden = count - maximum;
+
+        // Show a hidden-item count only when the display limit removed items.
         if (hidden > 0)
         {
             builder.AppendLine(RenderPrompt(
@@ -1784,10 +2070,13 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static (string Prefix, string Suffix) GetExplorationFrame(IPromptLoader prompts)
     {
+        // Locate the display-query token in the header template.
         const string displayQueryToken = "{{DisplayQuery}}";
         var template = prompts.Get(PromptFileNames.ToolCodeExploreResultHeader)
             .ReplaceLineEndings(Environment.NewLine);
         var tokenIndex = template.IndexOf(displayQueryToken, StringComparison.Ordinal);
+
+        // Reject templates that cannot frame a display query.
         if (tokenIndex < 0)
         {
             throw new InvalidOperationException("The code exploration result header is missing its display-query token.");
@@ -1827,17 +2116,25 @@ internal sealed class CodeExploreMarkdownRenderer
 
     private static string CreateFence(IReadOnlyList<string> lines)
     {
+        // Choose a fence that cannot occur in the source content.
         var maximumRun = 0;
+
+        // Measure backtick runs across all source lines.
         foreach (var line in lines)
         {
             var currentRun = 0;
+
+            // Find the longest delimiter run within this line.
             foreach (var character in line)
             {
+                // Extend the current run when a backtick is found.
                 if (character == '`')
                 {
                     currentRun++;
                     maximumRun = Math.Max(maximumRun, currentRun);
                 }
+
+                // Reset the run when the next character is not a backtick.
                 else
                 {
                     currentRun = 0;
@@ -1845,6 +2142,7 @@ internal sealed class CodeExploreMarkdownRenderer
             }
         }
 
+        // Use a delimiter longer than every run in the content.
         return new string('`', Math.Max(3, maximumRun + 1));
     }
 

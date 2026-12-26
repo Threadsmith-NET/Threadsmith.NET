@@ -45,6 +45,7 @@ public sealed record PlanFileIntent
     /// <summary>Returns every repository-relative path governed by this intent.</summary>
     public IReadOnlyList<string> GetAffectedPaths()
     {
+        // Include the destination only for an intent that supplies one.
         return string.IsNullOrWhiteSpace(DestinationPath)
             ? [Path]
             : [Path, DestinationPath];

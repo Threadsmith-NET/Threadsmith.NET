@@ -16,6 +16,7 @@ internal static class CodeExploreContinuationPlanner
         int gapLines,
         StringComparer pathComparer)
     {
+        // Validate the evidence inputs before comparing source intervals.
         ArgumentNullException.ThrowIfNull(targets);
         ArgumentNullException.ThrowIfNull(emissions);
         ArgumentNullException.ThrowIfNull(references);
@@ -30,6 +31,8 @@ internal static class CodeExploreContinuationPlanner
             .ToLookup(item => item.FilePath, pathComparer);
         var ranked = targets.Select((target, rank) => (Target: target, Rank: rank));
         var result = new List<(CodeExploreContinuationTarget Target, int Rank)>();
+
+        // Compare missing intervals within each file.
         foreach (var file in ranked.GroupBy(item => item.Target.FilePath ?? item.Target.Anchor, pathComparer))
         {
             // Keep other cursor semantics and incompatible snapshot identities independent.
@@ -38,11 +41,17 @@ internal static class CodeExploreContinuationPlanner
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(2)
                 .ToArray();
+
+            // Use a snapshot identity only when the visible evidence agrees.
             var digest = digests.Length == 1 ? digests[0] : null;
             var exact = new List<(CodeExploreContinuationTarget Target, int Rank)>();
+
+            // Normalize each target before grouping compatible ranges.
             foreach (var (target, rank) in file)
             {
                 var current = target;
+
+                // Attach the verified snapshot identity when the target has none.
                 if (target.Kind == CodeExploreAnchorKind.Path
                     && target.ExpectedFileSha256 is null
                     && digest is not null
@@ -64,6 +73,8 @@ internal static class CodeExploreContinuationPlanner
                 {
                     exact.Add((current, rank));
                 }
+
+                // Keep targets that do not use exact line ranges unchanged.
                 else
                 {
                     result.Add((current, rank));
@@ -84,6 +95,7 @@ internal static class CodeExploreContinuationPlanner
             }
         }
 
+        // Restore evidence priority after merging compatible intervals.
         return [.. result.OrderBy(item => item.Rank).Select(item => item.Target).Distinct()];
     }
 
@@ -116,22 +128,33 @@ internal static class CodeExploreContinuationPlanner
         for (var index = 0; index < boundaries.Length;)
         {
             var line = boundaries[index].Line;
+
+            // Apply all start and end boundaries at this line.
             do
             {
                 var boundary = boundaries[index++];
+
+                // Track whether visible source covers this interval.
                 if (boundary.Rank < 0)
                 {
+                    // Increase or decrease visible coverage at this boundary.
                     shownCount += boundary.Starts ? 1 : -1;
                 }
+
+                // Admit the target at its first missing line.
                 else if (boundary.Starts)
                 {
                     _ = activeRanks.Add(boundary.Rank);
                 }
+
+                // Remove the target after its final missing line.
                 else
                 {
                     _ = activeRanks.Remove(boundary.Rank);
                 }
             }
+
+            // Continue until all boundaries at this line are applied.
             while (index < boundaries.Length && boundaries[index].Line == line);
 
             // Long arithmetic keeps the end sentinel safe at int.MaxValue.
@@ -141,12 +164,15 @@ internal static class CodeExploreContinuationPlanner
             }
 
             var end = boundaries[index].Line - 1;
+
+            // Keep visible intervals as barriers to merging.
             if (shownCount > 0)
             {
                 lastShownLine = end;
                 continue;
             }
 
+            // Skip intervals that have no missing-source target.
             if (activeRanks.Count == 0)
             {
                 continue;
@@ -155,6 +181,8 @@ internal static class CodeExploreContinuationPlanner
             // Coalesce only within the span cap, or within one unchanged original omission.
             var rank = activeRanks.Min;
             var target = targetsByRank[rank];
+
+            // Extend a prior fragment only when its limits remain valid.
             if (merged.Count > 0)
             {
                 var prior = merged[^1];
@@ -163,6 +191,8 @@ internal static class CodeExploreContinuationPlanner
                 var preferredRank = Math.Min(prior.Rank, rank);
                 var preferred = targetsByRank[preferredRank];
                 var fitsOriginal = preferred.StartLine <= start && preferred.EndLine >= end;
+
+                // Merge nearby omissions without crossing visible source or the span cap.
                 if (line - priorEnd - 1 <= gapLines
                     && lastShownLine <= priorEnd
                     && (end - start < _maximumMergedLines || fitsOriginal))

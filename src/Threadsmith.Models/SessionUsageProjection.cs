@@ -74,6 +74,7 @@ public sealed class SessionUsageProjection
             return request;
         }
 
+        // Capture additive prepared-request detail without charging usage.
         var estimate = request.WireEstimate;
         var snapshot = estimate?.Components.Count is > 0
             && estimate.StablePrefixComponentCount >= 0
@@ -108,6 +109,8 @@ public sealed class SessionUsageProjection
                 lock (_gate)
                 {
                     var status = GetRequestStatus(sessionId, IsChild(sessionId, identity.RunId) ? identity.RunId : null);
+
+                    // Mark dispatch only for the invocation that owns this context snapshot.
                     if (status?.ContextUsage is { } current && current.InvocationId == identity.InvocationId)
                     {
                         ObserveRequest(sessionId, identity.RunId, status with { ContextUsage = current with { DispatchStarted = true } });
@@ -122,12 +125,14 @@ public sealed class SessionUsageProjection
     {
         lock (_gate)
         {
+            // Allocate child ownership only for the current session.
             if (!_children.TryGetValue(sessionId, out var children))
             {
                 children = [];
                 _children.Add(sessionId, children);
             }
 
+            // Rebuild root totals when a previously observed run becomes child-owned.
             if (children.Add(runId)
                 && _ownerTotals.ContainsKey((sessionId, runId))
                 && _usage.TryGetValue(sessionId, out var requests))
@@ -142,17 +147,24 @@ public sealed class SessionUsageProjection
     {
         lock (_gate)
         {
+            // Keep child request detail separate from the root request map.
             if (IsChild(sessionId, runId))
             {
                 _requests[(sessionId, runId)] = status;
             }
+
+            // Replace root preparation detail and enforce bounded snapshot retention.
             else
             {
                 var addsDetail = status.ContextUsage is not null && _rootRequests.GetValueOrDefault(sessionId)?.ContextUsage is null;
                 _rootRequests[sessionId] = status;
+
+                // Remove the oldest detailed snapshots when the retention cap is exceeded.
                 if (addsDetail && _rootRequests.Count > _maximumContextSnapshots)
                 {
                     var detailed = _rootRequests.Where(pair => pair.Value.ContextUsage is not null).ToArray();
+
+                    // Drop detail without removing the latest request status.
                     foreach (var expired in detailed.OrderBy(pair => pair.Value.Timestamp).Take(detailed.Length - _maximumContextSnapshots))
                     {
                         _rootRequests[expired.Key] = expired.Value with { ContextUsage = null };
@@ -169,6 +181,8 @@ public sealed class SessionUsageProjection
         {
             // Join only the captured invocation, not the latest completion or cumulative totals.
             var status = childRunId is { } child ? _requests.GetValueOrDefault((sessionId, child)) : _rootRequests.GetValueOrDefault(sessionId);
+
+            // Return preparation unchanged when exact invocation usage is unavailable.
             if (status?.ContextUsage is not { } context
                 || !_usage.TryGetValue(sessionId, out var requests)
                 || !requests.TryGetValue(new(context.RunId, context.Stage, context.Round, context.InvocationId), out var usage))
@@ -193,10 +207,14 @@ public sealed class SessionUsageProjection
                     HasUsageObservation = true,
                 },
             };
+
+            // Store the replacement under the same child ownership.
             if (childRunId is { } run)
             {
                 _requests[(sessionId, run)] = updated;
             }
+
+            // Store root request detail separately from child runs.
             else
             {
                 _rootRequests[sessionId] = updated;
@@ -253,6 +271,7 @@ public sealed class SessionUsageProjection
     /// <param name="usage">Latest normalized provider usage for the request.</param>
     public void Observe(SessionId sessionId, ModelRequestUsageId requestId, ModelUsage usage)
     {
+        // Require an explicit session identity before recording usage.
         if (sessionId == default)
         {
             throw new ArgumentException("The session id cannot be default.", nameof(sessionId));
@@ -261,11 +280,14 @@ public sealed class SessionUsageProjection
         ArgumentNullException.ThrowIfNull(requestId);
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId.Stage);
         ArgumentNullException.ThrowIfNull(usage);
+
+        // Require a complete host-owned request identity.
         if (requestId.RunId == default || requestId.Round < 0 || requestId.InvocationId == Guid.Empty)
         {
             throw new ArgumentException("The usage request identity is invalid.", nameof(requestId));
         }
 
+        // Reject negative usage and charge counters.
         if (usage.InputTokens < 0
             || usage.OutputTokens < 0
             || usage.ReportedCost is < 0
@@ -276,6 +298,7 @@ public sealed class SessionUsageProjection
             throw new ArgumentOutOfRangeException(nameof(usage), "Token usage cannot be negative.");
         }
 
+        // Reasoning must remain a subset of reported output tokens.
         if (usage.ReasoningTokens > usage.OutputTokens)
         {
             throw new ArgumentOutOfRangeException(nameof(usage), "Reasoning tokens must be included in output tokens.");
@@ -283,12 +306,14 @@ public sealed class SessionUsageProjection
 
         lock (_gate)
         {
+            // Allocate the session request ledger on its first usage observation.
             if (!_usage.TryGetValue(sessionId, out var requests))
             {
                 requests = [];
                 _usage.Add(sessionId, requests);
             }
 
+            // Replace or add usage through the shared aggregation path.
             RecordUsage(sessionId, requests, requestId, usage);
         }
     }
@@ -298,6 +323,7 @@ public sealed class SessionUsageProjection
     /// <param name="requestId">Stable request identity used for deduplication.</param>
     public void ObserveMissing(SessionId sessionId, ModelRequestUsageId requestId)
     {
+        // Require an explicit session identity for missing-usage completion.
         if (sessionId == default)
         {
             throw new ArgumentException("The session id cannot be default.", nameof(sessionId));
@@ -305,19 +331,24 @@ public sealed class SessionUsageProjection
 
         ArgumentNullException.ThrowIfNull(requestId);
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId.Stage);
+
+        // Require the same request identity used for ordinary usage observations.
         if (requestId.RunId == default || requestId.Round < 0 || requestId.InvocationId == Guid.Empty)
         {
             throw new ArgumentException("The usage request identity is invalid.", nameof(requestId));
         }
 
+        // Record missing usage under the shared session lock.
         lock (_gate)
         {
+            // Allocate the session ledger even when the provider supplied no counters.
             if (!_usage.TryGetValue(sessionId, out var requests))
             {
                 requests = [];
                 _usage.Add(sessionId, requests);
             }
 
+            // Record absence explicitly instead of inventing token counters.
             RecordUsage(sessionId, requests, requestId, null);
         }
     }
@@ -325,6 +356,7 @@ public sealed class SessionUsageProjection
     /// <summary>Restores one durable subtotal without fabricating provider request identities.</summary>
     public void Restore(SessionId sessionId, SessionDurableUsage usage)
     {
+        // Reject an absent session before replacing its restored subtotal.
         if (sessionId == default)
         {
             throw new ArgumentException("The session id cannot be default.", nameof(sessionId));
@@ -336,6 +368,8 @@ public sealed class SessionUsageProjection
             _restored[sessionId] = usage;
             _usage.Remove(sessionId);
             _sessionTotals.Remove(sessionId);
+
+            // Remove per-owner totals that cannot be recovered from the durable subtotal.
             foreach (var key in _ownerTotals.Keys.Where(key => key.Session == sessionId).ToArray())
             {
                 _ownerTotals.Remove(key);
@@ -344,11 +378,14 @@ public sealed class SessionUsageProjection
             // Discard transient ownership and request detail that cannot be restored from the subtotal.
             _children.Remove(sessionId);
             _rootRequests.Remove(sessionId);
+
+            // Remove latest invocation observations from the previous in-memory state.
             foreach (var key in _latestUsage.Keys.Where(key => key.Session == sessionId).ToArray())
             {
                 _latestUsage.Remove(key);
             }
 
+            // Remove transient child request detail for this session.
             foreach (var key in _requests.Keys.Where(key => key.Session == sessionId).ToArray())
             {
                 _requests.Remove(key);
@@ -359,7 +396,10 @@ public sealed class SessionUsageProjection
     /// <summary>Gets a detached durable usage record including inherited clone history.</summary>
     public SessionDurableUsage GetDurableSnapshot(SessionId sessionId)
     {
+        // Capture the session's current cumulative usage.
         var snapshot = GetSnapshot(sessionId);
+
+        // Combine current totals with inherited durable usage under the projection lock.
         lock (_gate)
         {
             _restored.TryGetValue(sessionId, out var restored);
@@ -379,6 +419,7 @@ public sealed class SessionUsageProjection
     /// <returns>Cumulative usage, including whether any provider completion has been observed.</returns>
     public SessionUsageSnapshot GetSnapshot(SessionId sessionId)
     {
+        // Require a session before reading cumulative usage.
         if (sessionId == default)
         {
             throw new ArgumentException("The session id cannot be default.", nameof(sessionId));
@@ -395,10 +436,13 @@ public sealed class SessionUsageProjection
 
     private void RecordUsage(SessionId sessionId, Dictionary<ModelRequestUsageId, ModelUsage?> requests, ModelRequestUsageId requestId, ModelUsage? usage)
     {
+        // Record the latest observation and resolve its explicit owner.
         var replacing = requests.TryGetValue(requestId, out var previous);
         requests[requestId] = usage;
         var owner = IsChild(sessionId, requestId.RunId) ? requestId.RunId : (RunId?)null;
         _latestUsage[(sessionId, owner)] = new(requestId, usage);
+
+        // Keep duplicate observations idempotent without rebuilding totals.
         if (replacing && Equals(previous, usage))
         {
             return;
@@ -410,6 +454,8 @@ public sealed class SessionUsageProjection
             _restored.TryGetValue(sessionId, out var restored);
             _sessionTotals[sessionId] = Rebuild(requests, _ => true, restored);
             _ownerTotals[(sessionId, requestId.RunId)] = Rebuild(requests, id => id.RunId == requestId.RunId);
+
+            // Rebuild root totals only for a root-owned observation.
             if (owner is null)
             {
                 _ownerTotals[(sessionId, null)] = Rebuild(requests, id => !IsChild(sessionId, id.RunId));
@@ -428,6 +474,8 @@ public sealed class SessionUsageProjection
 
         session.Add(usage);
         var exactKey = (sessionId, (RunId?)requestId.RunId);
+
+        // Allocate exact-run totals on the first observation for that run.
         if (!_ownerTotals.TryGetValue(exactKey, out var exact))
         {
             exact = new UsageAggregate();
@@ -435,9 +483,13 @@ public sealed class SessionUsageProjection
         }
 
         exact.Add(usage);
+
+        // Charge root totals only when this request is not child-owned.
         if (owner is null)
         {
             var rootKey = (sessionId, (RunId?)null);
+
+            // Allocate the root aggregate before adding this observation.
             if (!_ownerTotals.TryGetValue(rootKey, out var root))
             {
                 root = new UsageAggregate();
@@ -451,8 +503,11 @@ public sealed class SessionUsageProjection
     private static UsageAggregate Rebuild(Dictionary<ModelRequestUsageId, ModelUsage?> requests, Func<ModelRequestUsageId, bool> matches, SessionDurableUsage? restored = null)
     {
         var total = new UsageAggregate(restored);
+
+        // Rebuild only observations selected by the requested ownership predicate.
         foreach (var pair in requests)
         {
+            // Add only requests that belong to this aggregate.
             if (matches(pair.Key))
             {
                 total.Add(pair.Value);
@@ -479,6 +534,7 @@ public sealed class SessionUsageProjection
 
         public UsageAggregate(SessionDurableUsage? restored = null)
         {
+            // Seed durable counters without claiming missing charge or reasoning details.
             _restored = restored is not null;
             _input = restored?.InputTokens ?? 0;
             _output = restored?.OutputTokens ?? 0;
@@ -491,11 +547,14 @@ public sealed class SessionUsageProjection
 
         public void Add(ModelUsage? usage)
         {
+            // Track completion and retain cost or reasoning only when all reports support them.
             _requestCount++;
             _observed = true;
             _cost = _cost is { } total && usage?.ReportedCost is { } charge && total <= decimal.MaxValue - charge ? total + charge : null;
             _reasoning = _reasoning is { } accumulated && usage?.ReasoningTokens is { } reasoning
                 ? SaturatingAdd(accumulated, reasoning) : null;
+
+            // Preserve unknown usage rather than adding fabricated counters.
             if (usage is null)
             {
                 _unknown = true;
@@ -506,6 +565,8 @@ public sealed class SessionUsageProjection
             _input = SaturatingAdd(_input, usage.InputTokens);
             _output = SaturatingAdd(_output, usage.OutputTokens);
             _estimate |= usage.IsEstimate;
+
+            // Add cache counters only when the provider explicitly reported them.
             if (usage.Cache?.Availability == CacheUsageAvailability.Reported)
             {
                 _cacheObserved = true;
@@ -528,6 +589,7 @@ public sealed class SessionUsageProjection
 
     private static long SaturatingAdd(long current, long value)
     {
+        // Saturate cumulative counters instead of allowing numeric wraparound.
         return current > long.MaxValue - value ? long.MaxValue : current + value;
     }
 }

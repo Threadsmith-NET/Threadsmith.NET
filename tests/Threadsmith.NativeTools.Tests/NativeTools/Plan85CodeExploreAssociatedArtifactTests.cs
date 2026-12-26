@@ -17,6 +17,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
     [Fact]
     public async Task CodeExploreTool_ArtifactPolicyReader_UsesGitInventoryAndRejectsUnsafeText()
     {
+        // Arrange: include supported text, unsafe text, excluded paths, and duplicate names.
         using var repository = new TemporaryRepository();
         repository.Write("Prompts/Valid.prompt", "safe prompt");
         repository.WriteBytes("Prompts/Control.prompt", [.. Encoding.UTF8.GetBytes("safe"), 0]);
@@ -25,6 +26,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
         repository.Write("Templates/Z/SharedTemplate.prompt", "Z");
         repository.Write("bin/Generated.prompt", "generated");
         repository.Write(".env", "not projected");
+
+        // Return deterministic host inventory for the exact-name search.
         var processManager = new RecordingProcessManager
         {
             Result = new ProcessExecutionResult(
@@ -55,6 +58,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 RequestedBy = "plan-85-tests",
             });
 
+        // Act: inspect the artifact reader supplied by the tool adapter.
         var execution = await new CodeExploreTool(service, TestPromptLoader.Instance, processManager).ExecuteAsync(
             new CodeExploreRequest
             {
@@ -64,6 +68,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             context,
             TestContext.Current.CancellationToken);
 
+        // Assert: verify policy probes, decoding failures, and capped name discovery.
         Assert.NotNull(execution.Value);
         Assert.True(service.ValidProbe?.IsSupported);
         Assert.Equal(CodeExploreArtifactMediaKind.Prompt, service.ValidProbe?.MediaKind);
@@ -99,6 +104,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
     [Fact]
     public async Task CodeExploreTool_ModelBudgetTrimmedArtifactContent_PreservesContinuationAndAccounting()
     {
+        // Arrange: constrain an oversized artifact with the active model budget.
         using var repository = new TemporaryRepository();
         var context = new ToolExecutionContext(
             ToolInvocationId.New(),
@@ -115,6 +121,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 ModelRequestOutputReserveTokens = 256,
             });
 
+        // Act: trim the artifact through the model-facing boundary.
         var execution = await new CodeExploreTool(
             new OversizedArtifactResultService(),
             TestPromptLoader.Instance).ExecuteAsync(
@@ -126,6 +133,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             context,
             TestContext.Current.CancellationToken);
 
+        // Assert: retain exact recovery and update character accounting.
         var artifact = Assert.Single(RequireArtifacts(execution.Value));
         Assert.Null(artifact.Content);
         Assert.Contains(artifact.Omissions, omission => omission.Contains("effective output budget", StringComparison.OrdinalIgnoreCase));
@@ -146,10 +154,12 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
     [Fact]
     public void CodeExploreTool_InputSchema_ExcludesInternalAssociatedArtifactControls()
     {
+        // Act: obtain the public model input schema.
         var schema = new CodeExploreTool(
             new EmptyCodeExploreService(),
             TestPromptLoader.Instance).Definition.InputSchema.JsonSchema;
 
+        // Assert: internal artifact controls do not become model input fields.
         Assert.DoesNotContain("associatedArtifacts", schema, StringComparison.Ordinal);
         Assert.DoesNotContain("associatedArtifactPathAnchors", schema, StringComparison.Ordinal);
         Assert.DoesNotContain("maximumAssociatedArtifacts", schema, StringComparison.Ordinal);
@@ -163,6 +173,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
     private static ToolExecutionContext CreateToolExecutionContext(CodeExploreArtifactFixture fixture)
     {
+        // Bind tool execution to the prepared artifact workspace.
         return new ToolExecutionContext(
             ToolInvocationId.New(),
             SessionId.New(),
@@ -179,10 +190,15 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
     private static string ExtractContinuationCursor(string markdown)
     {
+        // Locate the artifact recovery cursor.
         const string prefix = "code_explore:continue:";
         var start = markdown.IndexOf(prefix, StringComparison.Ordinal);
         Assert.True(start >= 0, "Expected an artifact continuation cursor.");
+
+        // Read only the encoded cursor characters.
         var end = start + prefix.Length;
+
+        // Stop when the encoded cursor characters end.
         while (end < markdown.Length && (char.IsAsciiLetterOrDigit(markdown[end]) || markdown[end] is '-' or '_'))
         {
             end++;
@@ -196,6 +212,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
         int maximumAssociatedArtifactCharacters = 50_000,
         int maximumPerAssociatedArtifactCharacters = 16_384)
     {
+        // Keep source and artifact allowances explicit for the fixture.
         return new CodeExploreLimits
         {
             MaximumFiles = 8,
@@ -246,6 +263,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             SemanticEngineRegistry registry,
             WorkspaceId workspaceId)
         {
+            // Keep the artifact workspace service with its disposable resources.
             RepositoryPath = repositoryPath;
             _events = events;
             Registry = registry;
@@ -266,6 +284,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             int extraMissingExactNameLiterals = 0,
             bool includeSharedAnalyzerConfigProject = false)
         {
+            // Create the solution and its optional shared-project entry.
             var repositoryPath = Path.Combine(Path.GetTempPath(), $"threadsmith-plan85-{Guid.NewGuid():N}");
             Directory.CreateDirectory(repositoryPath);
             var sharedProjectEntry = includeSharedAnalyzerConfigProject
@@ -276,6 +295,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 "  <Project Path=\"src/App/App.csproj\" />\n",
                 sharedProjectEntry,
                 "</Solution>\n"));
+
+            // Declare the project artifacts and optional sensitive item.
             var sensitiveItem = includeSensitiveProjectItem
                 ? "    <Content Include=\"secrets/Hidden.prompt\" />\n"
                 : string.Empty;
@@ -301,6 +322,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                   </ItemGroup>
                 </Project>
                 """);
+
+            // Build source literals for artifact discovery without changing the fixture text.
             var extraMissingLiterals = string.Concat(Enumerable.Range(1, extraMissingExactNameLiterals)
                 .Select(index => $"        var missingTemplate{index} = \"missing-{index}.prompt\";\n"));
             Write(repositoryPath, "src/App/App.csproj", projectXml);
@@ -356,6 +379,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 public sealed record RequestContext(string Name, bool Enabled);
                 """);
             Write(repositoryPath, "src/App/ResponseBuilder.cs", responseBuilderSource);
+
+            // Write the prompt, configuration, resource, and template artifacts.
             Write(repositoryPath, "src/App/Prompts/Welcome.prompt", """
                 Hello {{name}}
                 Use the welcome voice.
@@ -399,6 +424,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             Write(repositoryPath, "src/App/Templates/SharedTemplate.prompt", """
                 Shared template
                 """);
+
+            // Add a second project that shares the analyzer configuration when requested.
             if (includeSharedAnalyzerConfigProject)
             {
                 var sharedEditorConfigInclude = OperatingSystem.IsWindows()
@@ -425,6 +452,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                     """);
             }
 
+            // Add the excluded artifact only for sensitivity-policy scenarios.
             if (includeSensitiveProjectItem)
             {
                 Write(repositoryPath, "src/App/secrets/Hidden.prompt", "do not expose");
@@ -500,28 +528,37 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
         public CodeExploreArtifactPathProbe ProbeArtifactPath(string path)
         {
+            // Reject paths outside the approved scope before inspecting their media.
             ProbeCalls++;
+
+            // Reject paths outside the approved scope.
             if (!TryNormalize(path, out var normalized))
             {
                 return new CodeExploreArtifactPathProbe(false, null, "path is outside the approved repository scope or is prohibited by invocation policy.");
             }
 
+            // Apply sensitivity and supported-media policy to admitted paths.
             if (GetPolicyRejection(normalized) is { } reason)
             {
                 return new CodeExploreArtifactPathProbe(false, null, reason);
             }
 
+            // Reject unsupported artifact media.
             if (!TryClassifyMedia(normalized, out var mediaKind))
             {
                 return new CodeExploreArtifactPathProbe(false, null, "media type is not supported for associated artifacts.");
             }
 
+            // Require an existing regular file with no reparse attributes.
             var info = new FileInfo(normalized);
+
+            // Reject missing artifact files.
             if (!info.Exists)
             {
                 return new CodeExploreArtifactPathProbe(false, null, "file does not exist.");
             }
 
+            // Reject directories and files with special attributes.
             if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
             {
                 return new CodeExploreArtifactPathProbe(false, null, "path is not a regular non-reparse file.");
@@ -553,6 +590,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             int maximumBytes,
             CancellationToken cancellationToken = default)
         {
+            // Capture admitted source bytes and the stamp used for freshness checks.
             var normalized = Normalize(path);
             var info = new FileInfo(normalized);
             var stamp = (info.Length, info.LastWriteTimeUtc);
@@ -566,13 +604,17 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             int maximumBytes,
             CancellationToken cancellationToken = default)
         {
+            // Check artifact admission before reading any bytes.
             ArtifactReadCalls++;
             var probe = ProbeArtifactPath(path);
+
+            // Reject artifacts that fail admission or have no media classification.
             if (!probe.IsSupported || probe.MediaKind is null)
             {
                 throw new UnauthorizedAccessException(probe.RejectionReason ?? "artifact denied by policy");
             }
 
+            // Read bounded bytes and decode supported text strictly.
             var normalized = Normalize(path);
             var bytes = await ReadBoundedBytesAsync(normalized, maximumBytes, cancellationToken);
             var text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
@@ -585,6 +627,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             int maximumMatches,
             CancellationToken cancellationToken = default)
         {
+            // Find admitted exact-name matches in deterministic path order.
             cancellationToken.ThrowIfCancellationRequested();
             ExactNameSearchCalls++;
             var directory = Normalize(directoryPath);
@@ -594,6 +637,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
                 .Select(path => new CodeExploreArtifactFileMatch(path, ProbeArtifactPath(path).MediaKind ?? CodeExploreArtifactMediaKind.Text))
                 .ToArray();
+
+            // Report the full match count while limiting the returned rows.
             return Task.FromResult(new CodeExploreArtifactFileSearchResult(
                 matches.Take(maximumMatches).ToArray(),
                 matches.Length,
@@ -605,7 +650,10 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             int maximumBytes,
             CancellationToken cancellationToken)
         {
+            // Enforce the configured read limit before returning file bytes.
             var bytes = await File.ReadAllBytesAsync(normalized, cancellationToken);
+
+            // Reject file content above the read limit.
             if (bytes.Length > maximumBytes)
             {
                 throw new InvalidOperationException("The file exceeds the code exploration read limit.");
@@ -616,6 +664,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
         private string Normalize(string path)
         {
+            // Return the canonical path only when policy permits it.
             if (TryNormalize(path, out var normalized))
             {
                 return normalized;
@@ -626,17 +675,23 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
         private bool TryNormalize(string path, out string normalized)
         {
+            // Reject empty paths before canonicalization.
             normalized = string.Empty;
+
+            // Stop before canonicalization when no path is supplied.
             if (string.IsNullOrWhiteSpace(path))
             {
                 return false;
             }
 
+            // Enforce the repository boundary and invocation-specific exclusions.
             try
             {
                 var candidate = Path.GetFullPath(Path.IsPathRooted(path)
                     ? path
                     : Path.Combine(RepositoryPath, path));
+
+                // Reject paths outside the repository boundary.
                 if (!candidate.Equals(RepositoryPath, PathComparison)
                     && !candidate.StartsWith(RepositoryPath + Path.DirectorySeparatorChar, PathComparison))
                 {
@@ -644,6 +699,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 }
 
                 var relative = Path.GetRelativePath(RepositoryPath, candidate).Replace('\\', '/');
+
+                // Reject paths excluded by the invocation policy.
                 if (_prohibitedPaths.Any(pattern => MatchesPattern(pattern, relative)))
                 {
                     return false;
@@ -664,13 +721,17 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
         private string? GetPolicyRejection(string normalized)
         {
+            // Reject generated, dependency, and build-output directories.
             var relative = Path.GetRelativePath(RepositoryPath, normalized).Replace('\\', '/');
             var parts = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+            // Check each path segment against the excluded directories.
             if (parts.Any(ExcludedDirectories.Contains))
             {
                 return "path is in a Git, generated, dependency, or build-output directory.";
             }
 
+            // Reject secret or credential names independently of directory exclusions.
             if (parts.Any(IsSensitiveName))
             {
                 return "path is excluded by secret or credential sensitivity policy.";
@@ -681,8 +742,11 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
         private static bool TryClassifyMedia(string path, out CodeExploreArtifactMediaKind mediaKind)
         {
+            // Recognize configuration files before general structured-text formats.
             var fileName = Path.GetFileName(path);
             var extension = Path.GetExtension(path);
+
+            // Identify configuration files by name or extension.
             if (fileName.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".yml", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".yaml", StringComparison.OrdinalIgnoreCase)
@@ -692,6 +756,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 return true;
             }
 
+            // Distinguish application settings from other JSON artifacts.
             if (extension.Equals(".json", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".jsonc", StringComparison.OrdinalIgnoreCase))
             {
@@ -701,12 +766,14 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 return true;
             }
 
+            // Classify project metadata and XML resources.
             if (extension.Equals(".csproj", StringComparison.OrdinalIgnoreCase))
             {
                 mediaKind = CodeExploreArtifactMediaKind.ProjectMetadata;
                 return true;
             }
 
+            // Classify XML documents and resource files together.
             if (extension.Equals(".resx", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".xml", StringComparison.OrdinalIgnoreCase))
             {
@@ -714,12 +781,14 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 return true;
             }
 
+            // Recognize Markdown and prompt assets without accepting unknown extensions.
             if (extension.Equals(".md", StringComparison.OrdinalIgnoreCase))
             {
                 mediaKind = CodeExploreArtifactMediaKind.Markdown;
                 return true;
             }
 
+            // Classify prompt assets separately from other text files.
             if (extension.Equals(".prompt", StringComparison.OrdinalIgnoreCase))
             {
                 mediaKind = CodeExploreArtifactMediaKind.Prompt;
@@ -732,7 +801,10 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
         private static bool MatchesPattern(string pattern, string relativePath)
         {
+            // Match subtree patterns before exact paths.
             var normalizedPattern = pattern.Replace('\\', '/');
+
+            // Match subtree exclusions before exact paths.
             if (normalizedPattern.EndsWith("/**", StringComparison.Ordinal))
             {
                 var prefix = normalizedPattern[..^3];
@@ -778,6 +850,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             ModelVisibleSourceFrontier? visibleSourceFrontier = null,
             CancellationToken cancellationToken = default)
         {
+            // Seed discovery only when the request is not an artifact continuation.
             var effectiveRequest = request.AssociatedArtifactPathAnchors.Count == 0
                 ? request with
                 {
@@ -786,6 +859,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                     Limits = CreateWideArtifactLimits(maximumAssociatedArtifacts: 1),
                 }
                 : request;
+
+            // Retain the effective request and use the existing semantic query path.
             LastRequest = effectiveRequest;
             return _service.QueryCodeExploreAsync(
                 workspaceId,
@@ -830,6 +905,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             var artifactReader = Assert.IsAssignableFrom<ICodeExploreArtifactReader>(sourceReader);
+
+            // Probe supported, missing, generated, and sensitive artifact paths.
             ValidProbe = artifactReader.ProbeArtifactPath("Prompts/Valid.prompt");
             MissingProbe = artifactReader.ProbeArtifactPath("Prompts/Missing.prompt");
             GeneratedProbe = artifactReader.ProbeArtifactPath("bin/Generated.prompt");
@@ -869,6 +946,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
 
         private static async Task<Exception?> CaptureExceptionAsync(Func<Task> action)
         {
+            // Preserve expected reader failures for the test assertions.
             try
             {
                 await action();
@@ -893,6 +971,7 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             ModelVisibleSourceFrontier? visibleSourceFrontier = null,
             CancellationToken cancellationToken = default)
         {
+            // Return a complete empty result without semantic work.
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(new CodeExploreResult(
                 1,
@@ -925,6 +1004,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             var artifactReader = Assert.IsAssignableFrom<ICodeExploreArtifactReader>(sourceReader);
+
+            // Exercise exact-name discovery in a directory with literal pathspec characters.
             SearchResult = await artifactReader.FindArtifactFilesByNameAsync(
                 Path.Combine(_repositoryPath, "Meta[Dir]"),
                 "Literal.prompt",
@@ -951,6 +1032,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Create oversized prompt content with exact line and byte identities.
             var numberedLines = Enumerable.Range(1, 200)
                 .Select(index => $"{index}: {new string('x', 80)}")
                 .ToArray();
@@ -965,6 +1048,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 [],
                 null,
                 returnedCharacters);
+
+            // Link the prompt to its source symbol and declare complete artifact coverage.
             CodeExploreAssociatedArtifact[] artifacts =
             [
                 new(
@@ -995,6 +1080,8 @@ public sealed class Plan85CodeExploreAssociatedArtifactTests
                 false,
                 [],
                 []);
+
+            // Return the full result for the tool boundary to trim.
             return Task.FromResult(new CodeExploreResult(
                 1,
                 SemanticConfidenceLevel.FullSemantic,

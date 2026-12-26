@@ -27,6 +27,7 @@ public sealed class ContextPolicy
     /// <summary>Gets evidence categories permitted for conversation context.</summary>
     public static IReadOnlySet<EvidenceKind> GetAllowedKinds()
     {
+        // Keep only evidence categories admitted by conversation policy.
         HashSet<EvidenceKind> allowedKinds =
         [
             EvidenceKind.RepositoryMap,
@@ -63,18 +64,23 @@ public sealed record ConversationContextPolicy
     /// <summary>Validates hard bounds before request assembly.</summary>
     public void Validate()
     {
+        // Reject unsupported conversation modes.
         if (!Enum.IsDefined(Mode))
         {
             throw new ArgumentOutOfRangeException(nameof(Mode));
         }
 
+        // Validate recent-turn capacity before applying age and pressure limits.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(RecentTurnTokens);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(RecentTurnCount);
+
+        // Require a positive hot-history age window.
         if (RecentTurnMaximumAge <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(RecentTurnMaximumAge));
         }
 
+        // Keep pressure thresholds within the supported percentage range.
         ArgumentOutOfRangeException.ThrowIfLessThan(CompactionPressurePercent, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(CompactionPressurePercent, 100);
     }
@@ -153,6 +159,7 @@ public sealed class ContextAssembler : IContextAssembler
         IScratchpadSessionCapabilityProvider? scratchpad = null,
         Func<CancellationToken, Task<bool>>? documentationSkillEnabled = null)
     {
+        // Validate required services before retaining assembly state.
         ArgumentNullException.ThrowIfNull(evidence);
         ArgumentNullException.ThrowIfNull(tokenEstimator);
         ArgumentNullException.ThrowIfNull(policy);
@@ -160,18 +167,24 @@ public sealed class ContextAssembler : IContextAssembler
         ArgumentNullException.ThrowIfNull(sanitizer);
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(prompts);
+
+        // Validate the effective context and inspection-retention limits.
         _options = options ?? new ContextAssemblerOptions();
         _options.Conversation.Validate();
+
+        // Require positive context capacity.
         if (_options.MaximumTokens <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options));
         }
 
+        // Require positive inspection retention capacity.
         if (_options.MaximumInspectionRecords <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options));
         }
 
+        // Retain the shared services and optional context resolvers.
         _evidence = evidence;
         _tokenEstimator = tokenEstimator;
         _policy = policy;
@@ -194,6 +207,7 @@ public sealed class ContextAssembler : IContextAssembler
         ContextAssemblyRequest request,
         CancellationToken cancellationToken = default)
     {
+        // Validate the top-level assembly request before selecting prompt scope.
         ArgumentNullException.ThrowIfNull(request);
 
         // Compose host policy within the selected model's prompt scope before loading request context.
@@ -211,11 +225,14 @@ public sealed class ContextAssembler : IContextAssembler
             && await _documentationSkillEnabled(cancellationToken)
                 ? _prompts.Get(PromptFileNames.SystemSkillGuidance)
                 : null;
+
+        // Add skill guidance only when the documentation skill is available.
         if (skillGuidance is not null)
         {
             systemPolicy += Environment.NewLine + skillGuidance;
         }
 
+        // Validate the task and start context assembly telemetry.
         ArgumentNullException.ThrowIfNull(request.Task);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Task.Intent);
         using var activity = _activitySource.StartActivity("context.assemble");
@@ -320,6 +337,7 @@ public sealed class ContextAssembler : IContextAssembler
                     + "\n</repository_instruction>").ToArray();
         var appendContent = string.Join('\n', appendParts);
 
+        // Estimate fixed framing and optional context before selecting evidence.
         var tokensByCategory = new Dictionary<string, int>(StringComparer.Ordinal)
         {
             ["systemPolicy"] = TokenEstimator.Estimate(systemPolicy),
@@ -357,6 +375,8 @@ public sealed class ContextAssembler : IContextAssembler
         const WorkloadClass workloadClass = WorkloadClass.General;
         var tokenBudget = _modelResolver?.MaximumInputTokenBudget ?? _options.MaximumTokens;
         var requiredFixedTokens = fixedTokens - optionalConversationTokens - optionalRecoveryTokens;
+
+        // Stop when required context alone exceeds provisional capacity.
         if (requiredFixedTokens > tokenBudget)
         {
             throw new InvalidOperationException(
@@ -374,6 +394,8 @@ public sealed class ContextAssembler : IContextAssembler
         var activeTurnEvidence = request.ActiveTurnEvidenceIds.ToHashSet();
         var instructionEvidenceIsSensitive = false;
         var candidateCount = 0;
+
+        // Admit each candidate only after policy, budget, and identity checks.
         await foreach (var candidate in candidates.WithCancellation(cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -382,23 +404,34 @@ public sealed class ContextAssembler : IContextAssembler
             var tokens = item.EstimatedTokens;
             Evidence? recovered = null;
             string? omissionReason = null;
+
+            // Exclude evidence invalidated since collection.
             if (item.IsStale)
             {
                 omissionReason = item.StaleReason ?? "Evidence is stale.";
             }
+
+            // Exclude categories outside conversation policy.
             else if (!allowedKinds.Contains(item.Kind))
             {
                 omissionReason = $"{item.Kind} is excluded by context policy.";
             }
+
+            // Avoid evidence already represented by active-turn history.
             else if (activeTurnEvidence.Contains(item.EvidenceId))
             {
                 omissionReason = "Evidence is already represented by active-turn continuation or its compacted summary.";
             }
+
+            // Check instruction overlap and remaining evidence capacity.
             else
             {
+                // Load possible instruction duplicates before admitting them.
                 if (instructionEvidence.MayBeIncluded(item))
                 {
                     recovered = await _evidence.FindCandidateAsync(candidate, cancellationToken);
+
+                    // Keep instruction content once while retaining its sensitivity.
                     if (recovered is not null && instructionEvidence.IsAlreadyIncluded(recovered))
                     {
                         omissionReason = "Exact file-read content is already present in the current repository instruction bundle.";
@@ -406,12 +439,16 @@ public sealed class ContextAssembler : IContextAssembler
                     }
                 }
 
+                // Apply duplicate and capacity checks only to eligible evidence.
                 if (omissionReason is null)
                 {
+                    // Retain only the strongest candidate for identical content.
                     if (!contentHashes.Add(candidate.ContentHash))
                     {
                         omissionReason = "Duplicate content was reduced to its strongest evidence item.";
                     }
+
+                    // Keep admitted evidence within provisional input capacity.
                     else if ((long)fixedTokens + selectedTokens + tokens > tokenBudget)
                     {
                         omissionReason = "Omitted to fit the selected model input-token budget.";
@@ -419,14 +456,19 @@ public sealed class ContextAssembler : IContextAssembler
                 }
             }
 
+            // Recover eligible payloads and recheck their current identity.
             if (omissionReason is null)
             {
                 recovered ??= await _evidence.FindCandidateAsync(candidate, cancellationToken);
+
+                // Omit evidence whose payload is no longer available.
                 if (recovered is null)
                 {
                     contentHashes.Remove(candidate.ContentHash);
                     omissionReason = "Evidence payload is no longer retained.";
                 }
+
+                // Reject changes in ownership, policy eligibility, or content.
                 else if (recovered.IsStale
                     || recovered.SessionId != request.SessionId
                     || (recovered.RunId is { } runId && runId != request.RunId)
@@ -436,12 +478,15 @@ public sealed class ContextAssembler : IContextAssembler
                     contentHashes.Remove(candidate.ContentHash);
                     omissionReason = "Evidence changed during context selection.";
                 }
+
+                // Use the verified current evidence payload.
                 else
                 {
                     item = recovered;
                 }
             }
 
+            // Record each omission before examining the next candidate.
             if (omissionReason is not null)
             {
                 evidenceProjections.Add(new ContextEvidenceProjection(
@@ -455,6 +500,7 @@ public sealed class ContextAssembler : IContextAssembler
                 continue;
             }
 
+            // Retain admitted evidence with its token and inspection records.
             selected.Add(item);
             selectedTokens += tokens;
             evidenceProjections.Add(new ContextEvidenceProjection(
@@ -466,6 +512,7 @@ public sealed class ContextAssembler : IContextAssembler
                 IsStale: false));
         }
 
+        // Reserve aggregate image capacity for current and selected evidence.
         conversation.ReduceHistoricalImages(
             additionalMessages.SelectMany(message => message.Content)
                 .Where(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image && part.Image is not null)
@@ -488,9 +535,12 @@ public sealed class ContextAssembler : IContextAssembler
             requiredCapabilities,
             constraints,
             request.DefaultModelProfileId);
+
+        // Re-render when model selection changes the receiving prompt assets.
         if (modelResolution is { } resolved && resolved.ProfileId != promptProfileId
             && !_prompts.HasSameModelPrompts(promptProfileId, resolved.ProfileId))
         {
+            // Stop repeated profile selection rather than recursing indefinitely.
             if (request.AttemptedPromptProfiles.Contains(resolved.ProfileId))
             {
                 throw new InvalidOperationException("Model selection repeated while resolving model-specific prompt capacity.");
@@ -505,6 +555,7 @@ public sealed class ContextAssembler : IContextAssembler
                 cancellationToken);
         }
 
+        // Resolve provider framing and the selected model's actual input budget.
         var providerInstructions = modelResolution is null
             ? null
             : _providerInstructionResolver?.Resolve(modelResolution.ProfileId);
@@ -513,6 +564,7 @@ public sealed class ContextAssembler : IContextAssembler
             : TokenEstimator.Estimate(providerInstructions.Content);
         tokenBudget = ResolveInputTokenBudget(modelResolution, _options.MaximumTokens);
 
+        // Render the provisional complete request for final capacity reduction.
         var evidenceContent = BuildEvidenceContent(selected, out var evidenceSources);
         var modelInput = BuildModelInput(
             systemPolicy,
@@ -532,8 +584,10 @@ public sealed class ContextAssembler : IContextAssembler
         while (totalTokens > tokenBudget
             && (conversation.CanReduce || repositoryMemory.CanReduce || selected.Count > 0))
         {
+            // Drop optional history or memory before removing selected evidence.
             if (conversation.TryReduce() || repositoryMemory.TryReduce())
             {
+                // Remove receipt recovery when no authorized historical receipts remain.
                 if (receiptRecoveryIncluded && ReceiptEvidenceAuthorization.Select(conversation.CreateRecentMessages(), request.SessionId, request.RepositoryPath).Count == 0)
                 {
                     receiptRecoveryIncluded = false;
@@ -546,6 +600,7 @@ public sealed class ContextAssembler : IContextAssembler
                         ? TokenEstimator.Estimate(JsonSerializer.Serialize(canonicalTools)) : 0;
                 }
 
+                // Rebuild and remeasure the reduced request before continuing.
                 modelInput = BuildModelInput(
                     systemPolicy,
                     appendContent,
@@ -562,11 +617,14 @@ public sealed class ContextAssembler : IContextAssembler
                 continue;
             }
 
+            // Remove the last selected evidence item after optional reductions stop.
             var removed = selected[^1];
             selected.RemoveAt(selected.Count - 1);
             var projectionIndex = evidenceProjections.FindIndex(
                 item => item.EvidenceId == removed.EvidenceId);
             const string reason = "Omitted during final reduction to include request framing within the token budget.";
+
+            // Keep the inspection record aligned with the removed evidence.
             if (projectionIndex >= 0)
             {
                 evidenceProjections[projectionIndex] = evidenceProjections[projectionIndex] with
@@ -593,8 +651,10 @@ public sealed class ContextAssembler : IContextAssembler
             totalTokens = EstimateCompleteInputTokens(modelInput, evidenceContent);
         }
 
+        // Measure the exact provider-prepared framing after each reduction.
         int EstimateCompleteInputTokens(string currentModelInput, string currentEvidenceContent)
         {
+            // Build structured messages for the current evidence selection.
             var currentMessages = BuildStructuredMessages(
                 systemPolicy,
                 appendContent,
@@ -608,6 +668,8 @@ public sealed class ContextAssembler : IContextAssembler
                 outputSchema,
                 additionalMessages,
                 selected);
+
+            // Include tools, output reserve, and provider instructions in the estimate.
             var stablePrefixCount = Math.Min(3, currentMessages.Count);
             var currentEstimate = ModelWireEstimator.Estimate(
                 currentMessages,
@@ -621,17 +683,20 @@ public sealed class ContextAssembler : IContextAssembler
             return prepared.WireInputTokens;
         }
 
+        // Use the existing provider preparation boundary for all wire estimates.
         ModelWireEstimate PrepareWire(
             string input,
             IReadOnlyList<ModelMessage> requestMessages,
             ModelWireEstimate estimate,
             ModelRequestLayout? requestLayout)
         {
+            // Keep the neutral estimate when no selected preparation path exists.
             if (_requestPreparationResolver is null || modelResolution is null)
             {
                 return estimate;
             }
 
+            // Prepare the same selected profile and tool inventory as the request.
             var candidate = _requestPreparationResolver.Prepare(new ModelStreamRequest
             {
                 RunId = request.RunId,
@@ -650,6 +715,7 @@ public sealed class ContextAssembler : IContextAssembler
             return candidate.WireEstimate ?? estimate;
         }
 
+        // Stop if required framing still cannot fit after reductions.
         if (totalTokens > tokenBudget)
         {
             throw new InvalidOperationException(
@@ -657,6 +723,7 @@ public sealed class ContextAssembler : IContextAssembler
                 + $"{tokenBudget}.");
         }
 
+        // Update inspection estimates from the final retained context.
         tokensByCategory["currentTurn"] = TokenEstimator.Estimate(conversation.CurrentTurnContent);
         tokensByCategory["recentTurns"] = TokenEstimator.Estimate(conversation.RecentTurnsContent);
         tokensByCategory["conversationSummary"] = TokenEstimator.Estimate(string.Empty);
@@ -676,12 +743,16 @@ public sealed class ContextAssembler : IContextAssembler
                 .. modelResolution.IgnoredHints.Select(hint =>
                             $"Ignored hint {hint.Source}: {hint.Reason}"),
             ];
+
+        // Record the exact prompt assets used by the assembled request.
         var promptAssets = new List<PromptAssetReference>
         {
             CreateAssetReference("host:stable-policy", PromptFileNames.SystemSystemPrompt, 0, _prompts.Get(PromptFileNames.SystemSystemPrompt)),
             CreateAssetReference("host:repository-inspection", PromptFileNames.SystemRepositoryInspection, 1, _prompts.Get(PromptFileNames.SystemRepositoryInspection)),
             CreateAssetReference("host:implementation-validation", PromptFileNames.SystemImplementationValidationWriteable, 2, implementationValidation),
         };
+
+        // Record scratchpad guidance only when it was included.
         if (scratchpadPrompt is not null)
         {
             promptAssets.Add(CreateAssetReference(
@@ -691,6 +762,7 @@ public sealed class ContextAssembler : IContextAssembler
                 scratchpadPrompt));
         }
 
+        // Record skill guidance only when it was included.
         if (skillGuidance is not null)
         {
             promptAssets.Add(CreateAssetReference(
@@ -700,6 +772,7 @@ public sealed class ContextAssembler : IContextAssembler
                 skillGuidance));
         }
 
+        // Append repository and conversation asset identities in request order.
         var instructionAssetOffset = promptAssets.Count;
         promptAssets.AddRange(instructionBundle.Sources.Select(source => new PromptAssetReference(
             source.Id,
@@ -712,6 +785,8 @@ public sealed class ContextAssembler : IContextAssembler
             conversationPromptFileName,
             promptAssets.Count,
             conversationInstructions));
+
+        // Build the final structured messages and source ranges.
         var messages = BuildStructuredMessages(
             systemPolicy,
             appendContent,
@@ -737,10 +812,17 @@ public sealed class ContextAssembler : IContextAssembler
             sourcePosition += appendParts[index].Length + 1;
             return range;
         }).ToArray();
+
+        // Attach source ranges according to each governed section.
         messages = messages.Select(message => message.SectionId switch
         {
+            // Attach instruction asset ranges to their owning message.
             "repository-instructions" => message with { Sources = Array.AsReadOnly(instructionSources) },
+
+            // Attach the included memory entries to the memory message.
             "repository-memory" => message with { Sources = repositoryMemory.CreateSources(message.GetModelVisibleContent()) },
+
+            // Map task state, evidence, tools, and output requirements separately.
             "governed-request-state" => message with
             {
                 Sources = CreateSources(
@@ -753,17 +835,29 @@ public sealed class ContextAssembler : IContextAssembler
                         ("Output contract", "Required output", $"<required_output>{Escape(outputSchema)}</required_output>"),
                     ]),
             },
+
+            // Preserve source metadata for all other messages.
             _ => message,
         }).ToArray();
+
+        // Expand nested evidence and tool ranges within governed state.
         messages = messages.Select(message => message.SectionId == "governed-request-state" ? message with
         {
+            // Map evidence and tool subranges to their owning section offsets.
             Sources = Array.AsReadOnly(message.Sources.SelectMany(source => source.Label switch
             {
+                // Offset individual evidence ranges past the section wrapper.
                 "Included evidence" => evidenceSources.Select(item => item with { Start = item.Start + source.Start + "<evidence_set>".Length }),
+
+                // Offset tool definition ranges past the tool wrapper.
                 "Text tool definitions" => textToolSources.Select(item => item with { Start = item.Start + source.Start + "<available_tools>".Length }),
+
+                // Keep already complete source ranges unchanged.
                 _ => [source],
             }).ToArray()),
         } : message).ToArray();
+
+        // Preserve visible image metadata in canonical message identities.
         var canonicalMessages = messages.Select(message =>
         {
             var content = message.Content.Any(part => part.IsModelVisible && part.Image is not null)
@@ -794,6 +888,8 @@ public sealed class ContextAssembler : IContextAssembler
             providerInstructions,
             _prompts);
         wireEstimate = PrepareWire(modelInput, messages, wireEstimate, layout);
+
+        // Check the final structured wire input before returning context.
         if (wireEstimate.WireInputTokens > tokenBudget)
         {
             throw new InvalidOperationException(
@@ -801,6 +897,7 @@ public sealed class ContextAssembler : IContextAssembler
                 + $"{tokenBudget}.");
         }
 
+        // Calculate advisory pressure and freeze the inspection projection.
         totalTokens = wireEstimate.WireInputTokens;
         var effectiveContextWindow = modelResolution?.ContextWindow ?? _options.MaximumTokens;
         var pressureTokens = ModelWireEstimator.EstimatePressureInputTokens(totalTokens, messages, modelResolution?.ModelId);
@@ -856,12 +953,16 @@ public sealed class ContextAssembler : IContextAssembler
         lock (_gate)
         {
             _inspections[request.RunId] = ContextInspectionSnapshots.Copy(inspection);
+
+            // Replace the previous retention position for this run.
             if (_inspectionNodes.Remove(request.RunId, out var existingNode))
             {
                 _inspectionOrder.Remove(existingNode);
             }
 
             _inspectionNodes[request.RunId] = _inspectionOrder.AddLast(request.RunId);
+
+            // Evict oldest inspection and memory-display state together.
             while (_inspections.Count > _options.MaximumInspectionRecords)
             {
                 var oldest = _inspectionOrder.First
@@ -873,6 +974,7 @@ public sealed class ContextAssembler : IContextAssembler
             }
         }
 
+        // Publish bounded token, evidence, and reduction measurements.
         _estimatedTokens.Record(totalTokens, new KeyValuePair<string, object?>(
             "threadsmith.context.phase",
             request.Phase.ToString()));
@@ -880,6 +982,8 @@ public sealed class ContextAssembler : IContextAssembler
             "threadsmith.context.phase",
             request.Phase.ToString()));
         var reductionCount = reductions.Count + conversation.Reductions.Count + repositoryMemory.Reductions.Count;
+
+        // Record reductions only when context items were removed.
         if (reductionCount > 0)
         {
             _reductions.Add(reductionCount, new KeyValuePair<string, object?>(
@@ -887,6 +991,7 @@ public sealed class ContextAssembler : IContextAssembler
                 request.Phase.ToString()));
         }
 
+        // Complete assembly telemetry and publish a detached inspection snapshot.
         activity?.SetTag("threadsmith.context.estimated_tokens", totalTokens);
         activity?.SetTag("threadsmith.context.evidence.included", selected.Count);
         activity?.SetTag("threadsmith.context.evidence.omitted", candidateCount - selected.Count);
@@ -914,8 +1019,10 @@ public sealed class ContextAssembler : IContextAssembler
     /// <inheritdoc />
     public ContextInspectionProjection? GetInspection(RunId runId)
     {
+        // Read and refresh the retention position under the inspection gate.
         lock (_gate)
         {
+            // Mark the requested inspection as recently used.
             if (_inspectionNodes.TryGetValue(runId, out var node))
             {
                 _inspectionOrder.Remove(node);
@@ -965,17 +1072,22 @@ public sealed class ContextAssembler : IContextAssembler
         RepositoryMemoryDispatchInspection dispatch,
         CancellationToken cancellationToken = default)
     {
+        // Record the detached dispatch receipt before selecting display additions.
         ArgumentNullException.ThrowIfNull(dispatch);
         await UpdateInspectionAsync(
             sessionId,
             runId,
             inspection => inspection with { RepositoryMemoryDispatch = dispatch with { Inclusions = dispatch.Inclusions.ToArray() } },
             cancellationToken);
+
+        // Select newly submitted memory revisions under the inspection gate.
         RepositoryMemoryContextItemProjection[] additions = [];
         lock (_gate)
         {
+            // Display memory only when a retained inspection permits it.
             if (_inspections.TryGetValue(runId, out var inspection) && inspection.ShowMemoryOutput)
             {
+                // Create display tracking only for a run that needs it.
                 if (!_displayedMemories.TryGetValue(runId, out var displayed))
                 {
                     displayed = [];
@@ -988,6 +1100,7 @@ public sealed class ContextAssembler : IContextAssembler
             }
         }
 
+        // Publish only memory additions not already shown for this run.
         if (additions.Length > 0)
         {
             await _events.PublishAsync(new MemoriesIncluded(sessionId, DateTimeOffset.UtcNow, runId, additions), cancellationToken);
@@ -997,6 +1110,7 @@ public sealed class ContextAssembler : IContextAssembler
     /// <inheritdoc />
     public void InvalidateInspections()
     {
+        // Clear inspection and display state as one synchronized operation.
         lock (_gate)
         {
             _inspections.Clear();
@@ -1012,15 +1126,21 @@ public sealed class ContextAssembler : IContextAssembler
         Func<ContextInspectionProjection, ContextInspectionProjection> update,
         CancellationToken cancellationToken)
     {
+        // Validate the update and honor cancellation before changing retained state.
         ArgumentNullException.ThrowIfNull(update);
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Replace an existing inspection under its retention gate.
         ContextInspectionProjection? updated = null;
         lock (_gate)
         {
+            // Update only runs with a retained inspection.
             if (_inspections.TryGetValue(runId, out var inspection))
             {
                 updated = update(inspection);
                 _inspections[runId] = updated;
+
+                // Move the updated inspection to the newest retention position.
                 if (_inspectionNodes.TryGetValue(runId, out var node))
                 {
                     _inspectionOrder.Remove(node);
@@ -1029,6 +1149,7 @@ public sealed class ContextAssembler : IContextAssembler
             }
         }
 
+        // Publish a detached snapshot only after a retained inspection changed.
         if (updated is not null)
         {
             await _events.PublishAsync(
@@ -1042,6 +1163,7 @@ public sealed class ContextAssembler : IContextAssembler
         TaskSpecification task,
         CancellationToken cancellationToken)
     {
+        // Load payload-free selection state and resolve the effective history mode.
         var recentCutoff = DateTimeOffset.UtcNow - _options.Conversation.RecentTurnMaximumAge;
         var state = _conversationStore is null
             ? new ConversationStateSnapshot { SessionId = request.SessionId }
@@ -1055,6 +1177,8 @@ public sealed class ContextAssembler : IContextAssembler
         var current = request.CurrentMessageId is { } currentId
             ? state.Messages.FirstOrDefault(message => message.Id == currentId)
             : null;
+
+        // Select complete prior turns without including the active run.
         ConversationMessage[] allPriorMessages =
         [
             .. state.Messages.Where(message =>
@@ -1067,6 +1191,8 @@ public sealed class ContextAssembler : IContextAssembler
             ? CreateCompleteTurns(priorMessages, state.Messages).TakeLast(_options.Conversation.RecentTurnCount).ToArray()
             : [];
         var selectedIds = turns.SelectMany(turn => turn).Select(message => message.Id).ToHashSet();
+
+        // Include the current user message in the hydration set.
         if (current is not null)
         {
             selectedIds.Add(current.Id);
@@ -1077,11 +1203,14 @@ public sealed class ContextAssembler : IContextAssembler
             ? []
             : (await _conversationStore.GetMessagesAsync(request.SessionId, selectedIds, cancellationToken))
                 .ToDictionary(message => message.Id);
+
+        // Use the hydrated current payload when it remains available.
         if (current is not null && selected.TryGetValue(current.Id, out var loadedCurrent))
         {
             current = loadedCurrent;
         }
 
+        // Build current-turn state independently of optional prior history.
         var currentContent = _sanitizer.Sanitize(current?.Content ?? task.Intent);
         var assembly = new ConversationAssemblyState(
             mode,
@@ -1089,27 +1218,35 @@ public sealed class ContextAssembler : IContextAssembler
             currentContent,
             current?.Sensitivity == ConversationSensitivity.Sensitive)
         { CurrentImages = current?.Images ?? [] };
+
+        // Add bounded recent history only in conversation-aware mode.
         if (mode == ConversationContextMode.ConversationAware)
         {
+            // Record age exclusions without hydrating old message bodies.
             foreach (var message in allPriorMessages.Where(message =>
                 message.OccurredAt < recentCutoff))
             {
                 assembly.AddExcludedMessage(message, "Message is outside the hot recent-turn age window.");
             }
 
+            // Retain the selected complete turns with available payloads.
             foreach (var turn in turns)
             {
                 assembly.AddRecentTurn(turn.Select(message => selected.GetValueOrDefault(message.Id) ?? message).ToArray());
             }
 
+            // Remove oldest complete turns until the recent-history budget fits.
             while (TokenEstimator.Estimate(assembly.RecentTurnsContent)
                 > _options.Conversation.RecentTurnTokens
                 && assembly.RemoveOldestRecentTurn("Omitted oldest complete turn to fit the recent-turn budget."))
             {
             }
         }
+
+        // Keep prior messages out of modes that do not admit raw history.
         else
         {
+            // Record each excluded prior message for inspection.
             foreach (var message in allPriorMessages)
             {
                 assembly.AddExcludedMessage(
@@ -1129,16 +1266,20 @@ public sealed class ContextAssembler : IContextAssembler
         ConversationAssemblyState conversation,
         CancellationToken cancellationToken)
     {
+        // Prepare separate guidance and capacity for repository memory.
         var assembly = new RepositoryMemoryAssemblyState(
             2_000,
             _prompts.Get(PromptFileNames.SystemRepositoryMemoryGuidance),
             _prompts.Get(PromptFileNames.SystemStandingPreferenceGuidance));
+
+        // Skip retrieval when services, policy, or stateless mode prohibit memory.
         if (_repositoryMemoryRetriever is null || !request.RepositoryMemoriesEnabled
             || conversation.Mode == ConversationContextMode.Stateless)
         {
             return assembly;
         }
 
+        // Retrieve memory through the shared repository-scoped path.
         var repositoryIdentity = string.IsNullOrWhiteSpace(request.RepositoryIdentity)
             ? RepositoryIdentity.Create(request.RepositoryPath) : request.RepositoryIdentity;
         var retrieval = await _repositoryMemoryRetriever.RetrieveAsync(
@@ -1154,6 +1295,8 @@ public sealed class ContextAssembler : IContextAssembler
                 IntentEpoch = request.MemoryIntentEpoch,
             },
             cancellationToken);
+
+        // Include standing preferences independently of situational ranking.
         foreach (var entry in retrieval.StandingPreferences)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1166,12 +1309,15 @@ public sealed class ContextAssembler : IContextAssembler
             cancellationToken.ThrowIfCancellationRequested();
             var sanitized = candidate with { Entry = candidate.Entry with { Text = _sanitizer.Sanitize(candidate.Entry.Text) } };
             var tokens = assembly.EstimateAddition(sanitized);
+
+            // Record candidates that exceed the situational memory budget.
             if (!assembly.TryAdd(sanitized, tokens))
             {
                 assembly.AddExcluded(sanitized, "Omitted to fit the repository-memory token budget.", tokens);
             }
         }
 
+        // Preserve retrieval status and cache diagnostics for inspection.
         assembly.ConceptResolutionPending = retrieval.ConceptResolutionPending;
         assembly.SearchDetails = retrieval.SearchDetails;
         assembly.Reductions.AddRange(retrieval.Diagnostics);
@@ -1181,12 +1327,15 @@ public sealed class ContextAssembler : IContextAssembler
 
     private static int ResolveInputTokenBudget(ModelResolution? resolution, int fallbackBudget)
     {
+        // Use configured capacity when no model resolution is available.
         if (resolution is null)
         {
             return fallbackBudget;
         }
 
         var requestOutputTokenReserve = resolution.EffectiveRequestOutputTokenReserve;
+
+        // Retain compatibility with profiles that specify only input capacity.
         if (resolution.ContextWindow > 0
             && resolution.MaximumOutputTokens == 0
             && requestOutputTokenReserve == 0)
@@ -1194,6 +1343,7 @@ public sealed class ContextAssembler : IContextAssembler
             return resolution.ContextWindow;
         }
 
+        // Reject inconsistent context or output reserve limits.
         if (resolution.ContextWindow <= 0
             || resolution.MaximumOutputTokens <= 0
             || resolution.MaximumOutputTokens > resolution.ContextWindow
@@ -1212,23 +1362,32 @@ public sealed class ContextAssembler : IContextAssembler
         IEnumerable<ConversationMessage> messages,
         IReadOnlyList<ConversationMessage> archive)
     {
+        // Track chronological user requests and matching assistant receipts by run.
         ConversationMessage[] ordered = [.. messages.OrderBy(message => message.Sequence)];
         var turns = new List<IReadOnlyList<ConversationMessage>>();
         var pendingTurns = new Dictionary<RunId, List<ConversationMessage>>();
         var includedRuns = new HashSet<RunId>();
+
+        // Build complete turns while preserving overlapping run ownership.
         foreach (var message in ordered)
         {
+            // Collect user messages for the owning run.
             if (message.Role == ConversationRole.User)
             {
+                // Append steering to an existing pending turn.
                 if (pendingTurns.TryGetValue(message.RunId, out var pending))
                 {
                     pending.Add(message);
                 }
+
+                // Start a pending turn for a new run identity.
                 else
                 {
                     pendingTurns[message.RunId] = [message];
                 }
             }
+
+            // Attach assistant receipts only to their matching pending turn.
             else if (message.Role == ConversationRole.Assistant
                 && pendingTurns.TryGetValue(message.RunId, out var turn))
             {
@@ -1250,10 +1409,14 @@ public sealed class ContextAssembler : IContextAssembler
             .Select(message => message.RunId)];
         HashSet<RunId> assistantRuns = [.. archive.Where(message => message.Role == ConversationRole.Assistant)
             .Select(message => message.RunId)];
+
+        // Recover only eligible adjacent pairs from legacy cloned history.
         for (var index = 0; index + 1 < ordered.Length; index++)
         {
             var user = ordered[index];
             var assistant = ordered[index + 1];
+
+            // Require a legacy adjacent pair with no matching run counterpart.
             if (user.Role == ConversationRole.User
                 && assistant.Role == ConversationRole.Assistant
                 && assistant.Sequence == user.Sequence + 1
@@ -1281,6 +1444,7 @@ public sealed class ContextAssembler : IContextAssembler
 
     private static string BuildEvidenceContent(IReadOnlyList<Evidence> selected, out IReadOnlyList<ModelContextSource> sources)
     {
+        // Render escaped evidence with stable content and provenance identities.
         var parts = selected.Select(item =>
         {
             var digest = Convert.ToHexStringLower(
@@ -1303,6 +1467,8 @@ public sealed class ContextAssembler : IContextAssembler
                 + Escape(FileReadEvidenceRenderer.Render(item))
                 + "\n</evidence>";
         }).ToArray();
+
+        // Map each rendered evidence block to its exact source range.
         var position = 0;
         sources = Array.AsReadOnly(selected.Select((item, index) =>
         {
@@ -1323,6 +1489,7 @@ public sealed class ContextAssembler : IContextAssembler
         string? workingScope,
         IReadOnlyList<PromptAppendSegment> appendSegments)
     {
+        // Normalize repository scope and order the configured append assets.
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryPath));
         var scope = string.IsNullOrWhiteSpace(workingScope)
             ? string.Empty
@@ -1336,6 +1503,8 @@ public sealed class ContextAssembler : IContextAssembler
                 segment.Version,
                 segment.Content,
                 position))];
+
+        // Bind the ordered asset versions into a deterministic bundle identity.
         var identity = string.Join('\n', sources.Select(source =>
             $"{source.Id}|{source.Version}|{source.Position}"));
         var digest = "sha256:"
@@ -1355,6 +1524,7 @@ public sealed class ContextAssembler : IContextAssembler
         IEnumerable<CanonicalMessage> messages,
         ModelProviderInstructions? providerInstructions)
     {
+        // Include provider instructions when computing canonical message identity.
         var encoded = providerInstructions is null
             ? JsonSerializer.SerializeToUtf8Bytes(messages)
             : JsonSerializer.SerializeToUtf8Bytes(new
@@ -1369,7 +1539,10 @@ public sealed class ContextAssembler : IContextAssembler
         IReadOnlyList<CanonicalMessage> messages,
         ModelProviderInstructions? providerInstructions)
     {
+        // Accumulate canonical segments in provider and message order.
         var segments = new List<CanonicalContextSegment>();
+
+        // Retain provider instructions as process-stable context.
         if (providerInstructions is not null)
         {
             var contentDigest = "sha256:" + Convert.ToHexStringLower(
@@ -1381,17 +1554,33 @@ public sealed class ContextAssembler : IContextAssembler
                 TokenEstimator.Estimate(providerInstructions.Content)));
         }
 
+        // Classify and fingerprint each canonical message segment.
         segments.AddRange(messages.Select(message =>
         {
             var content = message.Content;
+
+            // Assign lifetime from the host-owned section identity.
             var volatility = message.SectionId switch
             {
+                // Keep host policy stable across requests in this process.
                 "host-policy" => ContextVolatilityClass.Process,
+
+                // Bind repository instructions to repository lifetime.
                 "repository-instructions" => ContextVolatilityClass.Repository,
+
+                // Keep conversation policy stable across the process.
                 "conversation-policy" => ContextVolatilityClass.Process,
+
+                // Bind retained summaries to the session.
                 "conversation-summary" => ContextVolatilityClass.Session,
+
+                // Treat recent conversation as turn-local context.
                 "recent-user" or "recent-assistant" => ContextVolatilityClass.Turn,
+
+                // Treat current input as request-local context.
                 "current-user" => ContextVolatilityClass.Request,
+
+                // Use the shortest lifetime for unclassified sections.
                 _ => ContextVolatilityClass.Request,
             };
             return new CanonicalContextSegment(
@@ -1417,6 +1606,7 @@ public sealed class ContextAssembler : IContextAssembler
         IReadOnlyList<ModelMessage> additionalMessages,
         IReadOnlyList<Evidence> selectedEvidence)
     {
+        // Create the stable policy and repository instruction prefix.
         var repositoryInstructions = string.IsNullOrWhiteSpace(appendContent)
             ? _prompts.Get(PromptFileNames.SystemRepositoryInstructionsNone)
             : appendContent;
@@ -1429,9 +1619,13 @@ public sealed class ContextAssembler : IContextAssembler
                 repositoryInstructions),
             CreateTextMessage(ModelMessageRole.System, "conversation-policy", conversationInstructions),
         };
+
+        // Keep local policy messages before recent conversational history.
         var additionalPrefix = additionalMessages.TakeWhile(message => message.Role is ModelMessageRole.System or ModelMessageRole.Developer).ToArray();
         messages.AddRange(additionalPrefix);
         messages.AddRange(conversation.CreateRecentMessages());
+
+        // Add repository memory only when retrieval produced visible content.
         if (!string.IsNullOrWhiteSpace(repositoryMemory.Content))
         {
             messages.Add(CreateTextMessage(
@@ -1440,6 +1634,7 @@ public sealed class ContextAssembler : IContextAssembler
                 repositoryMemory.Content));
         }
 
+        // Add governed task state independently of the current user message.
         messages.Add(CreateTextMessage(
             ModelMessageRole.HostContext,
             "governed-request-state",
@@ -1457,6 +1652,8 @@ public sealed class ContextAssembler : IContextAssembler
                         : $"\n<available_tools>{toolSchemas}</available_tools>",
                     ["RequiredOutput"] = $"\n<required_output>{Escape(outputSchema)}</required_output>",
                 })));
+
+        // Preserve the current user's text and admitted image references.
         messages.Add(CreateTextMessage(
             ModelMessageRole.User,
             "current-user",
@@ -1464,6 +1661,8 @@ public sealed class ContextAssembler : IContextAssembler
         {
             Content = CreateConversationContent(conversation.CurrentTurnContent, conversation.CurrentImages),
         });
+
+        // Attach image evidence without encoding pixels into text.
         foreach (var evidence in selectedEvidence.Where(item => item.Images.Count > 0))
         {
             var metadata = JsonSerializer.Serialize(new { evidence.EvidenceId, evidence.Provenance });
@@ -1505,7 +1704,10 @@ public sealed class ContextAssembler : IContextAssembler
 
     private static IReadOnlyList<ModelContentPart> CreateConversationContent(string text, IReadOnlyList<ImageArtifact> images, int omittedImageCount = 0)
     {
+        // Keep conversation text independent of image metadata and pixels.
         List<ModelContentPart> content = [new() { Content = text }];
+
+        // Retain metadata for admitted image attachments.
         if (images.Count > 0)
         {
             content.Add(new ModelContentPart
@@ -1525,6 +1727,7 @@ public sealed class ContextAssembler : IContextAssembler
             });
         }
 
+        // Report historical pixels removed by aggregate limits.
         if (omittedImageCount > 0)
         {
             content.Add(new ModelContentPart
@@ -1573,6 +1776,7 @@ public sealed class ContextAssembler : IContextAssembler
         string outputSchema,
         string additionalMessageContent)
     {
+        // Render the legacy envelope from the same governed context sections.
         return _prompts.Render(
             PromptFileNames.SystemLegacyRequestEnvelope,
             new Dictionary<string, string>(StringComparer.Ordinal)
@@ -1607,11 +1811,16 @@ public sealed class ContextAssembler : IContextAssembler
 
     private static IReadOnlyList<ModelContextSource> CreateSources(string content, IEnumerable<(string Category, string Label, string Text)> sources)
     {
+        // Track ordered source ranges without overlapping earlier matches.
         var ranges = new List<ModelContextSource>();
         var position = 0;
+
+        // Find each nonempty source in rendering order.
         foreach (var source in sources.Where(item => item.Text.Length > 0))
         {
             var start = content.IndexOf(source.Text, position, StringComparison.Ordinal);
+
+            // Reject source metadata that does not match the owning message.
             if (start < 0)
             {
                 throw new InvalidOperationException("Rendered context source is missing from its owning message.");
@@ -1672,6 +1881,7 @@ public sealed class ContextAssembler : IContextAssembler
 
         public void AddExcluded(RepositoryMemoryRetrievalCandidate candidate, string reason, int tokens)
         {
+            // Record each excluded memory identity only once.
             if (!_excluded.Any(item => item.Id == candidate.Entry.Id))
             {
                 _excluded.Add(CreateProjection(candidate, false, reason, tokens));
@@ -1706,6 +1916,7 @@ public sealed class ContextAssembler : IContextAssembler
 
         public bool TryAdd(RepositoryMemoryRetrievalCandidate candidate, int tokens)
         {
+            // Keep situational memory within its independent token allowance.
             if (_includedTokens + tokens > _maximumTokens)
             {
                 return false;
@@ -1718,11 +1929,13 @@ public sealed class ContextAssembler : IContextAssembler
 
         public bool TryReduce()
         {
+            // Stop reduction when no situational memories remain.
             if (_included.Count == 0)
             {
                 return false;
             }
 
+            // Remove the lowest-ranked memory and record its omission.
             var removed = _included[^1];
             _included.RemoveAt(_included.Count - 1);
             _includedTokens -= removed.Tokens;
@@ -1739,12 +1952,15 @@ public sealed class ContextAssembler : IContextAssembler
             var ordinary = entries.Where(entry => entry.AutomaticTurnId is null).ToArray();
             var automatic = entries.Where(entry => entry.AutomaticTurnId is not null).ToArray();
             var sections = new List<string>();
+
+            // Keep curated memories in their own untrusted envelope.
             if (ordinary.Length > 0)
             {
                 sections.Add("<repository_memory untrusted=\"true\">\n"
                     + string.Join('\n', ordinary.Select(RenderEntry)) + "\n</repository_memory>");
             }
 
+            // Render automatic turn history separately from curated memories.
             if (automatic.Length > 0)
             {
                 sections.Add("<automatic_turn_memories untrusted=\"true\">\n"
@@ -1764,6 +1980,7 @@ public sealed class ContextAssembler : IContextAssembler
 
         private static string RenderEntry(RepositoryMemoryEntry entry)
         {
+            // Preserve turn identity and time for automatic history entries.
             if (entry.AutomaticTurnId is { } turnId)
             {
                 return $"<summary id=\"{entry.Id.Value:D}\" turn_id=\"{Escape(turnId)}\" timestamp=\"{entry.CreatedAt.ToUniversalTime():O}\" kind=\"{Escape(entry.Kind.ToString().ToLowerInvariant())}\">{Escape(entry.Text)}</summary>";
@@ -1775,6 +1992,7 @@ public sealed class ContextAssembler : IContextAssembler
         private static RepositoryMemoryContextItemProjection CreateProjection(
             RepositoryMemoryRetrievalCandidate candidate, bool included, string reason, int tokens)
         {
+            // Project memory identity, inclusion rationale, and retrieval scores.
             return new()
             {
                 Id = candidate.Entry.Id,
@@ -1798,7 +2016,10 @@ public sealed class ContextAssembler : IContextAssembler
 
     private string? GetScratchpadPrompt()
     {
+        // Read the current host-owned scratchpad capability.
         var capability = _scratchpad?.Current;
+
+        // Expose scratchpad guidance only for an active session capability.
         if (capability is not { IsActive: true, ModelPath: { } path })
         {
             return null;
@@ -1855,6 +2076,7 @@ public sealed class ContextAssembler : IContextAssembler
 
         public void AddExcludedMessage(ConversationMessage message, string reason)
         {
+            // Record each excluded conversation message only once.
             if (!_excluded.Any(projection => projection.Id == message.Id.Value.ToString("D")))
             {
                 _excluded.Add(CreateMessageProjection(message, false, reason));
@@ -1868,6 +2090,7 @@ public sealed class ContextAssembler : IContextAssembler
 
         public void ReduceHistoricalImages(IEnumerable<ImageArtifact> additionalImages)
         {
+            // Count all current and historical images before reducing old pixels.
             var historical = _recentTurns.SelectMany(turn => turn)
                 .Where(message => message.Role == ConversationRole.User && message.Content is not null)
                 .OrderBy(message => message.Sequence).ToArray();
@@ -1879,8 +2102,11 @@ public sealed class ContextAssembler : IContextAssembler
             foreach (var message in historical)
             {
                 var omitted = 0;
+
+                // Remove oldest pixels until both aggregate limits fit.
                 foreach (var image in message.Images)
                 {
+                    // Stop omitting pixels once count and byte bounds are satisfied.
                     if (remainingCount <= ImageArtifactLimits.MaximumCount && remainingBytes <= ImageArtifactLimits.MaximumRequestBytes)
                     {
                         break;
@@ -1891,6 +2117,7 @@ public sealed class ContextAssembler : IContextAssembler
                     remainingBytes -= image.ByteLength;
                 }
 
+                // Record metadata receipts only for messages with omitted pixels.
                 if (omitted > 0)
                 {
                     _omittedImageCounts.Add(message.Id, omitted);
@@ -1901,6 +2128,7 @@ public sealed class ContextAssembler : IContextAssembler
 
         public IReadOnlyList<ModelMessage> CreateRecentMessages()
         {
+            // Restore complete recent messages with image omission and receipt metadata.
             return [.. _recentTurns.SelectMany(turn => turn).Select(message => CreateTextMessage(
                 message.Role == ConversationRole.User ? ModelMessageRole.User : ModelMessageRole.Assistant,
                 message.Role == ConversationRole.User ? "recent-user" : "recent-assistant",
@@ -1923,13 +2151,17 @@ public sealed class ContextAssembler : IContextAssembler
 
         public bool RemoveOldestRecentTurn(string reason)
         {
+            // Stop when no complete recent turn remains to remove.
             if (_recentTurns.Count == 0)
             {
                 return false;
             }
 
+            // Remove one complete oldest turn without splitting its messages.
             var removed = _recentTurns[0];
             _recentTurns.RemoveAt(0);
+
+            // Record every removed message with the same reduction reason.
             foreach (var message in removed)
             {
                 AddExcludedMessage(message, reason);
@@ -1949,6 +2181,7 @@ public sealed class ContextAssembler : IContextAssembler
         private ConversationContextItemProjection CreateMessageProjection(
             ConversationMessage message, bool included, string rationale)
         {
+            // Project message ownership and image disposition without restoring omitted pixels.
             return new()
             {
                 Id = message.Id.Value.ToString("D"),

@@ -18,11 +18,14 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     [InlineData(16_000, 1)]
     public async Task History_DefaultTrigger_UsesMainLoopPressure(int outputReserve, int expectedGeneration)
     {
+        // Arrange delivered history under the default child policy.
         var options = new ChildAgentCompactionOptions();
         Assert.Equal(0, options.TriggerTokens);
         Assert.Equal(new ActiveTurnCompactionPolicy().PressureTargetPercent, options.TriggerPercent);
         var messages = new List<ModelMessage> { HistoryMessage("original task", ModelMessageRole.User) };
         var history = new ChildAgentHistory(messages, options, new SummaryPrompts());
+
+        // Record complete exchanges before measuring default pressure.
         for (var round = 0; round < 3; round++)
         {
             var start = messages.Count;
@@ -32,6 +35,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             history.MarkDelivered();
         }
 
+        // Select the child capacity and output reserve for the pressure check.
         var assignment = CreateAssignment(ModelProfileId.New(), []);
         var model = new AgentModelSelection(assignment.Policy.ModelProfileId, ReasoningLevel.None, [])
         {
@@ -39,10 +43,13 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             MaximumOutputTokens = 16_000,
             OutputReserveTokens = outputReserve,
         };
+
+        // Act at the selected output reserve and verify the pressure boundary.
         var tools = ModelWireEstimator.EstimateTools([], ToolTransportMode.Native);
         Assert.InRange(ModelWireEstimator.Estimate(messages, tools, 0, outputReserve).WireInputTokens, 48_001, 53_999);
         await PrepareHistoryAsync(history, assignment, model, 3, new SuccessfulCompactor(), TestContext.Current.CancellationToken);
 
+        // Assert whether preparation replaced the eligible prefix.
         Assert.Equal(expectedGeneration, history.RewriteGeneration);
     }
 
@@ -50,6 +57,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     [Fact]
     public async Task History_InitialEvidence_CompactsBeforeFirstDelivery()
     {
+        // Arrange initial evidence that exceeds the selected child capacity.
         var task = HistoryMessage("fixed assignment", ModelMessageRole.User);
         var initial = HistoryMessage(new string('e', 80_000), ModelMessageRole.User) with { SectionId = "child-initial-evidence" };
         var messages = new List<ModelMessage> { task, initial };
@@ -66,8 +74,10 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             OutputReserveTokens = 4_096,
         };
 
+        // Act before any history reaches the provider.
         await PrepareHistoryAsync(history, assignment, model, 0, new SuccessfulCompactor(), TestContext.Current.CancellationToken);
 
+        // Assert that the task and evidence identity survive the replacement.
         Assert.Equal(1, history.RewriteGeneration);
         Assert.Contains(task, messages);
         Assert.DoesNotContain(initial, messages);
@@ -88,11 +98,14 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             HistoryRewriteGeneration = history.RewriteGeneration,
             Tools = [new ModelToolDefinition { Name = "inspect", Description = "Inspect a path.", ArgumentsJsonSchema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}" }],
         };
+
+        // Drain the native stream and release each response envelope.
         await foreach (var chunk in provider.StreamAsync(request, TestContext.Current.CancellationToken))
         {
             chunk.ResponseEnvelope?.Dispose();
         }
 
+        // Assert the native user tail and summary content after serialization.
         var wire = Assert.Single(handler.Requests);
         Assert.Equal("adaptive", wire.GetProperty("thinking").GetProperty("type").GetString());
         var wireMessages = wire.GetProperty("messages").EnumerateArray().ToArray();
@@ -111,6 +124,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     [InlineData(true, false, 1, 1)]
     public async Task History_DisabledOrFailed_KeepsOriginalMessages(bool enabled, bool trigger, int percent, int expectedAttempts)
     {
+        // Arrange a failing summary provider and the requested trigger settings.
         var options = new ChildAgentCompactionOptions
         {
             Enabled = enabled,
@@ -129,6 +143,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         AddDeliveredExchange(history, 0);
         AddDeliveredExchange(history, 1);
 
+        // Capture exact history and model limits before the failing attempt.
         var original = messages.ToArray();
         var compactor = new FailingCompactor();
         var assignment = CreateAssignment(ModelProfileId.New(), []);
@@ -138,9 +153,12 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             MaximumOutputTokens = 4_096,
             OutputReserveTokens = 1_024,
         };
+
+        // Act twice to check disabled calls and failure backoff.
         await PrepareHistoryAsync(history, assignment, model, 2, compactor, TestContext.Current.CancellationToken);
         await PrepareHistoryAsync(history, assignment, model, 3, compactor, TestContext.Current.CancellationToken);
 
+        // Assert that no rejected attempt changes the history.
         Assert.Equal(expectedAttempts, compactor.Attempts);
         Assert.Equal(original, messages);
         Assert.Equal(0, history.RewriteGeneration);
@@ -150,6 +168,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     [Fact]
     public async Task EvidenceRead_OnlyPreviouslyDeliveredAndCurrentEvidenceIsAccessible()
     {
+        // Arrange evidence delivered to one child in one session.
         await using var events = new DomainEventStream();
         var store = new EvidenceStore(events, new SecretOutputSanitizer());
         var assignment = CreateAssignment(ModelProfileId.New(), []);
@@ -158,6 +177,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         await store.AddAsync(CreateParentEvidence(plan, id, "exact code", EvidenceSensitivity.None) with { InvalidationKeys = ["repository"] });
         var tool = new ChildAgentEvidenceTool(store, plan.Provenance.SessionId, assignment.ChildRunId, new HashSet<EvidenceId> { id }, TestPromptLoader.Instance);
         var context = CreateParentContext(plan, []) with { RunId = assignment.ChildRunId };
+
+        // Act and assert access for the owner and rejection for other identities.
         var result = await tool.ExecuteAsync(new ChildAgentEvidenceInput(id.Value), context);
         Assert.Equal("exact code", result.Value);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => tool.ExecuteAsync(new ChildAgentEvidenceInput(Guid.NewGuid()), context));
@@ -266,6 +287,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     [Fact]
     public async Task History_RepeatedCompaction_PreservesSteeringAndRecentPairs()
     {
+        // Arrange delivered exchanges with steering pinned outside the summary.
         var task = HistoryMessage("original task", ModelMessageRole.User);
         var messages = new List<ModelMessage> { task };
         var options = new ChildAgentCompactionOptions
@@ -299,6 +321,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         await PrepareHistoryAsync(history, assignment, model, 5, compactor, TestContext.Current.CancellationToken);
         Assert.Equal(2, compactor.Attempts);
 
+        // Assert replacement rather than accumulation, with steering and recent pairs intact.
         Assert.Equal(2, history.RewriteGeneration);
         Assert.Same(task, messages[0]);
         Assert.Single(messages, message => ReferenceEquals(message, steering));
@@ -315,6 +338,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     [InlineData(200, 0, 1)]
     public async Task History_SmallTotalTarget_PreservesConfiguredRecentExchanges(int targetTokens, int recentTokens, int retainedGroups)
     {
+        // Arrange complete exchanges under the requested retention policy.
         var task = HistoryMessage(new string('t', 800), ModelMessageRole.User);
         var messages = new List<ModelMessage> { task };
         var options = new ChildAgentCompactionOptions
@@ -326,6 +350,8 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             MinimumSavingsTokens = 1,
         };
         var history = new ChildAgentHistory(messages, options, TestPromptLoader.Instance);
+
+        // Record enough complete exchanges to test recent-tail retention.
         for (var round = 0; round < 3; round++)
         {
             var start = messages.Count;
@@ -335,6 +361,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             history.MarkDelivered();
         }
 
+        // Capture the required tail before preparing the replacement.
         var retained = messages.TakeLast(retainedGroups * 2).ToArray();
         var assignment = CreateAssignment(ModelProfileId.New(), []);
         var model = new AgentModelSelection(assignment.Policy.ModelProfileId, ReasoningLevel.None, [])
@@ -345,6 +372,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
         };
         await PrepareHistoryAsync(history, assignment, model, 3, new SuccessfulCompactor(), TestContext.Current.CancellationToken);
 
+        // Assert that total targets do not consume the required recent tail.
         Assert.Equal(1, history.RewriteGeneration);
         Assert.Same(task, messages[0]);
         Assert.Equal(retained, messages.Where(message => message.ToolCallId is not null));
@@ -357,12 +385,15 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
     [InlineData("{\"outer\":{\"duplicate\":\"password=fixture-secret\",\"duplicate\":\"second\"}}")]
     public async Task EvidenceStore_DuplicateJsonProperties_FallBackToSanitizedText(string content)
     {
+        // Arrange evidence storage with secret sanitization enabled.
         await using var events = new DomainEventStream();
         var store = new EvidenceStore(events, new SecretOutputSanitizer());
         var plan = CreatePlan(CreateAssignment(ModelProfileId.New(), []));
 
+        // Act with duplicate JSON properties.
         await store.AddAsync(CreateParentEvidence(plan, EvidenceId.New(), content, EvidenceSensitivity.None));
 
+        // Assert that sanitized evidence remains available as text.
         var stored = Assert.Single(store.Snapshot(plan.Provenance.SessionId));
         Assert.DoesNotContain("fixture-secret", stored.Content, StringComparison.Ordinal);
         Assert.Contains("[REDACTED]", stored.Content, StringComparison.Ordinal);
@@ -422,6 +453,7 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
 
         public async IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            // Record the request and verify selected-model consistency.
             Requests.Add(request);
             Assert.Equal(request.ResolvedProfileId, _selection.Resolve(new ModelSelectionRequest
             {
@@ -432,36 +464,48 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
             }).ProfileId);
             await Task.Yield();
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Return a summary for auxiliary requests and scripted activity otherwise.
             if (request.Messages.Any(message => message.SectionId == "active-turn-compaction-policy"))
             {
                 Summaries++;
                 yield return new ModelChunk { Text = "## Goal\nInspect behavior.\n## Critical Context\nThe metadata inspection succeeded; continue from recent evidence." };
             }
+
+            // Continue the ordinary inspection sequence outside summary requests.
             else
             {
+                // Capture the first evidence identity after its tool result arrives.
                 if (_round == 1 && FirstEvidenceId == default)
                 {
                     using var content = JsonDocument.Parse(request.Messages.Last(message => message.Role == ModelMessageRole.Tool).GetModelVisibleContent());
                     FirstEvidenceId = new EvidenceId(content.RootElement.GetProperty("evidenceId").GetGuid());
                 }
 
+                // Select the next inspection or evidence recovery step.
                 if (_round < 2)
                 {
                     yield return new ModelChunk { Output = new ToolRequestModelOutput(_toolId, JsonSerializer.Serialize(new { path = $"src/File{_round}.cs" })) };
                 }
+
+                // Recover earlier evidence and request the next inspection.
                 else if (_round == 2)
                 {
                     yield return new ModelChunk { Output = new ToolRequestModelOutput(ChildAgentEvidenceTool.ToolId, JsonSerializer.Serialize(new { evidenceId = FirstEvidenceId.Value })) };
                     yield return new ModelChunk { Output = new ToolRequestModelOutput(_toolId, JsonSerializer.Serialize(new { path = $"src/File{(RepeatAfterCompaction ? 0 : _round)}.cs" })) };
                 }
+
+                // Finish after the scripted inspection rounds.
                 else
                 {
                     yield return new ModelChunk { Text = "An unrestricted final response." };
                 }
 
+                // Advance only the ordinary activity round.
                 _round++;
             }
 
+            // Supply usage for either request type.
             yield return new ModelChunk { Usage = new ModelUsage(10, 2) };
         }
     }
@@ -509,8 +553,11 @@ public sealed partial class ModelExplorerAssignmentRunnerTests
 
         public Task<ActiveTurnCompactionResult> CompactAsync(ActiveTurnCompactionRequest request, IActiveTurnCompactionAttemptObserver attemptObserver, CancellationToken cancellationToken = default)
         {
+            // Capture the attempted input before constructing the replacement summary.
             Attempts++;
             BeforeInputTokens = request.BeforeInputTokens;
+
+            // Carry forward cumulative coverage and read-file metadata.
             return Task.FromResult(new ActiveTurnCompactionResult
             {
                 Outcome = ActiveTurnCompactionOutcome.Completed,

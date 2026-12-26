@@ -12,8 +12,12 @@ using Threadsmith.Telemetry;
 using Threadsmith.Tools;
 using Xunit;
 
+/// <content>Tests sensitivity policy enforcement and terminal audits for automatic memory requests.</content>
 public sealed partial class AutomaticMemoryWorkerTests
 {
+    /// <summary>Checks that either sensitivity marker prevents dispatch to a profile that prohibits sensitive data.</summary>
+    /// <param name="snapshotSensitive">Whether the captured turn is marked as sensitive.</param>
+    /// <param name="constraintsSensitive">Whether the model selection constraints mark the input as sensitive.</param>
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -57,6 +61,8 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Equal(0, notices);
     }
 
+    /// <summary>Checks that the production worker preserves foreground sensitivity and enforces summary policy.</summary>
+    /// <param name="blockSummary">Whether the managed policy blocks the summary request.</param>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -159,6 +165,8 @@ public sealed partial class AutomaticMemoryWorkerTests
         }
     }
 
+    /// <summary>Checks that the terminal policy audit retains source identity after provider or usage checkpoint failure.</summary>
+    /// <param name="checkpointFailure">Whether the usage checkpoint fails instead of the provider.</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -204,6 +212,7 @@ public sealed partial class AutomaticMemoryWorkerTests
         Assert.Empty(store.Summaries);
     }
 
+    /// <summary>Checks that cancellation still permits a terminal policy audit but prevents late provider output from being stored.</summary>
     [Fact]
     public async Task Terminal_policy_audit_runs_after_cancellation_and_discards_late_provider_output()
     {

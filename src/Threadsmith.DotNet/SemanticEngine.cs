@@ -63,16 +63,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
         int maximumConfigurationBytes = 1024 * 1024,
         IOutputSanitizer? outputSanitizer = null)
     {
+        // Validate dependencies and compiler cancellation bounds.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConfigurationBytes);
         _maximumConfigurationBytes = maximumConfigurationBytes;
         ArgumentNullException.ThrowIfNull(prompts);
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(logger);
+
+        // Require a positive compiler cancellation wait period.
         if (cancellationBackstop <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(cancellationBackstop));
         }
 
+        // Capture immutable limits and shared services for each generation.
         _resourceLimits = resourceLimits ?? new SemanticResourceLimits();
         _resourceLimits.Validate();
         _preparationLimits = new(_resourceLimits);
@@ -100,15 +104,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
         }
     }
 
-    /// <summary>Gets the current host-owned semantic project inventory.</summary>
-    public IReadOnlyList<SemanticProjectInfo> Projects
+    /// <summary>Captures a stable snapshot of the current host-owned semantic project inventory.</summary>
+    public IReadOnlyList<SemanticProjectInfo> GetProjects()
     {
-        get
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                return _projects.ToArray();
-            }
+            return _projects.ToArray();
         }
     }
 
@@ -157,6 +158,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken)
     {
+        // Validate the load request and capture its preparation owner.
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.RepositoryPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.SolutionPath);
@@ -167,21 +169,25 @@ public sealed partial class SemanticEngine : ISemanticEngine
         var callerCancellation = cancellationToken;
         long ownership;
         CancellationToken ownershipToken;
+
         lock (_gate)
         {
             ownership = _preparationOwnership;
             ownershipToken = _preparationOwnerLifetime.Token;
         }
 
+        // Serialize generation transitions and retain one terminal measurement owner.
         using var loadLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _engineLifetime.Token, ownershipToken);
         cancellationToken = loadLifetime.Token;
         var transitionAcquired = false;
+
         try
         {
             await _transition.WaitAsync(cancellationToken);
             transitionAcquired = true;
             lock (_gate)
             {
+                // Reject load admission after its preparation owner was retired.
                 if (ownership != _preparationOwnership)
                 {
                     throw new InvalidOperationException("The semantic preparation owner changed before load admission.");
@@ -208,6 +214,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
         finally
         {
             RecordSemanticLoadMeasurement(measurement);
+
+            // Release the transition permit only when this load acquired it.
             if (transitionAcquired)
             {
                 _transition.Release();
@@ -226,9 +234,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
         IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh,
         CancellationToken cancellationToken)
     {
+        // Reject selections outside the repository before reading project metadata.
         var repositoryPath = Path.TrimEndingDirectorySeparator(
             Path.GetFullPath(request.RepositoryPath));
         var solutionPath = Path.GetFullPath(request.SolutionPath);
+
+        // Require an existing selection inside the repository.
         if (!IsPathWithinRoot(solutionPath, repositoryPath)
             || !File.Exists(solutionPath))
         {
@@ -238,18 +249,25 @@ public sealed partial class SemanticEngine : ISemanticEngine
         // Discover project membership and inert metadata before deciding whether build trust permits evaluation.
         var isDirectProject = measurement.Mode == "project";
         var projectPaths = new List<string>();
+
+        // Use the selected project without parsing solution membership.
         if (isDirectProject)
         {
             projectPaths.Add(solutionPath);
         }
+
+        // Read declared project paths from the selected solution.
         else
         {
+            // Inspect each solution line for a supported project entry.
             foreach (var line in await File.ReadAllLinesAsync(solutionPath, cancellationToken))
             {
                 var relativePath = line.Split('"')
                     .FirstOrDefault(part => part.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
                         || part.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase)
                         || part.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase));
+
+                // Skip solution lines that do not declare a project.
                 if (relativePath is null)
                 {
                     continue;
@@ -258,6 +276,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 var projectPath = Path.GetFullPath(
                     relativePath.Replace('\\', Path.DirectorySeparatorChar),
                     Path.GetDirectoryName(solutionPath) ?? repositoryPath);
+
+                // Retain only project paths inside the repository.
                 if (IsPathWithinRoot(projectPath, repositoryPath))
                 {
                     projectPaths.Add(projectPath);
@@ -268,23 +288,28 @@ public sealed partial class SemanticEngine : ISemanticEngine
         var pathComparer = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
-        SemanticProjectInfo[] metadata = [.. projectPaths
-            .Distinct(pathComparer)
-            .Select(path => File.Exists(path)
-                ? ReadProjectInfo(path)
-                : new SemanticProjectInfo(
-                    Path.GetFileNameWithoutExtension(path),
-                    path,
-                    [],
-                    SemanticConfidenceLevel.ProjectGraphOnly,
-                    [],
-                    []))];
+        SemanticProjectInfo[] metadata =
+        [
+            .. projectPaths
+                .Distinct(pathComparer)
+                .Select(path => File.Exists(path)
+                    ? ReadProjectInfo(path)
+                    : new SemanticProjectInfo(
+                        Path.GetFileNameWithoutExtension(path),
+                        path,
+                        [],
+                        SemanticConfidenceLevel.ProjectGraphOnly,
+                        [],
+                        [])),
+        ];
         measurement.ExpectedProjects = metadata.Length;
         var normalizedRequest = request with
         {
             RepositoryPath = repositoryPath,
             SolutionPath = solutionPath,
         };
+
+        // Return text metadata when repository trust does not permit evaluation.
         if (request.TrustLevel < RepositoryTrustLevel.TrustedBuild)
         {
             SemanticProjectInfo[] textOnly = [.. metadata.Select(project => project with { Confidence = SemanticConfidenceLevel.TextOnly })];
@@ -328,23 +353,19 @@ public sealed partial class SemanticEngine : ISemanticEngine
             load = await RunNonCooperativeAsync(
                 async operationToken =>
                 {
-                    lock (_msBuildGate)
-                    {
-                        if (!MSBuildLocator.IsRegistered)
-                        {
-                            _registeredMsBuildInstance = MSBuildLocator.RegisterDefaults();
-                        }
+                    EnsureMsBuildRegistered(_logger);
 
-                        LogSemanticToolchainVersionFacts();
-                    }
-
+                    // Apply inert repository settings to the design-time workspace.
                     var resolver = RepositoryWorkloadResolverSetting.Read(repositoryPath, _maximumConfigurationBytes);
                     var loadProperties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                    // Apply the repository's explicit workload resolver setting.
                     if (resolver.HasValue)
                     {
                         loadProperties.Add("MSBuildEnableWorkloadResolver", resolver.Value ? "true" : "false");
                     }
 
+                    // Supply solution context only for a solution load.
                     if (!isDirectProject)
                     {
                         loadProperties.Add("SolutionDir", Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(solutionPath) ?? repositoryPath) + Path.DirectorySeparatorChar);
@@ -361,18 +382,25 @@ public sealed partial class SemanticEngine : ISemanticEngine
                         cause = string.Join(' ', cause.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
                         cause = cause[..Math.Min(cause.Length, _editOptions.MaximumDiagnosticMessageCharacters)];
                         diagnostics.Enqueue($"{diagnostic.Kind}: {cause}");
+
+                        // Retain failure ownership for project health checks.
                         if (diagnostic.Kind == WorkspaceDiagnosticKind.Failure)
                         {
                             measurement.IncrementWorkspaceFailure();
                             loadFailures.Enqueue(((diagnostic as ProjectDiagnostic)?.ProjectId, cause));
                         }
                     });
+
+                    // Report graph opening only when debug output is enabled.
                     if (_logger.IsEnabled(LogLevel.Debug))
                     {
                         _logger.LogDebug("Opening semantic MSBuild graph {GraphLoadPath}", solutionPath);
                     }
 
+                    // Capture evaluated inputs for project health and later scoped reuse.
                     using var importCapture = new GraphInputCapture(this, workspace.Properties, normalizedRequest, measurement.Progress, operationToken);
+
+                    // Capture evaluated inputs for each declared project.
                     foreach (var entry in metadata)
                     {
                         importCapture.Capture(entry.FilePath);
@@ -387,6 +415,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                             var project = await workspace.OpenProjectAsync(solutionPath, importCapture, operationToken);
                             solution = project.Solution;
                         }
+
+                        // Open all project members for a solution selection.
                         else
                         {
                             solution = await workspace.OpenSolutionAsync(solutionPath, importCapture, operationToken);
@@ -401,6 +431,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
                     // Read each post-load restore identity once for both health and scoped reuse.
                     var restoreIdentities = new Dictionary<string, string?>(pathComparer);
+
+                    // Verify each restore input after graph evaluation.
                     foreach (var path in capturedRestoreInputs.Keys)
                     {
                         try
@@ -435,10 +467,14 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     {
                         var opened = solution.Projects.Select(project => project.FilePath).OfType<string>()
                             .Where(path => IsPathWithinRoot(path, repositoryPath)).ToHashSet(pathComparer);
+
+                        // Retain a reload baseline only for a verified healthy graph.
                         if (failures.Count == 0 && VerifyGraphImportBaseline(importCapture.Snapshot(opened), restoreIdentities, opened, workspace.Properties, normalizedRequest, operationToken) is { } baseline)
                         {
                             _resolvedImportBaselines.Add(workspace, baseline);
                         }
+
+                        // Explain why no reusable import baseline was retained.
                         else if (_logger.IsEnabled(LogLevel.Debug))
                         {
                             _logger.LogDebug("No resolved import baseline was established for {SolutionPath}", solutionPath);
@@ -447,6 +483,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
                         operationToken.ThrowIfCancellationRequested();
+
+                        // Report baseline verification failure without discarding the graph.
                         if (_logger.IsEnabled(LogLevel.Debug))
                         {
                             _logger.LogDebug(exception, "Could not verify the resolved import baseline for {SolutionPath}; keeping the opened workspace", solutionPath);
@@ -458,6 +496,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 abandoned => DisposeCompilerWorkspace(abandoned.Workspace),
                 failedOperationCleanup: () =>
                 {
+                    // Dispose the provisional workspace when graph loading failed.
                     if (provisionalWorkspace is { } failed)
                     {
                         DisposeCompilerWorkspace(failed);
@@ -525,8 +564,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
         var confinementStarted = Stopwatch.GetTimestamp();
         using var confinementProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.ConfineInputs, cancellationToken);
         var confinedSolution = load.Solution;
+
+        // Remove projects and documents that repository policy does not admit.
         foreach (var project in confinedSolution.Projects.ToArray())
         {
+            // Exclude projects without a repository-local project file.
             if (project.FilePath is null || !IsPathWithinRoot(project.FilePath, repositoryPath))
             {
                 diagnostics.Enqueue(
@@ -537,6 +579,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 continue;
             }
 
+            // Exclude source documents rejected by path policy.
             foreach (var document in project.Documents
                 .Where(document => !IsSemanticInputPathAllowed(document.FilePath, normalizedRequest))
                 .ToArray())
@@ -547,6 +590,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 confinedSolution = confinedSolution.RemoveDocument(document.Id);
             }
 
+            // Exclude rejected repository-local analyzer inputs.
             foreach (var document in project.AdditionalDocuments
                 .Where(document => IsRepositoryLocalSemanticInputRejected(
                     document.FilePath,
@@ -559,6 +603,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 confinedSolution = confinedSolution.RemoveAdditionalDocument(document.Id);
             }
 
+            // Exclude rejected repository-local analyzer configuration.
             foreach (var document in project.AnalyzerConfigDocuments
                 .Where(document => IsRepositoryLocalSemanticInputRejected(
                     document.FilePath,
@@ -593,6 +638,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             return reused with { Diagnostics = diagnostics.ToArray(), Timings = measurement.CaptureTimings() };
         }
 
+        // Measure readiness separately from graph evaluation and confinement.
         var compilationStarted = Stopwatch.GetTimestamp();
         using var compilationProgress = _startupProgress?.Begin(request.SessionId, SemanticStartupPhase.PrepareCompilation, cancellationToken);
 
@@ -618,6 +664,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         SemanticCompilationCoordinator? previousPreparation;
         lock (_gate)
         {
+            // Reject evaluated state after its owner was replaced.
             if (ownership != _preparationOwnership)
             {
                 throw new InvalidOperationException("The semantic preparation owner changed during evaluation.");
@@ -631,6 +678,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         var previousState = CaptureReplacementState();
         try
         {
+            // Drain the previous preparation before installing its replacement.
             if (previousPreparation is not null)
             {
                 await previousPreparation.DisposeAsync();
@@ -643,6 +691,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             {
                 lock (_gate)
                 {
+                    // Keep retired owners from publishing loaded state.
                     if (ownership != _preparationOwnership)
                     {
                         throw new InvalidOperationException("The semantic preparation owner changed before load publication.");
@@ -678,8 +727,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
             var ranked = RankReadinessProjects(load.Solution, solutionPath);
             var pending = new List<Task<SemanticPreparationOutcome>>();
             var next = 0;
+
+            // Seek one usable project while bounded preparation work remains.
             while (next < ranked.Length || pending.Count > 0)
             {
+                // Fill the readiness frontier without exceeding its limit.
                 while (pending.Count < _preparationLimits.Frontier && next < ranked.Length)
                 {
                     pending.Add(preparation.PrepareAsync(ranked[next++], demand: true, cancellationToken));
@@ -687,6 +739,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
                 var completed = await Task.WhenAny(pending);
                 pending.Remove(completed);
+
+                // End initial readiness once a project is usable.
                 if ((await completed).Succeeded)
                 {
                     compilationProgress?.Complete();
@@ -696,6 +750,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
             lock (_gate)
             {
+                // Reject readiness from a load whose owner changed.
                 if (ownership != _preparationOwnership)
                 {
                     throw new InvalidOperationException("The semantic preparation owner changed during loading.");
@@ -711,6 +766,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
         // Retain the accepted workspace and retire the predecessor only after readiness preparation succeeds.
         workspaceLease.TransferOwnership();
+
+        // Retire the predecessor workspace after ownership transfers.
         if (!ReferenceEquals(previousState.Workspace, load.Workspace))
         {
             RetireCompilerWorkspace(previousState.Workspace);
@@ -722,11 +779,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
         var result = new SemanticLoadResult(
             request.WorkspaceId,
             aggregate,
-            Projects,
+            GetProjects(),
             diagnostics.Concat(_preparationDiagnostics).ToArray())
         { Timings = measurement.CaptureTimings() };
         lock (_gate)
         {
+            // Fence initial lifecycle evidence to the active load owner.
             if (ownership != _preparationOwnership)
             {
                 throw new InvalidOperationException("The semantic preparation owner changed before initial publication.");
@@ -739,16 +797,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
         // Publish initial lifecycle evidence before releasing progressive preparation publication.
         try
         {
+            // Publish a changed confidence level when this load owns that event.
             if (publishConfidenceChanged && previousState.Confidence != aggregate)
             {
                 await _events.PublishAsync(new SemanticConfidenceChanged(request.SessionId, DateTimeOffset.UtcNow, aggregate.ToString()), cancellationToken);
             }
 
+            // Complete initial-load publication before releasing background work.
             if (publishLoadCompleted)
             {
                 await _events.PublishAsync(new SemanticLoadCompleted(request.SessionId, DateTimeOffset.UtcNow, request.WorkspaceId, aggregate.ToString()) { Timings = result.Timings }, cancellationToken);
                 await CompleteInitialPublicationAsync(result, succeeded: true, cancellationToken);
             }
+
+            // Release refresh preparation after its confidence publication.
             else if (publishConfidenceChanged)
             {
                 // A full refresh owns its confidence publication rather than an initial-load
@@ -762,6 +824,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             throw;
         }
 
+        // Complete measurements with the published readiness result.
         measurement.Outcome = "completed";
         measurement.LoadedProjects = loadedProjects.Count;
         measurement.CompiledProjects = result.Projects.Count(info => info.Confidence == SemanticConfidenceLevel.FullSemantic);
@@ -780,6 +843,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         string query,
         CancellationToken cancellationToken = default)
     {
+        // Prepare one current snapshot for declaration search.
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         var preparedSolution = await EnsurePreparedAsync(null, "symbols", requireSuccess: true, cancellationToken);
         (var solution, var compiledProjects, var confidence, var _) = CaptureSemanticState(preparedSolution);
@@ -787,7 +851,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
             preparedSolution,
             async operationToken =>
             {
+                // Search only projects with proven compilation coverage.
                 var symbols = new List<ISymbol>();
+
+                // Collect declarations from each compiled project.
                 foreach (var project in solution.Projects.Where(project => compiledProjects.Contains(project.Id)))
                 {
                     var declarations = await SymbolFinder.FindDeclarationsAsync(
@@ -802,12 +869,18 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 // Project distinct declarations into host-owned source results before checking snapshot currency.
                 var results = new List<SymbolResult>();
                 var locationContext = CreateLocationContext(solution);
+
+                // Project each distinct declaration into source evidence.
                 foreach (var symbol in symbols.Distinct(SymbolEqualityComparer.Default))
                 {
                     var identity = CreateIdentity(symbol);
+
+                    // Include each source location of this declaration.
                     foreach (var location in symbol.Locations.Where(location => location.IsInSource))
                     {
                         var source = CreateLocation(solution, location, locationContext);
+
+                        // Return only locations mapped to loaded source documents.
                         if (source is not null)
                         {
                             results.Add(new SymbolResult(identity, source, confidence));
@@ -827,6 +900,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         bool allowTextFallback = false,
         CancellationToken cancellationToken = default)
     {
+        // Capture readiness before selecting semantic search or explicit text fallback.
         ArgumentException.ThrowIfNullOrWhiteSpace(symbolId);
         SemanticLoadRequest? request;
         SemanticConfidenceLevel confidence;
@@ -836,8 +910,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
             confidence = _confidence;
         }
 
+        // Text fallback requires caller consent and bounded repository traversal.
         if (confidence < SemanticConfidenceLevel.PartialCompilation)
         {
+            // Reject fallback without caller consent or a loaded repository.
             if (!allowTextFallback || request is null)
             {
                 throw new InvalidOperationException(
@@ -845,8 +921,9 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     + "Restore the repository with the selected SDK or opt into text fallback.");
             }
 
+            // Track traversal bounds while enforcing repository path policy.
             var simpleName = symbolId[(symbolId.LastIndexOf('.') + 1)..]
-                .Split('(', ':')[0];
+                .Split(['(', ':'], StringSplitOptions.None)[0];
             var fallback = new List<ReferenceResult>();
             var pending = new Stack<string>();
             pending.Push(request.RepositoryPath);
@@ -854,6 +931,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
             var inspectedFiles = 0;
             var prohibitedPaths = request.ProhibitedPaths ?? [];
             var prohibitedPathCaseContext = new RepositoryPathCaseContext(request.RepositoryPath);
+
+            // Traverse repository folders within the fallback resource limits.
             while (pending.Count > 0
                 && inspectedEntries < _resourceLimits.MaximumFallbackEntries
                 && inspectedFiles < _resourceLimits.MaximumFallbackFiles
@@ -870,9 +949,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     or UnauthorizedAccessException
                     or System.Security.SecurityException)
                 {
+                    // Report inaccessible folders without stopping fallback search.
                     if (_logger.IsEnabled(LogLevel.Debug))
                     {
                         _logger.LogDebug(
+                            exception,
                             "Skipping inaccessible semantic fallback directory {Directory}: {ErrorType}",
                             directory,
                             exception.GetType().Name);
@@ -881,8 +962,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     continue;
                 }
 
+                // Inspect each directory entry within path and resource policy.
                 foreach (var entry in entries)
                 {
+                    // Stop scanning when the entry limit is reached.
                     if (++inspectedEntries > _resourceLimits.MaximumFallbackEntries)
                     {
                         break;
@@ -897,9 +980,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
                         or UnauthorizedAccessException
                         or System.Security.SecurityException)
                     {
+                        // Report inaccessible entries without stopping fallback search.
                         if (_logger.IsEnabled(LogLevel.Debug))
                         {
                             _logger.LogDebug(
+                                exception,
                                 "Skipping inaccessible semantic fallback entry {Path}: {ErrorType}",
                                 entry,
                                 exception.GetType().Name);
@@ -908,20 +993,26 @@ public sealed partial class SemanticEngine : ISemanticEngine
                         continue;
                     }
 
+                    // Do not follow reparse points during fallback traversal.
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
                     {
                         continue;
                     }
 
                     var relative = Path.GetRelativePath(request.RepositoryPath, entry).Replace('\\', '/');
+
+                    // Skip paths prohibited by repository policy.
                     if (RepositoryPathPolicy.IsProhibited(relative, prohibitedPaths, request.RepositoryPath, prohibitedPathCaseContext))
                     {
                         continue;
                     }
 
+                    // Queue eligible directories instead of treating them as files.
                     if ((attributes & FileAttributes.Directory) != 0)
                     {
                         var name = Path.GetFileName(entry);
+
+                        // Exclude Git metadata and build-output folders.
                         if (name is not ".git" and not "bin" and not "obj")
                         {
                             pending.Push(entry);
@@ -930,6 +1021,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                         continue;
                     }
 
+                    // Admit only C# files within file-count and byte limits.
                     if (!entry.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
                         || ++inspectedFiles > _resourceLimits.MaximumFallbackFiles
                         || new FileInfo(entry).Length > _resourceLimits.MaximumFallbackFileBytes)
@@ -937,13 +1029,18 @@ public sealed partial class SemanticEngine : ISemanticEngine
                         continue;
                     }
 
+                    // Return text locations without claiming semantic symbol identity.
                     using var reader = new StreamReader(entry);
                     var lineNumber = 0;
+
+                    // Scan lines until the file ends or the match limit is reached.
                     while (fallback.Count < _resourceLimits.MaximumFallbackMatches
                         && await reader.ReadLineAsync(cancellationToken) is { } line)
                     {
                         lineNumber++;
                         var column = line.IndexOf(simpleName, StringComparison.Ordinal);
+
+                        // Retain source coordinates for each matching line.
                         if (column >= 0)
                         {
                             fallback.Add(new ReferenceResult(
@@ -968,6 +1065,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             return fallback;
         }
 
+        // Resolve compiler references against one prepared current solution.
         var preparedSolution = await EnsurePreparedAsync(null, "references", requireSuccess: true, cancellationToken);
         (var solution, var _, var currentConfidence, var _) = CaptureSemanticState(preparedSolution);
         return await RunPreparedOperationAsync<IReadOnlyList<ReferenceResult>>(
@@ -979,9 +1077,13 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 var results = new List<ReferenceResult>();
                 var identity = CreateIdentity(symbol);
                 var locationContext = CreateLocationContext(solution);
+
+                // Project each compiler reference into source evidence.
                 foreach (var reference in referencedSymbols.SelectMany(item => item.Locations))
                 {
                     var source = CreateLocation(solution, reference.Location, locationContext);
+
+                    // Return references only when their source document is loaded.
                     if (source is not null)
                     {
                         results.Add(new ReferenceResult(identity, source, currentConfidence));
@@ -999,6 +1101,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         string symbolId,
         CancellationToken cancellationToken = default)
     {
+        // Prepare the solution before resolving implementation relationships.
         ArgumentException.ThrowIfNullOrWhiteSpace(symbolId);
         var preparedSolution = await EnsurePreparedAsync(null, "implementations", requireSuccess: true, cancellationToken);
         (var solution, var _, var confidence, var _) = CaptureSemanticState(preparedSolution);
@@ -1007,15 +1110,23 @@ public sealed partial class SemanticEngine : ISemanticEngine
             async operationToken =>
             {
                 var symbol = await ResolveSymbolAsync(solution, symbolId, operationToken);
+
+                // Project implementation declarations into host-owned source locations.
                 var implementations = await SymbolFinder.FindImplementationsAsync(symbol, solution, cancellationToken: operationToken);
                 var results = new List<ImplementationResult>();
                 var locationContext = CreateLocationContext(solution);
+
+                // Project each implementation declaration into source evidence.
                 foreach (var implementation in implementations)
                 {
                     var identity = CreateIdentity(implementation);
+
+                    // Include each source location of this implementation.
                     foreach (var location in implementation.Locations.Where(location => location.IsInSource))
                     {
                         var source = CreateLocation(solution, location, locationContext);
+
+                        // Return implementations only from loaded source documents.
                         if (source is not null)
                         {
                             results.Add(new ImplementationResult(identity, source, confidence));
@@ -1040,6 +1151,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
     public async Task<SemanticConfidenceLevel> ApplyInvalidationsAsync(
         CancellationToken cancellationToken = default)
     {
+        // Serialize invalidation with other generation transitions.
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _engineLifetime.Token);
         await _transition.WaitAsync(lifetime.Token);
         try
@@ -1054,7 +1166,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private async Task<SemanticConfidenceLevel> ApplyInvalidationsCoreAsync(CancellationToken cancellationToken)
     {
+        // Retain the generation when no invalidations are queued.
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Keep the current confidence when there is no queued invalidation.
         if (_invalidations.IsEmpty)
         {
             return Confidence;
@@ -1069,11 +1184,14 @@ public sealed partial class SemanticEngine : ISemanticEngine
         try
         {
             var changed = false;
+
+            // Drain queued invalidations into one generation transition.
             while (_invalidations.TryDequeue(out _))
             {
                 changed = true;
             }
 
+            // Leave state unchanged if another owner already drained the queue.
             if (!changed)
             {
                 return Confidence;
@@ -1098,11 +1216,13 @@ public sealed partial class SemanticEngine : ISemanticEngine
             _preparationPublication.Release();
         }
 
+        // Drain preparation retired by the invalidation.
         if (preparation is not null)
         {
             await preparation.DisposeAsync();
         }
 
+        // Publish the confidence loss only when it changes loaded state.
         if (request is not null && previous != SemanticConfidenceLevel.ProjectGraphOnly)
         {
             await _events.PublishAsync(
@@ -1119,6 +1239,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
     /// <inheritdoc />
     public Task<SemanticLoadResult> PromoteAsync(CancellationToken cancellationToken = default)
     {
+        // Reload the authoritative selection through the normal load lifecycle.
         SemanticLoadRequest request;
         lock (_gate)
         {
@@ -1138,6 +1259,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
     /// <summary>Reloads authoritative configuration, retaining verified project state for an admitted source batch.</summary>
     internal Task<SemanticLoadResult> RefreshFullAsync(IReadOnlyList<SemanticDocumentRefresh>? sourceRefresh, CancellationToken cancellationToken)
     {
+        // Retain the authoritative selection without another initial-load publication.
         SemanticLoadRequest request;
         lock (_gate)
         {
@@ -1167,6 +1289,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         ProjectSourceAddition? addition,
         CancellationToken cancellationToken)
     {
+        // Bind refresh admission to the current preparation lifetime.
         long ownership;
         CancellationToken ownershipToken;
         lock (_gate)
@@ -1175,12 +1298,14 @@ public sealed partial class SemanticEngine : ISemanticEngine
             ownershipToken = _preparationOwnerLifetime.Token;
         }
 
+        // Serialize document publication with other generation transitions.
         using var refreshLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _engineLifetime.Token, ownershipToken);
         await _transition.WaitAsync(refreshLifetime.Token);
         try
         {
             lock (_gate)
             {
+                // Reject refresh admission after its owner was retired.
                 if (ownership != _preparationOwnership)
                 {
                     throw new InvalidOperationException("The semantic preparation owner changed before refresh admission.");
@@ -1201,6 +1326,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         long ownership,
         CancellationToken cancellationToken)
     {
+        // Capture the active solution before validating immutable replacements.
         ArgumentNullException.ThrowIfNull(documents);
         cancellationToken.ThrowIfCancellationRequested();
         SemanticCompilationCoordinator? previousPreparation;
@@ -1223,6 +1349,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 ?? throw new InvalidOperationException("No semantic solution has been loaded.");
         }
 
+        // Require project membership evidence from the current solution owner.
         if (addition is not null && (addition.Ownership != ownership || !ReferenceEquals(addition.Base, solution)))
         {
             throw new InvalidOperationException("The project membership evidence belongs to an obsolete solution.");
@@ -1230,11 +1357,15 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
         // Build and validate immutable document replacements before retiring the current preparation owner.
         var replacement = addition?.Replacement ?? solution;
+
+        // Overlay each admitted source document on the replacement snapshot.
         foreach (var document in documents)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var fullPath = Path.GetFullPath(document.Path);
             var documentIds = replacement.GetDocumentIdsWithFilePath(fullPath);
+
+            // Require an existing repository-local C# document.
             if (!IsPathWithinRoot(fullPath, request.RepositoryPath)
                 || !IsCSharpSourcePath(fullPath)
                 || documentIds.Length == 0)
@@ -1243,6 +1374,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     "Incremental semantic refresh requires an existing loaded C# document.");
             }
 
+            // Update all linked identities for this physical source file.
             foreach (var documentId in documentIds)
             {
                 replacement = replacement.WithDocumentText(
@@ -1255,11 +1387,13 @@ public sealed partial class SemanticEngine : ISemanticEngine
         // Validate replacement inputs before obsoleting useful shared work.
         lock (_gate)
         {
+            // Reject replacement inputs if their owner changed during validation.
             if (ownership != _preparationOwnership)
             {
                 throw new InvalidOperationException("The semantic preparation owner changed during refresh validation.");
             }
 
+            // Reuse an exact validated edit candidate when every endpoint matches.
             if (addition is null && _editCandidate is { Promotable: true } candidate && ReferenceEquals(candidate.Base, solution)
                 && candidate.Endpoints.Count == documents.Count
                 && documents.All(document => candidate.Endpoints.TryGetValue(Path.GetFullPath(document.Path), out var identity)
@@ -1271,6 +1405,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             previousPreparation?.Abort();
         }
 
+        // Drain preparation retired by source replacement.
         if (previousPreparation is not null)
         {
             await previousPreparation.DisposeAsync();
@@ -1278,6 +1413,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
         lock (_gate)
         {
+            // Require the same owner and source after preparation cleanup.
             if (ownership != _preparationOwnership || !ReferenceEquals(_solution, solution))
             {
                 throw new InvalidOperationException("The semantic solution changed during refresh validation.");
@@ -1298,6 +1434,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             cancellationToken.ThrowIfCancellationRequested();
             lock (_gate)
             {
+                // Reject publication if source or generation changed during preparation.
                 if (ownership != _preparationOwnership || _generation != generation || !ReferenceEquals(_solution, solution))
                 {
                     throw new InvalidOperationException("The semantic workspace changed while refresh was being prepared.");
@@ -1306,18 +1443,23 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 // Incremental replacement retains the lifecycle owner's outstanding publication barrier.
                 if (addition is not null)
                 {
+                    // Update import evidence only for a retained compiler workspace.
                     if (_workspace is { } workspace)
                     {
+                        // Install verified import inputs supplied by the source addition.
                         if (addition.Inputs is { } inputs)
                         {
                             _resolvedImportBaselines.AddOrUpdate(workspace, inputs);
                         }
+
+                        // Remove reuse evidence when no verified import inputs remain.
                         else
                         {
                             _resolvedImportBaselines.Remove(workspace);
                         }
                     }
 
+                    // Invalidate cached input scopes after graph verification.
                     if (addition.GraphVerified)
                     {
                         _projectInputScopes.Clear();
@@ -1330,8 +1472,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 _preparation = preparation;
                 _generation++;
                 _solutionGeneration = _generation;
+
+                // Reconcile retained edit analysis with the published replacement.
                 if (_editCandidate is { } candidate)
                 {
+                    // Promote analysis when its exact candidate became authoritative.
                     if (ReferenceEquals(replacement, candidate.Solution))
                     {
                         candidate.Result = candidate.Result with { CommittedGeneration = _solutionGeneration, CandidateReused = true, Revision = candidate.Result.Revision + 1 };
@@ -1339,6 +1484,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                         SemanticLoadMetrics.EditCandidatePromotions.Add(1);
                         candidate.Promotion.TrySetResult();
                     }
+
+                    // Retire analysis for a candidate that was not published.
                     else
                     {
                         candidate.ScopedProjectRefresh = addition is null ? null : new(_solutionGeneration, addition.ChangedProjects);
@@ -1355,9 +1502,13 @@ public sealed partial class SemanticEngine : ISemanticEngine
             lock (_gate)
             {
                 recovered = ownership == _preparationOwnership ? CreatePreparationCoordinator(solution, compiledProjects) : null;
+
+                // Restore preparation only while the failed refresh still owns the state.
                 if (recovered is not null)
                 {
                     _preparation = recovered;
+
+                    // Resume recovered warming only after initial publication.
                     if (_allowPreparationEvents)
                     {
                         recovered.Warm(RankReadinessProjects(solution, request.SolutionPath));
@@ -1369,8 +1520,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
             throw;
         }
 
+        // Resume background coverage after the replacement is installed.
         lock (_gate)
         {
+            // Resume replacement warming only after initial publication.
             if (_allowPreparationEvents)
             {
                 preparation.Warm(RankReadinessProjects(replacement, request.SolutionPath));
@@ -1384,8 +1537,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
     /// <summary>Gets normalized paths for the currently loaded source documents.</summary>
     public IReadOnlySet<string> GetLoadedDocumentPaths()
     {
+        // Return document paths admitted by the current load request.
         lock (_gate)
         {
+            // Return an empty inventory when no loaded source policy exists.
             if (_solution is null || _lastRequest is null)
             {
                 return new HashSet<string>(StringComparerForCurrentPlatform());
@@ -1414,10 +1569,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
     }
 
     /// <summary>Captures identities without retaining decoded content when reconciliation only needs hashes.</summary>
-    internal async Task<IReadOnlyList<SemanticDocumentRefresh>> GetLoadedDocumentsAsync(
+    internal Task<IReadOnlyList<SemanticDocumentRefresh>> GetLoadedDocumentsAsync(
         bool retainText,
         CancellationToken cancellationToken)
     {
+        // Capture the solution and policy used to select refresh inputs.
         Solution? solution;
         SemanticLoadRequest? request;
         lock (_gate)
@@ -1426,15 +1582,17 @@ public sealed partial class SemanticEngine : ISemanticEngine
             request = _lastRequest;
         }
 
+        // Return no documents when a loaded snapshot is unavailable.
         if (solution is null || request is null)
         {
-            return [];
+            return Task.FromResult<IReadOnlyList<SemanticDocumentRefresh>>([]);
         }
 
-        return await RunSnapshotOperationAsync<IReadOnlyList<SemanticDocumentRefresh>>(
+        return RunSnapshotOperationAsync<IReadOnlyList<SemanticDocumentRefresh>>(
             solution,
             async token =>
             {
+                // Read each physical input once with bounded file-read concurrency.
                 var documents = solution.Projects
                     .SelectMany(project => project.Documents
                         .Where(document => IsSemanticRefreshInputPathAllowed(document.FilePath, request))
@@ -1478,18 +1636,26 @@ public sealed partial class SemanticEngine : ISemanticEngine
         IReadOnlyList<string> changedFiles,
         CancellationToken cancellationToken = default)
     {
+        // Prepare the requested projects or the full loaded solution.
         ArgumentNullException.ThrowIfNull(projectPaths);
         ArgumentNullException.ThrowIfNull(changedFiles);
         SemanticPreparationReceipt? preparedSolution = null;
+
+        // Prepare global coverage when no narrower project selection is supplied.
         if (projectPaths.Count == 0)
         {
             preparedSolution = await EnsurePreparedAsync(null, "diagnostics", requireSuccess: true, cancellationToken);
         }
+
+        // Prepare only the project scopes requested by the caller.
         else
         {
+            // Require a consistent prepared snapshot across all scopes.
             foreach (var projectPath in projectPaths)
             {
                 var current = await EnsurePreparedAsync(projectPath, "diagnostics", requireSuccess: true, cancellationToken);
+
+                // Reject diagnostic preparation that spans different source snapshots.
                 if (preparedSolution is not null && preparedSolution != current)
                 {
                     throw new InvalidOperationException("The semantic solution changed during diagnostic preparation.");
@@ -1499,6 +1665,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             }
         }
 
+        // Refresh diagnostic inputs without publishing replacement source state.
         (var solution, var compiledProjects, var confidence, var repositoryPath) =
             CaptureSemanticState(preparedSolution);
         var pathComparer = StringComparerForCurrentPlatform();
@@ -1512,18 +1679,25 @@ public sealed partial class SemanticEngine : ISemanticEngine
             preparedSolution,
             async token =>
             {
+                // Project diagnostics only from admitted compiled projects.
                 var diagnosticSolution = await RefreshChangedDocumentsAsync(solution, refreshPaths, repositoryPath, token);
                 var diagnostics = new List<Threadsmith.Core.Diagnostic>();
                 SemanticLocationContext? context = null;
+
+                // Collect compiler diagnostics for eligible project instances.
                 foreach (var project in diagnosticSolution.Projects)
                 {
                     token.ThrowIfCancellationRequested();
+
+                    // Skip projects without proven compilation coverage.
                     if (!compiledProjects.Contains(project.Id))
                     {
                         continue;
                     }
 
                     var projectPath = project.FilePath is null ? null : Path.GetFullPath(project.FilePath);
+
+                    // Exclude projects outside an explicit diagnostic selection.
                     if (requestedPaths.Count > 0
                         && (projectPath is null || !requestedPaths.Contains(projectPath)))
                     {
@@ -1531,6 +1705,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     }
 
                     var compilation = await project.GetCompilationAsync(token);
+
+                    // Skip project instances that cannot supply a compilation.
                     if (compilation is null)
                     {
                         continue;
@@ -1541,6 +1717,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                         && context.TargetFrameworks.TryGetValue(filePath, out var framework)
                             ? framework
                             : string.Empty;
+
+                    // Convert each compiler diagnostic into host-owned evidence.
                     foreach (var diagnostic in compilation.GetDiagnostics(token))
                     {
                         var location = diagnostic.Location == Location.None
@@ -1586,20 +1764,23 @@ public sealed partial class SemanticEngine : ISemanticEngine
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        // Stop admission before detaching owned compiler state.
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
         await _engineLifetime.CancelAsync();
-        await _transition.WaitAsync();
+
+        // Finish resource cleanup even after the engine lifetime is cancelled.
+        await _transition.WaitAsync(CancellationToken.None);
         SemanticCompilationCoordinator? preparation;
         MSBuildWorkspace? workspace;
         lock (_gate)
         {
             preparation = _preparation;
             _preparation = null;
-            _initialPublication.TrySetCanceled();
+            _initialPublication.TrySetCanceled(CancellationToken.None);
             workspace = _workspace;
             _workspace = null;
             _solution = null;
@@ -1608,11 +1789,13 @@ public sealed partial class SemanticEngine : ISemanticEngine
             _editCandidate?.Cancel();
         }
 
+        // Drain detached preparation before releasing compiler resources.
         if (preparation is not null)
         {
             await preparation.DisposeAsync();
         }
 
+        // Join terminal warming before retiring the workspace and ownership lifetime.
 #pragma warning disable VSTHRD003 // The engine owns its terminal warming observation.
         await _warmObservation;
 #pragma warning restore VSTHRD003
@@ -1624,6 +1807,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
     /// <summary>Captures semantic readiness before deciding whether code_explore can return source.</summary>
     internal CodeExploreReadinessSnapshot CaptureCodeExploreReadinessSnapshot()
     {
+        // Capture source identity and coverage without starting compiler work.
         lock (_gate)
         {
             return new CodeExploreReadinessSnapshot(
@@ -1640,9 +1824,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
     /// <summary>Captures immutable Roslyn references for one fenced advanced semantic query.</summary>
     internal AdvancedSemanticSnapshot CaptureAdvancedSnapshot(SemanticPreparationReceipt? preparedSolution = null)
     {
+        // Require compiler coverage and load policy before admitting a snapshot.
         lock (_gate)
         {
             CheckPreparedSolution(preparedSolution);
+
+            // Require a loaded compiler snapshot for advanced queries.
             if (_confidence < SemanticConfidenceLevel.PartialCompilation
                 || _solution is null
                 || _lastRequest is null)
@@ -1675,9 +1862,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
     /// <summary>Captures immutable Roslyn references for one serialized semantic mutation turn.</summary>
     internal SemanticMutationSnapshot CaptureMutationSnapshot(SemanticPreparationReceipt? preparedSolution = null)
     {
+        // Fence mutation evidence to the current prepared source generation.
         lock (_gate)
         {
             CheckPreparedSolution(preparedSolution);
+
+            // Require loaded compiler evidence before a semantic mutation.
             if (_confidence < SemanticConfidenceLevel.PartialCompilation
                 || _solution is null
                 || _lastRequest is null)
@@ -1700,6 +1890,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
     internal void EnsureMutationSnapshotCurrent(SemanticMutationSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+
+        // Reject mutation evidence after its source generation changed.
         if (!IsCurrentGeneration(snapshot.Generation))
         {
             throw new InvalidOperationException("Semantic inputs changed while the mutation was being computed. Read current semantic evidence before retrying.");
@@ -1722,6 +1914,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         SemanticLoadRequest request,
         CancellationToken cancellationToken)
     {
+        // Use an empty refresh inventory when no compiler solution exists.
         if (solution is null)
         {
             return EmptyRefreshInventory;
@@ -1741,13 +1934,18 @@ public sealed partial class SemanticEngine : ISemanticEngine
         SemanticLoadRequest request,
         CancellationToken cancellationToken)
     {
+        // Freeze admitted document membership for refresh classification.
         var paths = new HashSet<string>(StringComparerForCurrentPlatform());
-        foreach (var document in documents)
+
+        // Include only documents admitted for refresh classification.
+        foreach (var path in documents.Select(document => document.FilePath))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (IsSemanticRefreshInputPathAllowed(document.FilePath, request))
+
+            // Retain the normalized path only after policy admission.
+            if (IsSemanticRefreshInputPathAllowed(path, request))
             {
-                paths.Add(Path.GetFullPath(document.FilePath ?? string.Empty));
+                paths.Add(Path.GetFullPath(path ?? string.Empty));
             }
         }
 
@@ -1759,7 +1957,10 @@ public sealed partial class SemanticEngine : ISemanticEngine
         SemanticLoadRequest request,
         CancellationToken cancellationToken)
     {
+        // Track admitted analyzer and metadata reference paths.
         var paths = new HashSet<string>(StringComparerForCurrentPlatform());
+
+        // Inspect analyzer and metadata reference paths across loaded projects.
         foreach (var path in solution.Projects
             .SelectMany(project => project.AnalyzerReferences
                 .Select(reference => reference.FullPath)
@@ -1768,6 +1969,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     .Select(reference => reference.FilePath))))
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Retain only reference paths admitted by repository policy.
             if (IsSemanticInputPathAllowed(path, request))
             {
                 paths.Add(Path.GetFullPath(path ?? string.Empty));
@@ -1779,6 +1982,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private static Dictionary<string, DocumentId[]> CreateDocumentsByPath(Solution solution)
     {
+        // Preserve linked document identities for each physical source path.
         var comparer = StringComparerForCurrentPlatform();
         return solution.Projects
             .SelectMany(project => project.Documents)
@@ -1807,8 +2011,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
     private static StringComparer StringComparerForCurrentPlatform()
     {
         return OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
     }
 
     private static bool IsDirectProjectSelection(string path)
@@ -1829,6 +2033,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         string? path,
         SemanticLoadRequest request)
     {
+        // Reject invalid local inputs without rejecting external references.
         if (string.IsNullOrWhiteSpace(path))
         {
             return false;
@@ -1852,6 +2057,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         string? path,
         SemanticLoadRequest request)
     {
+        // Normalize the path before checking repository confinement.
         if (string.IsNullOrWhiteSpace(path))
         {
             return false;
@@ -1869,11 +2075,13 @@ public sealed partial class SemanticEngine : ISemanticEngine
             return false;
         }
 
+        // Reject semantic inputs outside the repository root.
         if (!IsPathWithinRoot(fullPath, request.RepositoryPath))
         {
             return false;
         }
 
+        // Reject reparse traversal and configured prohibited paths.
         if (SemanticPathSafety.HasReparseComponent(request.RepositoryPath, fullPath))
         {
             return false;
@@ -1891,6 +2099,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         string? path,
         SemanticLoadRequest request)
     {
+        // Exclude generated refresh inputs after ordinary path-policy admission.
         if (!IsSemanticInputPathAllowed(path, request))
         {
             return false;
@@ -1903,23 +2112,33 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private static SemanticProjectInfo ReadProjectInfo(string projectPath)
     {
+        // Read declared frameworks and references without evaluating MSBuild.
         var document = XDocument.Load(projectPath, LoadOptions.None);
-        string[] frameworks = [.. document.Descendants()
-            .Where(element => element.Name.LocalName is "TargetFramework" or "TargetFrameworks")
-            .SelectMany(element => element.Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
-            .Select(value => value.Trim())
-            .Where(value => value.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)];
-        string[] projectReferences = [.. document.Descendants()
-            .Where(element => element.Name.LocalName == "ProjectReference")
-            .Select(element => element.Attribute("Include")?.Value)
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Select(value => value ?? string.Empty)];
-        string[] packageReferences = [.. document.Descendants()
-            .Where(element => element.Name.LocalName == "PackageReference")
-            .Select(element => element.Attribute("Include")?.Value)
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Select(value => value ?? string.Empty)];
+        string[] frameworks =
+        [
+            .. document.Descendants()
+                .Where(element => element.Name.LocalName is "TargetFramework" or "TargetFrameworks")
+                .SelectMany(element => element.Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
+                .Select(value => value.Trim())
+                .Where(value => value.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase),
+        ];
+        string[] projectReferences =
+        [
+            .. document.Descendants()
+                .Where(element => element.Name.LocalName == "ProjectReference")
+                .Select(element => element.Attribute("Include")?.Value)
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .Select(value => value ?? string.Empty),
+        ];
+        string[] packageReferences =
+        [
+            .. document.Descendants()
+                .Where(element => element.Name.LocalName == "PackageReference")
+                .Select(element => element.Attribute("Include")?.Value)
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .Select(value => value ?? string.Empty),
+        ];
         return new SemanticProjectInfo(
             Path.GetFileNameWithoutExtension(projectPath),
             projectPath,
@@ -1941,6 +2160,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private static SemanticLocationContext CreateLocationContext(Solution solution)
     {
+        // Cache linked-file counts and framework metadata for location projection.
         var pathComparer = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
@@ -1964,17 +2184,21 @@ public sealed partial class SemanticEngine : ISemanticEngine
         Location location,
         SemanticLocationContext context)
     {
+        // Ignore locations that have no loaded source document.
         if (!location.IsInSource || location.SourceTree is null)
         {
             return null;
         }
 
         var document = solution.GetDocument(location.SourceTree);
+
+        // Ignore source trees that have no loaded document.
         if (document is null)
         {
             return null;
         }
 
+        // Project source coordinates and linked/generated status into host-owned data.
         var lineSpan = location.GetLineSpan();
         var filePath = document.FilePath ?? lineSpan.Path;
         var targetFramework = document.Project.FilePath is { } projectPath
@@ -2009,15 +2233,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
         string symbolId,
         CancellationToken cancellationToken)
     {
+        // Resolve the stable declaration identity from loaded compilations.
         foreach (var project in solution.Projects)
         {
             var compilation = await project.GetCompilationAsync(cancellationToken);
+
+            // Skip projects that cannot resolve declaration identities.
             if (compilation is null)
             {
                 continue;
             }
 
             var symbol = DocumentationCommentId.GetFirstSymbolForDeclarationId(symbolId, compilation);
+
+            // Return the first compiler-resolved declaration for the stable identity.
             if (symbol is not null)
             {
                 return symbol;
@@ -2030,9 +2259,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
     private (Solution Solution, HashSet<ProjectId> CompiledProjects, SemanticConfidenceLevel Confidence, string RepositoryPath)
         CaptureSemanticState(SemanticPreparationReceipt? preparedSolution = null)
     {
+        // Validate prepared-solution currency before capturing search state.
         lock (_gate)
         {
             CheckPreparedSolution(preparedSolution);
+
+            // Require a loaded compiled snapshot before semantic search.
             if (_confidence < SemanticConfidenceLevel.PartialCompilation || _solution is null || _lastRequest is null)
             {
                 throw new InvalidOperationException(
@@ -2048,9 +2280,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
         IReadOnlySet<ProjectId> compiledProjects,
         IReadOnlySet<string> requestedProjectPaths)
     {
+        // Refresh source only for the compiled projects selected for diagnostics.
         ArgumentNullException.ThrowIfNull(solution);
         ArgumentNullException.ThrowIfNull(compiledProjects);
         ArgumentNullException.ThrowIfNull(requestedProjectPaths);
+
         return solution.Projects
             .Where(project => compiledProjects.Contains(project.Id) && (requestedProjectPaths.Count == 0
                 || (project.FilePath is not null
@@ -2067,14 +2301,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
         string repositoryPath,
         CancellationToken cancellationToken)
     {
+        // Normalize and deduplicate repository-local diagnostic inputs.
         var comparer = StringComparerForCurrentPlatform();
-        string[] normalizedPaths = [.. changedFiles
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => Path.IsPathRooted(path)
-                ? Path.GetFullPath(path)
-                : Path.GetFullPath(path.Replace('/', Path.DirectorySeparatorChar), repositoryPath))
-            .Where(path => IsPathWithinRoot(path, repositoryPath))
-            .Distinct(comparer)];
+        string[] normalizedPaths =
+        [
+            .. changedFiles
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => Path.IsPathRooted(path)
+                    ? Path.GetFullPath(path)
+                    : Path.GetFullPath(path.Replace('/', Path.DirectorySeparatorChar), repositoryPath))
+                .Where(path => IsPathWithinRoot(path, repositoryPath))
+                .Distinct(comparer),
+        ];
+
+        // Keep the original snapshot when no local diagnostic inputs changed.
         if (normalizedPaths.Length == 0)
         {
             return solution;
@@ -2082,12 +2322,17 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
         var documentsByPath = CreateDocumentsByPath(solution);
 
+        // Overlay changed, removed, and new documents without publishing state.
         var refreshed = solution;
+
+        // Apply each changed physical source path to the diagnostic overlay.
         foreach (var changedPath in normalizedPaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
             documentsByPath.TryGetValue(changedPath, out var documentIds);
             SourceText? sourceText = null;
+
+            // Read current text only for existing C# inputs.
             if (File.Exists(changedPath) && IsCSharpSourcePath(changedPath))
             {
                 var existingDocument = documentIds is { Length: > 0 } ? solution.GetDocument(documentIds[0]) : null;
@@ -2095,13 +2340,18 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 sourceText = await SemanticDiagnosticTextReader.ReadAsync(changedPath, existingText, cancellationToken);
             }
 
+            // Update or remove all loaded identities for an existing path.
             if (documentIds is not null)
             {
+                // Replace text for a source file that still exists.
                 if (sourceText is not null)
                 {
+                    // Update each linked document unless its content is unchanged.
                     foreach (var documentId in documentIds)
                     {
                         var document = refreshed.GetDocument(documentId);
+
+                        // Preserve unchanged document text and identity.
                         if (document is not null
                             && (await document.GetTextAsync(cancellationToken)).ContentEquals(sourceText))
                         {
@@ -2114,8 +2364,11 @@ public sealed partial class SemanticEngine : ISemanticEngine
                             PreservationMode.PreserveIdentity);
                     }
                 }
+
+                // Remove loaded documents when the physical source is unavailable.
                 else
                 {
+                    // Remove every linked identity for this physical path.
                     foreach (var documentId in documentIds)
                     {
                         refreshed = refreshed.RemoveDocument(documentId);
@@ -2125,11 +2378,13 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 continue;
             }
 
+            // Do not add a new document without current source text.
             if (sourceText is null)
             {
                 continue;
             }
 
+            // Add new source to each project that contains its physical path.
             foreach (var project in FindContainingProjects(refreshed, changedPath))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2154,23 +2409,30 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private static IReadOnlyList<Project> FindContainingProjects(Solution solution, string sourcePath)
     {
+        // Select projects whose physical folder contains the new source file.
         ArgumentNullException.ThrowIfNull(solution);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
-        return [.. solution.Projects.Where(project =>
-        {
-            if (project.FilePath is null)
-            {
-                return false;
-            }
 
-            var projectDirectory = Path.GetDirectoryName(project.FilePath);
-            return !string.IsNullOrWhiteSpace(projectDirectory)
-                && IsPathWithinRoot(sourcePath, Path.GetFullPath(projectDirectory));
-        })];
+        return
+        [
+            .. solution.Projects.Where(project =>
+            {
+                // Skip projects without a physical project directory.
+                if (project.FilePath is null)
+                {
+                    return false;
+                }
+
+                var projectDirectory = Path.GetDirectoryName(project.FilePath);
+                return !string.IsNullOrWhiteSpace(projectDirectory)
+                    && IsPathWithinRoot(sourcePath, Path.GetFullPath(projectDirectory));
+            }),
+        ];
     }
 
     private static IReadOnlyList<string> GetDocumentFolders(string? projectPath, string sourcePath)
     {
+        // Preserve relative folders only for source inside the project directory.
         if (string.IsNullOrWhiteSpace(projectPath))
         {
             return [];
@@ -2178,6 +2440,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
         var projectDirectory = Path.GetDirectoryName(projectPath);
         var sourceDirectory = Path.GetDirectoryName(sourcePath);
+
+        // Require both directories before calculating source folders.
         if (string.IsNullOrWhiteSpace(projectDirectory)
             || string.IsNullOrWhiteSpace(sourceDirectory))
         {
@@ -2185,15 +2449,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
         }
 
         var relativeDirectory = Path.GetRelativePath(projectDirectory, sourceDirectory);
+
+        // Omit folders for the project root and paths outside the project.
         if (relativeDirectory == "."
             || relativeDirectory.StartsWith("..", StringComparison.Ordinal))
         {
             return [];
         }
 
-        return [.. relativeDirectory.Split(
-            Path.DirectorySeparatorChar,
-            StringSplitOptions.RemoveEmptyEntries)];
+        return
+        [
+            .. relativeDirectory.Split(
+                Path.DirectorySeparatorChar,
+                StringSplitOptions.RemoveEmptyEntries),
+        ];
     }
 
     private async Task<SemanticLoadTimings> ReplaceStateAsync(
@@ -2214,6 +2483,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
         // Carry recovery inputs into metadata-only publication when graph opening failed.
         cancellationToken.ThrowIfCancellationRequested();
         var refreshInventory = CreateRefreshInventory(solution, request, cancellationToken);
+
+        // Retain captured restore inputs in the replacement inventory.
         if (restoreInputs is not null)
         {
             refreshInventory = refreshInventory with { RestoreInputs = restoreInputs };
@@ -2224,10 +2495,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
         SemanticCompilationCoordinator? previousPreparation;
         SemanticConfidenceLevel previousConfidence;
         await _preparationPublication.WaitAsync(cancellationToken);
+
         try
         {
             lock (_gate)
             {
+                // Reject metadata publication from a retired preparation owner.
                 if (ownership != _preparationOwnership)
                 {
                     throw new InvalidOperationException("The semantic preparation owner changed before metadata publication.");
@@ -2238,7 +2511,9 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 previousPreparation?.Abort();
                 _preparation = null;
                 _pendingInitialResult = null;
-                _initialPublication.TrySetCanceled();
+
+                // Retire the publication barrier independently of the refresh caller.
+                _initialPublication.TrySetCanceled(CancellationToken.None);
                 previousConfidence = _confidence;
                 _workspace = workspace;
                 _solution = solution;
@@ -2258,17 +2533,22 @@ public sealed partial class SemanticEngine : ISemanticEngine
             _preparationPublication.Release();
         }
 
+        // Drain preparation retired by metadata replacement.
         if (previousPreparation is not null)
         {
             await previousPreparation.DisposeAsync();
         }
 
+        // Retire the old workspace when replacement changed its identity.
         if (!ReferenceEquals(previousWorkspace, workspace))
         {
             RetireCompilerWorkspace(previousWorkspace);
         }
 
+        // Publish lifecycle events after replacement state and cleanup are complete.
         var timings = measurement.CaptureTimings();
+
+        // Publish confidence only when requested and changed.
         if (publishConfidenceChanged && previousConfidence != confidence)
         {
             await _events.PublishAsync(
@@ -2279,6 +2559,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
                 cancellationToken);
         }
 
+        // Publish initial-load completion when this replacement owns the lifecycle.
         if (publishLoadCompleted)
         {
             await _events.PublishAsync(
@@ -2302,6 +2583,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
     {
         samples.Add(new ProjectCompilationSample(projectName, duration));
         samples.Sort(static (left, right) => right.Duration.CompareTo(left.Duration));
+
+        // Keep only the bounded set of slowest project samples.
         if (samples.Count > MaximumSlowProjectSamples)
         {
             samples.RemoveAt(samples.Count - 1);
@@ -2317,9 +2600,12 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private static string SanitizeProjectName(string projectName)
     {
+        // Bound project labels and remove characters unsuitable for diagnostic summaries.
         const int maximumLength = 64;
         var length = Math.Min(projectName.Length, maximumLength);
         var sanitized = new StringBuilder(length);
+
+        // Replace unsupported characters in the bounded project label.
         for (var index = 0; index < length; index++)
         {
             var character = projectName[index];
@@ -2336,17 +2622,25 @@ public sealed partial class SemanticEngine : ISemanticEngine
         HashSet<object> validatedReferences,
         CancellationToken cancellationToken)
     {
+        // Validate each analyzer reference once and retain a bounded failure sample.
         var failedReferences = new List<string>(MaximumSlowProjectSamples);
+
+        // Check each distinct analyzer reference for load failures.
         foreach (var reference in project.AnalyzerReferences)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Skip references already checked in this validation scope.
             if (!validatedReferences.Add(reference.Id))
             {
                 continue;
             }
 
+            // Observe loader failures while constructing analyzers and generators.
             var analyzerLoadFailed = false;
             EventHandler<AnalyzerLoadFailureEventArgs>? loadFailureHandler = null;
+
+            // Observe file-reference load failures during analyzer construction.
             if (reference is AnalyzerFileReference fileReference)
             {
                 loadFailureHandler = (_, _) => analyzerLoadFailed = true;
@@ -2357,12 +2651,17 @@ public sealed partial class SemanticEngine : ISemanticEngine
             {
                 var analyzers = reference.GetAnalyzersForAllLanguages();
                 var generators = reference.GetGeneratorsForAllLanguages();
+
+                // Record references whose loader reported a failure.
                 if (analyzerLoadFailed)
                 {
                     AddFailedAnalyzerReference(failedReferences, reference.Display);
                 }
+
+                // Verify the assembly when no analyzer or generator was discovered.
                 else if (analyzers.IsEmpty && generators.IsEmpty)
                 {
+                    // Record references without a readable assembly path.
                     if (string.IsNullOrWhiteSpace(reference.FullPath)
                         || !File.Exists(reference.FullPath))
                     {
@@ -2379,6 +2678,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
             }
             finally
             {
+                // Detach the temporary load-failure observer.
                 if (reference is AnalyzerFileReference fileReferenceForCleanup
                     && loadFailureHandler is not null)
                 {
@@ -2392,6 +2692,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private static void AddFailedAnalyzerReference(List<string> failedReferences, string? display)
     {
+        // Stop retaining analyzer failures when the sample limit is reached.
         if (failedReferences.Count >= MaximumSlowProjectSamples)
         {
             return;
@@ -2400,15 +2701,31 @@ public sealed partial class SemanticEngine : ISemanticEngine
         failedReferences.Add(SanitizeProjectName(Path.GetFileNameWithoutExtension(display ?? "unknown")));
     }
 
-    private void LogSemanticToolchainVersionFacts()
+    private static void EnsureMsBuildRegistered(ILogger logger)
     {
-        if (Interlocked.Exchange(ref _versionFactsLogged, 1) != 0)
+        lock (_msBuildGate)
+        {
+            // Register the selected MSBuild instance once.
+            if (!MSBuildLocator.IsRegistered)
+            {
+                _registeredMsBuildInstance = MSBuildLocator.RegisterDefaults();
+            }
+
+            LogSemanticToolchainVersionFacts(logger);
+        }
+    }
+
+    private static void LogSemanticToolchainVersionFacts(ILogger logger)
+    {
+        // Report the selected compiler toolchain once per process.
+        if (!logger.IsEnabled(LogLevel.Debug)
+            || Interlocked.Exchange(ref _versionFactsLogged, 1) != 0)
         {
             return;
         }
 
         var msBuildAssembly = Assembly.Load(new AssemblyName("Microsoft.Build"));
-        _logger.LogDebug(
+        logger.LogDebug(
             "Semantic toolchain selected: SDK/MSBuild instance {InstanceVersion}; MSBuild {MSBuildVersion}; discovery {DiscoveryType}; Roslyn compiler {CompilerVersion}; Roslyn workspaces {WorkspacesVersion}",
             _registeredMsBuildInstance?.Version.ToString() ?? "externally-registered",
             GetInformationalVersion(msBuildAssembly),
@@ -2419,6 +2736,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
     private void RecordSemanticLoadMeasurement(SemanticLoadMeasurementState measurement)
     {
+        // Record terminal load measurements from captured durations and counts.
         var totalDuration = Stopwatch.GetElapsedTime(measurement.TotalStarted);
         var workingSetBytes = Environment.WorkingSet;
         SemanticLoadMetrics.Record(
@@ -2437,24 +2755,31 @@ public sealed partial class SemanticEngine : ISemanticEngine
             measurement.CompiledProjects,
             measurement.WorkspaceFailureCount,
             workingSetBytes);
-        _logger.LogInformation(
-            "Semantic load {Outcome}: mode {Mode}; temperature {Temperature}; total {TotalMs} ms; evaluation {EvaluationMs} ms; progress {ProgressOperations}; confinement {ConfinementMs} ms; compilation {CompilationMs} ms; projects expected {ExpectedProjects}, loaded {LoadedProjects}, excluded {ExcludedProjects}, failed {FailedProjects}, compiled {CompiledProjects}; workspace failures {WorkspaceFailures}; confidence {Confidence}; working set {WorkingSetBytes} bytes",
-            measurement.Outcome,
-            measurement.Mode,
-            measurement.Temperature,
-            totalDuration.TotalMilliseconds,
-            measurement.EvaluationDuration.TotalMilliseconds,
-            measurement.Progress.Summary,
-            measurement.ConfinementDuration.TotalMilliseconds,
-            measurement.CompilationDuration.TotalMilliseconds,
-            measurement.ExpectedProjects,
-            measurement.LoadedProjects,
-            measurement.ExcludedProjects,
-            measurement.FailedProjects,
-            measurement.CompiledProjects,
-            measurement.WorkspaceFailureCount,
-            measurement.Confidence,
-            workingSetBytes);
+
+        // Build the progress summary only when information logging is enabled.
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation(
+                "Semantic load {Outcome}: mode {Mode}; temperature {Temperature}; total {TotalMs} ms; evaluation {EvaluationMs} ms; progress {ProgressOperations}; confinement {ConfinementMs} ms; compilation {CompilationMs} ms; projects expected {ExpectedProjects}, loaded {LoadedProjects}, excluded {ExcludedProjects}, failed {FailedProjects}, compiled {CompiledProjects}; workspace failures {WorkspaceFailures}; confidence {Confidence}; working set {WorkingSetBytes} bytes",
+                measurement.Outcome,
+                measurement.Mode,
+                measurement.Temperature,
+                totalDuration.TotalMilliseconds,
+                measurement.EvaluationDuration.TotalMilliseconds,
+                measurement.Progress.Summary,
+                measurement.ConfinementDuration.TotalMilliseconds,
+                measurement.CompilationDuration.TotalMilliseconds,
+                measurement.ExpectedProjects,
+                measurement.LoadedProjects,
+                measurement.ExcludedProjects,
+                measurement.FailedProjects,
+                measurement.CompiledProjects,
+                measurement.WorkspaceFailureCount,
+                measurement.Confidence,
+                workingSetBytes);
+        }
+
+        // Include the bounded slow-project sample only in debug output.
         if (_logger.IsEnabled(LogLevel.Debug) && measurement.SlowProjectSamples.Count > 0)
         {
             var summary = string.Join(
@@ -2541,6 +2866,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
         public void Report(ProjectLoadProgress value)
         {
             _operations.AddOrUpdate(value.Operation, 1, static (_, count) => count + 1);
+
+            // Report scoped project builds only when debug logging is enabled.
             if (value.Operation == ProjectLoadOperation.Build && _scopedLoadLogger is { } logger && logger.IsEnabled(LogLevel.Debug))
             {
                 logger.LogDebug("Built semantic scoped project {ScopedProjectBuildPath}", value.FilePath);
@@ -2568,6 +2895,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
 
         public void Dispose()
         {
+            // Retire an untransferred workspace at most once.
             if (Interlocked.Exchange(ref _workspace, null) is { } workspace)
             {
                 _retire(workspace);
@@ -2585,6 +2913,7 @@ public sealed partial class SemanticEngine : ISemanticEngine
         CancellationToken queryDeadline = default,
         CancellationToken cancellationToken = default)
     {
+        // Separate host waiting from compiler callbacks before acquiring shared resources.
         using var hostWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, queryDeadline);
         var operationCancellation = new CompilerOperationCancellation(_logger, retainedCandidateLifetime ?? cancellationToken, queryDeadline);
         var operationToken = operationCancellation.Token;
@@ -2614,6 +2943,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     try
                     {
                         await operationCancellation.DisposeAsync();
+
+                        // Clean up provisional state when the compiler operation failed.
                         if (!succeeded)
                         {
                             failedOperationCleanup?.Invoke();
@@ -2636,15 +2967,20 @@ public sealed partial class SemanticEngine : ISemanticEngine
         {
             // Bound the foreground join, preserving deadline-only results or transferring late cleanup to a continuation.
             var backstop = retainedCandidateLifetime is { IsCancellationRequested: false }
-                ? Task.CompletedTask : Task.Delay(_cancellationBackstop, _analyzerTimeProvider, CancellationToken.None);
+                ? Task.CompletedTask
+                : Task.Delay(_cancellationBackstop, _analyzerTimeProvider, CancellationToken.None);
             var completed = await Task.WhenAny(
                 task,
                 backstop);
+
+            // Handle compiler completion that arrived within the bounded wait.
             if (completed == task)
             {
                 try
                 {
                     var abandonedResult = await task;
+
+                    // Return a completed result when only the query deadline expired.
                     if (queryDeadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                     {
                         return abandonedResult;
@@ -2661,11 +2997,14 @@ public sealed partial class SemanticEngine : ISemanticEngine
                     _logger.LogWarning(exception, "Abandoned semantic operation faulted during backstop wait");
                 }
             }
+
+            // Transfer late completion and cleanup to the task continuation.
             else
             {
                 _ = task.ContinueWith(
                     completedTask =>
                     {
+                        // Dispose abandoned results after successful late completion.
                         if (completedTask.Status == TaskStatus.RanToCompletion)
                         {
                             try
@@ -2679,6 +3018,8 @@ public sealed partial class SemanticEngine : ISemanticEngine
                                     "Abandoned semantic operation cleanup failed after cancellation");
                             }
                         }
+
+                        // Observe and report faults from abandoned compiler work.
                         else if (completedTask.IsFaulted)
                         {
                             _logger.LogWarning(

@@ -13,6 +13,7 @@ public sealed partial class SourceEditToolTests
     [Fact]
     public void PendingCompilerPreservesAnalyzerTruncationAndIdentity()
     {
+        // Arrange: retain analyzer evidence while compiler work is pending.
         var analysis = new SourceEditAnalysis
         {
             EffectId = Guid.NewGuid(),
@@ -20,7 +21,11 @@ public sealed partial class SourceEditToolTests
             Analyzers = new() { Status = "completed", DocumentsInScope = 1, DocumentsAnalyzed = 1, ReportableFindings = 9 },
             Diagnostics = [new("CA2016", "Forward cancellation", "Example.cs", 1, "Example", "net10.0", "unknown") { Column = 14, Producer = "analyzer", AnalyzerIdentity = "qualified fixture" }],
         };
+
+        // Act: project the available evidence.
         var projected = SourceEditAnalysisProjection.Create(analysis);
+
+        // Assert: preserve analyzer details without unknown compiler totals.
         Assert.True(projected["DiagnosticsTruncated"]!.GetValue<bool>());
         Assert.False(projected.ContainsKey("CurrentErrors"));
         Assert.Equal(9, projected["Analyzers"]!["ReportableFindings"]!.GetValue<int>());
@@ -32,6 +37,7 @@ public sealed partial class SourceEditToolTests
     [Fact]
     public void FeedbackProjection_RetainsActionableFindingsAcrossPartialCoverage()
     {
+        // Arrange: repeat a finding across origins and locations.
         var finding = new SourceEditDiagnostic("CS0001", "Check argument", "Example.cs", 3, "Example", "net10.0", "introduced") { Column = 1 };
         var analysis = new SourceEditAnalysis
         {
@@ -41,8 +47,10 @@ public sealed partial class SourceEditToolTests
             Diagnostics = [finding, finding with { Origin = "initial" }, finding with { Line = 8 }, finding with { Column = 7 }],
         };
 
+        // Act: combine repeated finding metadata.
         var projected = SourceEditAnalysisProjection.Create(analysis);
 
+        // Assert: keep distinct origins and all actionable locations.
         Assert.Equal("partial", projected["Status"]!.GetValue<string>());
         var entries = projected["Diagnostics"]!.AsArray();
         Assert.Equal(2, entries.Count);
@@ -62,6 +70,7 @@ public sealed partial class SourceEditToolTests
     [InlineData(false, false, 2, "2 of 2 projects analyzed", true)]
     public void DisplaySummaryReportsCoverageWithoutJson(bool pending, bool obsolete, int projectsAnalyzed, string expectedStatus, bool reportsErrors)
     {
+        // Arrange: set the compiler coverage and status.
         var analysis = new SourceEditAnalysis
         {
             EffectId = Guid.NewGuid(),
@@ -73,8 +82,10 @@ public sealed partial class SourceEditToolTests
             ErrorComparisonAvailable = true,
         };
 
+        // Act: produce the user-facing summary.
         var summary = SourceEditAnalysisProjection.CreateDisplaySummary(analysis);
 
+        // Assert: report coverage without serialized state or unsupported totals.
         Assert.Contains(expectedStatus, summary, StringComparison.Ordinal);
         Assert.Equal(reportsErrors, summary.Contains("3 current errors, 0 new errors", StringComparison.Ordinal));
         Assert.DoesNotContain("{", summary, StringComparison.Ordinal);
@@ -86,11 +97,14 @@ public sealed partial class SourceEditToolTests
     [Fact]
     public void MissingComparisonOmitsUnmeasuredDeltas()
     {
+        // Arrange: provide current errors without comparison evidence.
         var analysis = new SourceEditAnalysis { EffectId = Guid.NewGuid(), ProjectsAnalyzed = 1, ProjectsInScope = 1, CurrentErrors = 2 };
 
+        // Act: produce both model and display projections.
         var projected = SourceEditAnalysisProjection.Create(analysis);
         var summary = SourceEditAnalysisProjection.CreateDisplaySummary(analysis);
 
+        // Assert: omit unmeasured deltas and explain the missing comparison.
         Assert.Equal(2, projected[nameof(SourceEditAnalysis.CurrentErrors)]!.GetValue<int>());
         Assert.False(projected.ContainsKey(nameof(SourceEditAnalysis.NewErrors)));
         Assert.False(projected.ContainsKey(nameof(SourceEditAnalysis.ResolvedErrors)));

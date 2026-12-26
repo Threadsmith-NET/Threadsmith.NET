@@ -54,18 +54,23 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         ISemanticHostMutationAttribution? semanticMutationAttribution = null,
         WorkspaceResourceLimits? resourceLimits = null)
     {
+        // Validate required baseline services before configuring workspace ownership.
         ArgumentNullException.ThrowIfNull(baseline);
         ArgumentNullException.ThrowIfNull(events);
+
+        // Reject an invalid baseline storage limit.
         if (maximumBaselineContentBytes <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(maximumBaselineContentBytes));
         }
 
+        // Require a workspace identity for the baseline.
         if (baseline.WorkspaceId == default)
         {
             throw new ArgumentException("A transactional baseline requires a workspace id.", nameof(baseline));
         }
 
+        // Resolve resource, path, and policy ownership for this baseline.
         Baseline = baseline;
         _events = events;
         _logger = logger ?? NullLogger<TransactionalWorkspace>.Instance;
@@ -103,6 +108,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         WorkspaceResourceLimits? resourceLimits = null,
         CancellationToken cancellationToken = default)
     {
+        // Use the shared creation path with immediate recovery capture.
         return CreateAsync(
             baseline,
             events,
@@ -131,11 +137,16 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         IReadOnlyList<string> additionalPaths,
         CancellationToken cancellationToken = default)
     {
+        // Validate requested paths and acquire exclusive baseline admission.
         ArgumentNullException.ThrowIfNull(additionalPaths);
         await _gate.WaitAsync(cancellationToken);
+
+        // Verify repository inputs against one retained baseline generation.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Reject added inputs before checking retained baseline identities.
             foreach (var fullPath in RepositoryLifecycle.EnumerateBaselineFiles(
                 Isolation.RepositoryPath,
                 Baseline.ApprovedRoots ?? ["."],
@@ -144,6 +155,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 cancellationToken))
             {
                 var path = Path.GetRelativePath(Isolation.RepositoryPath, fullPath).Replace('\\', '/');
+
+                // Reject files that were not in the captured baseline.
                 if (!_baselineIdentities.ContainsKey(path))
                 {
                     throw new InvalidDataException(
@@ -154,6 +167,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             // After excluding added inputs, verify retained and explicitly requested endpoint identities.
             var paths = _baselineIdentities.Keys.Concat(additionalPaths.Select(NormalizeRelativePath))
                 .Distinct(_pathComparer);
+
+            // Compare each retained input with its current file identity.
             foreach (var path in paths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -162,6 +177,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 var actual = File.Exists(fullPath)
                     ? await HashFileAsync(fullPath, cancellationToken)
                     : null;
+
+                // Require fresh validation when a baseline input changes.
                 if (!HashesEqual(expected, actual))
                 {
                     throw new InvalidDataException(
@@ -169,6 +186,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 }
             }
         }
+
+        // Release the gate after all baseline checks finish.
         finally
         {
             _gate.Release();
@@ -180,7 +199,10 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         string relativePath,
         CancellationToken cancellationToken = default)
     {
+        // Serialize baseline reads with capture and promotion.
         await _gate.WaitAsync(cancellationToken);
+
+        // Capture recovery content before returning immutable baseline text.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -188,6 +210,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             await HydrateBaselinesAsync([normalized], cancellationToken);
             return _baselineFiles.GetValueOrDefault(normalized)?.Text;
         }
+
+        // Release the gate after reading baseline text.
         finally
         {
             _gate.Release();
@@ -200,11 +224,16 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         string relativePath,
         CancellationToken cancellationToken = default)
     {
+        // Normalize the endpoint and acquire consistent staging access.
         var normalized = NormalizeRelativePath(relativePath);
         await _gate.WaitAsync(cancellationToken);
+
+        // Read the requested staged endpoint while its state is locked.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Require the requested staged mutation set.
             if (!_staging.TryGetValue(mutationSetId, out var state))
             {
                 throw new KeyNotFoundException($"Mutation set '{mutationSetId}' is not staged.");
@@ -212,6 +241,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             return state.Files.TryGetValue(normalized, out var file) ? file.FinalText : null;
         }
+
+        // Release the gate after reading staged text.
         finally
         {
             _gate.Release();
@@ -233,18 +264,25 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         bool isEnabled,
         CancellationToken cancellationToken = default)
     {
+        // Serialize preview changes with other staged mutation operations.
         await _gate.WaitAsync(cancellationToken);
+
+        // Update preview flags within one consistent staging state.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Change preview settings only before the staged set is committed.
             if (!_staging.TryGetValue(mutationSetId, out var state) || state.IsCommitted)
             {
                 throw new InvalidOperationException("Only an uncommitted staged set can change preview settings.");
             }
 
+            // Update only the requested mutation preview flag.
             var found = false;
             Mutation[] mutations = [.. state.MutationSet.Mutations.Select(item =>
             {
+                // Preserve preview settings for other mutations.
                 if (item.MutationId != mutationId)
                 {
                     return item;
@@ -253,11 +291,14 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 found = true;
                 return item with { PreviewEnabled = isEnabled };
             })];
+
+            // Reject a mutation that is not in this staged set.
             if (!found)
             {
                 throw new KeyNotFoundException($"Mutation '{mutationId}' is not in the staged set.");
             }
 
+            // Retain the revised preview before publishing its review event.
             var mutationSet = state.MutationSet with { Mutations = mutations };
             state.MutationSet = mutationSet;
             MutationDiff[] changes = [.. state.Preview.Changes.Select(change =>
@@ -281,6 +322,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 cancellationToken);
             return state.Preview;
         }
+
+        // Release the gate after updating and publishing preview state.
         finally
         {
             _gate.Release();
@@ -293,11 +336,16 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         MutationApproval approval,
         CancellationToken cancellationToken = default)
     {
+        // Validate approval and serialize effect capture with workspace writes.
         ArgumentNullException.ThrowIfNull(approval);
         await _gate.WaitAsync(cancellationToken);
+
+        // Capture authorized endpoint identities under exclusive workspace admission.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Record effect intent only for an uncommitted staged set.
             if (!_staging.TryGetValue(mutationSetId, out var state) || state.IsCommitted)
             {
                 throw new InvalidOperationException("Only an uncommitted staged set can record new effect intent.");
@@ -305,16 +353,21 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             var approved = SelectAuthorizedMutations(state, approval);
             var conflicts = await DetectConflictsAsync(approved, captureRecovery: false, cancellationToken);
+
+            // Reject effect capture when approved endpoints have changed.
             if (conflicts.Count > 0)
             {
                 throw new WorkspaceConflictException(new ConflictReport(mutationSetId, conflicts));
             }
 
+            // Build the authorized final endpoints and identify move paths.
             var files = approved.Length == state.MutationSet.Mutations.Count ? state.Files : BuildStagedFiles(approved);
             var movedPaths = approved.Where(mutation => mutation.Type == MutationType.MoveFile)
                 .SelectMany(mutation => new[] { mutation.RelativePath, mutation.DestinationRelativePath ?? mutation.RelativePath })
                 .Select(NormalizeRelativePath).ToHashSet(_pathComparer);
             var lastCreations = new Dictionary<string, Mutation>(_pathComparer);
+
+            // Keep the last approved creation for each endpoint.
             foreach (var mutation in approved.Where(mutation => mutation.Type == MutationType.CreateFile))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -323,9 +376,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             // Retain replay bytes only for new creations, excluding endpoints involved in moves.
             var creations = new List<MutationCreationContent>();
+
+            // Collect replay content for new final files.
             foreach (var file in files.Values.Where(file => file.Original is null && file.FinalText is not null))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Exclude moved endpoints from creation replay.
                 if (!movedPaths.Contains(file.RelativePath) && lastCreations.TryGetValue(file.RelativePath, out var mutation))
                 {
                     var bytes = file.EncodeFinal();
@@ -333,6 +390,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 }
             }
 
+            // Capture approved endpoint identities and replay bytes together.
             var snapshot = new MutationEffectSnapshot(
                 mutationSetId,
                 approved.Select(item => item.MutationId).ToArray(),
@@ -349,6 +407,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             ValidateCreationContent(snapshot, creations, cancellationToken);
             return snapshot;
         }
+
+        // Release the gate after capturing effect intent.
         finally
         {
             _gate.Release();
@@ -366,18 +426,25 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         MutationEffectSnapshot snapshot,
         CancellationToken cancellationToken = default)
     {
+        // Validate effect evidence before reading endpoint identities.
         ArgumentNullException.ThrowIfNull(snapshot);
+
+        // Reject effects with no endpoints or too many endpoints.
         if (snapshot.Endpoints.Count == 0 || snapshot.Endpoints.Count > _resourceLimits.MaximumMutations * 2)
         {
             throw new InvalidDataException("The effect contains no bounded endpoint identities.");
         }
 
         await _gate.WaitAsync(cancellationToken);
+
+        // Compare current endpoints with original and applied effect states.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var original = true;
             var applied = true;
+
+            // Compare all current endpoints with both complete effect states.
             foreach (var endpoint in snapshot.Endpoints)
             {
                 var current = await ReadCurrentHashAsync(endpoint.RelativePath, cancellationToken);
@@ -388,6 +455,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             return applied && !original ? MutationEffectReconciliation.Applied
                 : original ? MutationEffectReconciliation.Original : MutationEffectReconciliation.Indeterminate;
         }
+
+        // Release the gate after effect reconciliation.
         finally
         {
             _gate.Release();
@@ -397,13 +466,18 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     /// <inheritdoc />
     public async Task ValidateRecoveryAuthorityAsync(MutationEffectSnapshot snapshot, CancellationToken cancellationToken = default)
     {
+        // Validate the snapshot and acquire consistent recovery policy access.
         ArgumentNullException.ThrowIfNull(snapshot);
         await _gate.WaitAsync(cancellationToken);
+
+        // Check recovery authority against current workspace policy.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             CheckRecoveryAuthority(snapshot, requireDistinctDestinations: false, cancellationToken);
         }
+
+        // Release the gate after recovery authority validation.
         finally
         {
             _gate.Release();
@@ -417,12 +491,17 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         SessionId sessionId,
         CancellationToken cancellationToken = default)
     {
+        // Validate replay inputs before acquiring workspace recovery admission.
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(creations);
         await _gate.WaitAsync(cancellationToken);
+
+        // Validate the partial effect before publishing missing creation content.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Require bounded creation evidence and an owning session.
             if (sessionId == default || snapshot.Endpoints.Count == 0
                 || snapshot.Endpoints.Count > _resourceLimits.MaximumMutations * 2
                 || creations.Count == 0 || creations.Count > _resourceLimits.MaximumMutations)
@@ -430,39 +509,53 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 throw new InvalidDataException("Recovery lacks bounded approved creation evidence.");
             }
 
+            // Bind replay content to current authority and exact approved endpoints.
             CheckRecoveryAuthority(snapshot, requireDistinctDestinations: true, cancellationToken);
             var content = ValidateCreationContent(snapshot, creations, cancellationToken);
 
             // Admit only a partial effect whose remaining work consists of approved missing creations.
             var missing = new List<MutationCreationContent>();
             var changedFinal = false;
+
+            // Find missing approved creations without accepting other unfinished operations.
             foreach (var endpoint in snapshot.Endpoints)
             {
                 var current = await ReadCurrentHashAsync(endpoint.RelativePath, cancellationToken);
+
+                // Accept an endpoint that already has its final identity.
                 if (HashesEqual(current, endpoint.AfterSha256))
                 {
                     changedFinal |= !HashesEqual(endpoint.BeforeSha256, endpoint.AfterSha256);
                 }
+
+                // Retain an absent endpoint only when approved creation bytes exist.
                 else if (current is null && endpoint.BeforeSha256 is null
                     && content.TryGetValue(NormalizeRelativePath(endpoint.RelativePath), out var creation))
                 {
                     missing.Add(creation);
                 }
+
+                // Preserve unexpected endpoint states instead of replaying them.
                 else
                 {
                     throw new InvalidDataException("Recovery is blocked by unexpected bytes or a remaining operation other than an approved missing creation.");
                 }
             }
 
+            // Recover only a partial effect with missing creations.
             if (!changedFinal || missing.Count == 0)
             {
                 throw new InvalidDataException("Recovery requires a partially applied effect with at least one changed endpoint already final and a missing approved creation.");
             }
 
+            // Track expected recovery writes and successfully published paths.
             SemanticHostMutationRegistration? attribution = null;
             var published = new List<string>();
+
+            // Publish missing creations with expected-write attribution.
             try
             {
+                // Register expected recovery writes before publication.
                 if (_semanticMutationAttribution is not null)
                 {
                     var expectations = missing.Select(creation =>
@@ -471,10 +564,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
                         return new SemanticHostWriteExpectation(creation.RelativePath, GetSemanticContentIdentity(reader.ReadToEnd()), false, null, false);
                     }).ToArray();
+
+                    // Register decoded final identities before recovery writes begin.
                     attribution = await _semanticMutationAttribution.RegisterExpectedWritesAsync(
                         sessionId, Baseline.WorkspaceId, snapshot.MutationSetId, expectations, cancellationToken);
                 }
 
+                // Publish each missing creation without overwriting a current file.
                 foreach (var creation in missing)
                 {
                     await _transactionObserver.ObserveAsync(MutationTransactionPoint.BeforeFinalPublication, creation.RelativePath, cancellationToken);
@@ -496,6 +592,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 // Verify the whole effect, not just the creations published during this recovery.
                 foreach (var endpoint in snapshot.Endpoints)
                 {
+                    // Require every recovered endpoint to have its final identity.
                     if (!HashesEqual(await ReadCurrentHashAsync(endpoint.RelativePath, cancellationToken), endpoint.AfterSha256))
                     {
                         throw new IOException("Recovery final verification failed; current files were preserved and the original intent remains unresolved.");
@@ -504,11 +601,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
                 return MutationEffectReconciliation.Applied;
             }
+
+            // Complete attribution for the recovery files that were published.
             finally
             {
                 await CompleteSemanticWriteAttributionAsync(attribution, published, snapshot.MutationSetId);
             }
         }
+
+        // Release workspace admission after recovery processing.
         finally
         {
             _gate.Release();
@@ -521,16 +622,22 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         MutationApproval approval,
         CancellationToken cancellationToken = default)
     {
+        // Validate approval and acquire exclusive commit admission.
         ArgumentNullException.ThrowIfNull(approval);
         await _gate.WaitAsync(cancellationToken);
+
+        // Commit only the authorized subset while workspace state is locked.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Require the staged set before selecting commit authority.
             if (!_staging.TryGetValue(mutationSetId, out var state))
             {
                 throw new KeyNotFoundException($"Mutation set '{mutationSetId}' is not staged.");
             }
 
+            // Prevent a second commit of the same set.
             if (state.IsCommitted)
             {
                 throw new InvalidOperationException("The mutation set is already committed.");
@@ -539,12 +646,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             var approved = SelectAuthorizedMutations(state, approval);
 
             var conflicts = await DetectConflictsAsync(approved, captureRecovery: false, cancellationToken);
+
+            // Reject commit before any write when current endpoints conflict.
             if (conflicts.Count > 0)
             {
                 _conflicts.Add(conflicts.Count);
                 throw new WorkspaceConflictException(new ConflictReport(mutationSetId, conflicts));
             }
 
+            // Prepare endpoint state and ownership tracking for commit compensation.
             var files = approved.Length == state.MutationSet.Mutations.Count
                 ? state.Files
                 : BuildStagedFiles(approved);
@@ -553,6 +663,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             var ownedEndpoints = new Dictionary<string, string?>(StringComparer.Ordinal);
             SemanticHostMutationRegistration? semanticAttributionRegistration = null;
             state.CommitAttempted = true;
+
+            // Prepare and publish the commit with compensation on failure.
             try
             {
                 // Materialize every final payload in temporary files before removing baseline endpoints.
@@ -583,6 +695,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         cancellationToken);
                 }
 
+                // Register commit writes and their compensation identities.
                 if (_semanticMutationAttribution is not null)
                 {
                     SemanticHostWriteExpectation[] writes =
@@ -617,6 +730,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         cancellationToken);
                 }
 
+                // Publish prepared final files after baseline removal.
                 foreach (var file in files.Values.Where(item => item.FinalText is not null))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -629,6 +743,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     File.Move(temporaryFiles[file.RelativePath], fullPath, overwrite: false);
                     temporaryFiles.Remove(file.RelativePath);
                     ownedEndpoints[file.RelativePath] = file.FinalSha256;
+
+                    // Record each changed endpoint only once.
                     if (!changed.Contains(file.RelativePath, StringComparer.Ordinal))
                     {
                         changed.Add(file.RelativePath);
@@ -640,10 +756,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         cancellationToken);
                 }
 
+                // Verify all final identities before declaring the commit complete.
                 foreach (var file in files.Values)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var fullPath = ResolveConfinedPath(file.RelativePath, mustExist: false);
+
+                    // Observe the verification boundary before reading the final identity.
                     await _transactionObserver.ObserveAsync(
                         MutationTransactionPoint.BeforeFinalVerification,
                         file.RelativePath,
@@ -651,6 +770,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     var actualHash = FileExistsAsSpecified(fullPath)
                         ? await HashFileAsync(fullPath, cancellationToken)
                         : null;
+
+                    // Stop commit completion when a final identity is not correct.
                     if (!string.Equals(actualHash, file.FinalSha256, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new IOException(
@@ -663,6 +784,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         cancellationToken);
                 }
             }
+
+            // Keep untouched conflicts eligible for ordinary staging cleanup.
             catch (WorkspaceConflictException exception) when (ownedEndpoints.Count == 0)
             {
                 // No target changed. Allow ordinary abandoned-stage cleanup after temporary files are removed.
@@ -670,16 +793,23 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 _conflicts.Add(exception.Report.Conflicts.Count);
                 throw;
             }
+
+            // Compensate failed writes while preserving endpoints changed by another owner.
             catch (Exception exception)
             {
                 _logger.LogError(
                     exception,
                     "Mutation set {MutationSetId} failed during commit; restoring changed files",
                     mutationSetId);
+
+                // Track compensation attempts and retain each independent failure.
                 state.CompensationAttempted = true;
                 var compensationFailures = new List<Exception>();
+
+                // Remove new files still owned by this failed transaction.
                 foreach (var file in files.Values.Where(item => item.Original is null && ownedEndpoints.ContainsKey(item.RelativePath)))
                 {
+                    // Remove this transaction-created file only after checking ownership.
                     try
                     {
                         await _transactionObserver.ObserveAsync(
@@ -693,14 +823,18 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                             file.RelativePath,
                             CancellationToken.None);
                     }
+
+                    // Retain removal failures and continue compensation for other endpoints.
                     catch (Exception compensationException)
                     {
                         compensationFailures.Add(compensationException);
                     }
                 }
 
+                // Restore original bytes only at endpoints still owned by this transaction.
                 foreach (var file in files.Values.Where(item => item.Original is not null && ownedEndpoints.ContainsKey(item.RelativePath)))
                 {
+                    // Restore this original endpoint without losing other compensation failures.
                     try
                     {
                         var fullPath = ResolveConfinedPath(file.RelativePath, mustExist: false);
@@ -723,12 +857,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                             file.RelativePath,
                             CancellationToken.None);
                     }
+
+                    // Retain restoration failures for the combined compensation report.
                     catch (Exception compensationException)
                     {
                         compensationFailures.Add(compensationException);
                     }
                 }
 
+                // Report incomplete compensation with the original commit failure.
                 if (compensationFailures.Count > 0)
                 {
                     state.CompensationIncomplete = true;
@@ -739,8 +876,11 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
                 throw;
             }
+
+            // Remove temporary files and complete semantic attribution on every outcome.
             finally
             {
+                // Delete prepared payloads that were not published.
                 foreach (var temporaryPath in temporaryFiles.Values)
                 {
                     File.Delete(temporaryPath);
@@ -757,6 +897,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             _lastCommittedMutationSetId = mutationSetId;
             state.Files = files;
             state.AppliedMutations = approved.Select(item => item.MutationId).ToArray();
+
+            // Publish one applied event for each authorized mutation.
             foreach (var mutation in approved)
             {
                 await _events.PublishAsync(
@@ -777,6 +919,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     cancellationToken);
             }
 
+            // Record granted approval after all mutation events are published.
             await _events.PublishAsync(
                 new ApprovalGranted(
                     state.MutationSet.SessionId,
@@ -786,6 +929,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     RunId = state.MutationSet.RunId,
                 },
                 cancellationToken);
+
+            // Return verified endpoint and lifecycle results for the committed subset.
             return new MutationCommitResult(
                 mutationSetId,
                 state.AppliedMutations,
@@ -801,6 +946,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     .ToArray(),
             };
         }
+
+        // Release workspace admission after the commit outcome is recorded.
         finally
         {
             _gate.Release();
@@ -812,16 +959,24 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         MutationSetId mutationSetId,
         CancellationToken cancellationToken = default)
     {
+        // Serialize lifecycle inspection with commit and rollback.
         await _gate.WaitAsync(cancellationToken);
+
+        // Inspect lifecycle endpoints against one retained transaction state.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Require a staged set before inspecting lifecycle endpoints.
             if (!_staging.TryGetValue(mutationSetId, out var state))
             {
                 throw new KeyNotFoundException($"Mutation set '{mutationSetId}' is not staged.");
             }
 
+            // Compare lifecycle pairs with original and final identities.
             var results = new List<FileLifecycleReconciliation>();
+
+            // Reconcile each create, delete, or move operation.
             foreach (var mutation in state.MutationSet.Mutations.Where(item =>
                 item.Type is MutationType.CreateFile or MutationType.DeleteFile or MutationType.MoveFile))
             {
@@ -834,6 +989,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 var destinationHash = destination is null
                     ? null
                     : await ReadCurrentHashAsync(destination, cancellationToken);
+
+                // Derive legal original and final identities for this lifecycle pair.
                 var baselineSourceHash = mutation.Type == MutationType.CreateFile
                     ? null
                     : mutation.ExpectedIdentity?.Sha256 ?? mutation.BaselineSha256;
@@ -844,6 +1001,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 var finalDestinationHash = mutation.Type == MutationType.MoveFile
                     ? GetLifecycleContentHash(mutation, destination ?? source, baselineSourceHash)
                     : null;
+
+                // Classify the pair against complete states and unexpected identities.
                 var matchesBaseline = HashesEqual(sourceHash, baselineSourceHash)
                     && (destination is null || HashesEqual(destinationHash, baselineDestinationHash));
                 var matchesFinal = HashesEqual(sourceHash, finalSourceHash)
@@ -860,6 +1019,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                             : unexpectedIdentity
                                 ? FileLifecycleReconciliationState.Conflicted
                                 : FileLifecycleReconciliationState.Indeterminate;
+
+                // Explain the complete or partial endpoint state.
                 var reason = reconciliationState switch
                 {
                     FileLifecycleReconciliationState.NotStarted => "Exact baseline identities remain present.",
@@ -880,6 +1041,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             return results;
         }
+
+        // Release the gate after lifecycle inspection.
         finally
         {
             _gate.Release();
@@ -891,15 +1054,21 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         MutationSetId mutationSetId,
         CancellationToken cancellationToken = default)
     {
+        // Acquire exclusive admission before inspecting rollback state.
         await _gate.WaitAsync(cancellationToken);
+
+        // Check and restore transaction endpoints under exclusive workspace admission.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Require a known transaction before rollback.
             if (!_staging.TryGetValue(mutationSetId, out var state))
             {
                 throw new KeyNotFoundException($"Mutation set '{mutationSetId}' is not staged or committed.");
             }
 
+            // Discard an uncommitted proposal without changing files.
             if (!state.IsCommitted)
             {
                 _staging.Remove(mutationSetId);
@@ -910,13 +1079,18 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     new ConflictReport(mutationSetId, []));
             }
 
+            // Protect newer user changes before altering rollback endpoints.
             var conflicts = new List<MutationConflict>();
+
+            // Compare rollback endpoints with their committed identities.
             foreach (var file in state.Files.Values)
             {
                 var fullPath = ResolveConfinedPath(file.RelativePath, mustExist: false);
                 var actualHash = FileExistsAsSpecified(fullPath)
                     ? await HashFileAsync(fullPath, cancellationToken)
                     : null;
+
+                // Preserve user changes made after commit.
                 if (!string.Equals(actualHash, file.FinalSha256, StringComparison.OrdinalIgnoreCase))
                 {
                     conflicts.Add(new MutationConflict(
@@ -929,17 +1103,23 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             }
 
             var report = new ConflictReport(mutationSetId, conflicts);
+
+            // Return conflicts before modifying rollback endpoints.
             if (report.HasConflicts)
             {
                 _conflicts.Add(conflicts.Count);
                 return new MutationRollbackResult(mutationSetId, [], report);
             }
 
+            // Track rollback writes for attribution and completion events.
             var restored = new List<string>();
             var removedEndpoints = new HashSet<string>(_pathComparer);
             SemanticHostMutationRegistration? semanticAttributionRegistration = null;
+
+            // Apply rollback writes with semantic attribution and final cleanup.
             try
             {
+                // Register expected original identities for rollback.
                 if (_semanticMutationAttribution is not null)
                 {
                     SemanticHostWriteExpectation[] writes =
@@ -962,6 +1142,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     restored.Add(file.RelativePath);
                 }
 
+                // Restore retained original bytes after checking current ownership.
                 foreach (var file in state.Files.Values.Where(item => item.Original is not null))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -981,6 +1162,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     restored.Add(file.RelativePath);
                 }
             }
+
+            // Reconcile rollback attribution even if restoration fails.
             finally
             {
                 await CompleteSemanticWriteAttributionAsync(
@@ -989,6 +1172,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     mutationSetId);
             }
 
+            // Remove completed staging and publish the restored endpoint list.
             _staging.Remove(mutationSetId);
             _rollbacks.Add(1);
             await _events.PublishAsync(
@@ -1003,6 +1187,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 cancellationToken);
             return new MutationRollbackResult(mutationSetId, restored, report);
         }
+
+        // Release workspace admission after rollback processing.
         finally
         {
             _gate.Release();
@@ -1012,7 +1198,10 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        // Wait for active workspace operations before releasing retained content.
         await _gate.WaitAsync();
+
+        // Clear all retained transaction and baseline content during disposal.
         try
         {
             _disposed = true;
@@ -1020,6 +1209,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             _baselineFiles.Clear();
             _baselineIdentities.Clear();
         }
+
+        // Release the gate after clearing retained workspace state.
         finally
         {
             _gate.Release();
@@ -1043,6 +1234,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         bool deferRecovery,
         CancellationToken cancellationToken)
     {
+        // Construct the workspace before admitting its baseline capture.
         var workspace = new TransactionalWorkspace(
             baseline,
             events,
@@ -1068,6 +1260,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         bool deferRecovery = false,
         CancellationToken cancellationToken = default)
     {
+        // Require a transaction observer before constructing the observed workspace.
         ArgumentNullException.ThrowIfNull(transactionObserver);
         var workspace = new TransactionalWorkspace(
             baseline,
@@ -1086,29 +1279,41 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         IReadOnlyList<string> changedFiles,
         CancellationToken cancellationToken)
     {
+        // Serialize generation changes with staging and recovery reads.
         await _gate.WaitAsync(cancellationToken);
+
+        // Build and publish the next baseline under exclusive workspace admission.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Build a new generation without changing published baseline snapshots.
             var snapshots = new Dictionary<string, BaselineFileSnapshot>(_baselineFiles, _pathComparer);
             var identities = new Dictionary<string, WorkspaceFileHash>(_baselineIdentities, _pathComparer);
             var totalBytes = identities.Values.Sum(identity => identity.Length);
             var paths = changedFiles.Select(NormalizeRelativePath).Distinct(_pathComparer).ToArray();
             long firstBytes = 0;
             long refreshedBytes = 0;
+
+            // Remove changed identities before calculating replacement storage.
             foreach (var path in paths)
             {
                 snapshots.Remove(path);
+
+                // Release the previous file size from the new generation total.
                 if (identities.Remove(path, out var previous))
                 {
                     totalBytes -= previous.Length;
                 }
             }
 
+            // Capture only changed files that still exist.
             foreach (var path in paths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var fullPath = ResolveConfinedPath(path, mustExist: false);
+
+                // Leave removed paths absent from the new baseline.
                 if (!File.Exists(fullPath))
                 {
                     continue;
@@ -1116,6 +1321,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
                 var remaining = _maximumBaselineContentBytes - totalBytes;
                 var length = new FileInfo(fullPath).Length;
+
+                // Enforce the remaining storage limit before capture.
                 if (length > remaining)
                 {
                     throw new InvalidOperationException("Promoted workspace content exceeds the configured baseline-byte limit.");
@@ -1123,6 +1330,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
                 var snapshot = await BaselineFileSnapshot.CaptureAsync(fullPath, length, cancellationToken);
                 totalBytes += snapshot.Bytes.LongLength;
+
+                // Reject captures that exceed the aggregate storage limit.
                 if (totalBytes > _maximumBaselineContentBytes)
                 {
                     throw new InvalidOperationException("Promoted workspace content exceeds the configured baseline-byte limit.");
@@ -1131,16 +1340,21 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 var spelling = GetExistingPathSpelling(path);
                 snapshots[spelling] = snapshot;
                 identities[spelling] = new WorkspaceFileHash(spelling, snapshot.Sha256, snapshot.Bytes.LongLength);
+
+                // Count replacement recovery content separately from first captures.
                 if (_baselineFiles.ContainsKey(spelling))
                 {
                     refreshedBytes += snapshot.Bytes.LongLength;
                 }
+
+                // Count content that was not retained in the previous generation.
                 else
                 {
                     firstBytes += snapshot.Bytes.LongLength;
                 }
             }
 
+            // Build immutable metadata from the admitted endpoint identities.
             var baseline = Baseline with
             {
                 CapturedAt = DateTimeOffset.UtcNow,
@@ -1155,11 +1369,14 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 && _staging.TryGetValue(committedId, out var committed) ? committed : null;
             var invalidated = _staging.Keys.Where(id => id != rollback?.MutationSet.MutationSetId).ToArray();
             _staging.Clear();
+
+            // Keep the latest committed set available for exact rollback.
             if (rollback is not null)
             {
                 _staging.Add(rollback.MutationSet.MutationSetId, rollback);
             }
 
+            // Publish captured content and identity metadata as one generation.
             _baselineFiles = snapshots;
             _baselineIdentities = identities;
             Baseline = baseline;
@@ -1170,6 +1387,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 _recoveryBytes.Add(firstBytes, new KeyValuePair<string, object?>("materialization", "first"));
             }
 
+            // Record only replacement snapshots published by this promotion.
             if (refreshedBytes > 0)
             {
                 _recoveryBytes.Add(refreshedBytes, new KeyValuePair<string, object?>("materialization", "refresh"));
@@ -1177,6 +1395,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             return (baseline, invalidated);
         }
+
+        // Release the gate after publishing or rejecting the new generation.
         finally
         {
             _gate.Release();
@@ -1186,9 +1406,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     /// <summary>Releases abandoned staging without undoing or losing any attempted write.</summary>
     internal async Task<bool> DiscardUnattemptedAsync(MutationSetId mutationSetId, CancellationToken cancellationToken)
     {
+        // Serialize discarded staging with commit attempts.
         await _gate.WaitAsync(cancellationToken);
+
+        // Remove only staging with no attempted writes.
         try
         {
+            // Discard only a proposal with no attempted commit.
             if (!_staging.TryGetValue(mutationSetId, out var state) || state.CommitAttempted)
             {
                 return false;
@@ -1198,6 +1422,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             await PublishStagingDiscardedAsync(state, cancellationToken);
             return true;
         }
+
+        // Release the gate after the discard decision.
         finally
         {
             _gate.Release();
@@ -1217,10 +1443,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         MutationSetId mutationSetId,
         CancellationToken cancellationToken = default)
     {
+        // Acquire consistent access to the private review state.
         await _gate.WaitAsync(cancellationToken);
+
+        // Read staged review data from one consistent workspace state.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Expose review state only for an uncommitted proposal.
             if (!_staging.TryGetValue(mutationSetId, out var state) || state.IsCommitted)
             {
                 throw new KeyNotFoundException($"Mutation set '{mutationSetId}' is not staged for review.");
@@ -1232,6 +1463,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 state.Conflicts,
                 state.ApprovalId);
         }
+
+        // Release the gate after reading review state.
         finally
         {
             _gate.Release();
@@ -1245,6 +1478,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         WorkspaceIsolationMode isolationMode,
         CancellationToken cancellationToken = default)
     {
+        // Validate event inputs before exposing the staged proposal.
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(staged);
         await events.PublishAsync(
@@ -1261,6 +1495,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 RunId = staged.MutationSet.RunId,
             },
             cancellationToken);
+
+        // Request review only when host policy did not approve the proposal.
         if (staged.MutationSet.RequiredApproval != MutationApprovalLevel.PolicyAutoApproved)
         {
             await events.PublishAsync(
@@ -1280,12 +1516,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     /// <summary>Only a mismatch before any target modification proves the edit was not applied.</summary>
     internal static void VerifyTargetIdentity(string relativePath, string? expectedHash, string? actualHash, MutationSetId? untouchedCommit)
     {
+        // Accept only the expected current endpoint identity.
         if (HashesEqual(actualHash, expectedHash))
         {
             return;
         }
 
         var reason = $"Mutation target '{relativePath}' changed outside this transaction; its current bytes were preserved.";
+
+        // Report a conflict when no target has yet changed.
         if (untouchedCommit is { } id)
         {
             throw new WorkspaceConflictException(new ConflictReport(id, [new(null, relativePath, reason)]));
@@ -1305,17 +1544,23 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         bool publishReviewEvents,
         CancellationToken cancellationToken)
     {
+        // Validate the proposal and acquire exclusive staging admission.
         ArgumentNullException.ThrowIfNull(mutationSet);
         await _gate.WaitAsync(cancellationToken);
+
+        // Validate and retain the proposal while workspace state is locked.
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // Require read trust unless mutation permissions are bypassed.
             if (!_mutationApprovalPolicy.BypassesMutationPermissions && Baseline.TrustLevel < RepositoryTrustLevel.TrustedRead)
             {
                 throw new UnauthorizedAccessException(
                     "Mutation staging requires TrustedRead. Reopen the repository after granting read trust.");
             }
 
+            // Require the exact baseline and bounded mutation inputs.
             if (mutationSet.MutationSetId == default
                 || mutationSet.SessionId == default
                 || mutationSet.WorkspaceId != Baseline.WorkspaceId
@@ -1332,17 +1577,22 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     nameof(mutationSet));
             }
 
+            // Prevent duplicate staging under the same identity.
             if (_staging.ContainsKey(mutationSet.MutationSetId))
             {
                 throw new InvalidOperationException(
                     $"Mutation set '{mutationSet.MutationSetId}' is already staged.");
             }
 
+            // Capture policy generation before validating proposal content.
             var securityPolicy = _mutationApprovalPolicy.SecurityPolicy;
             _mutationApprovalPolicy.Validate(mutationSet, Isolation.RepositoryPath);
             var mutationIds = new HashSet<MutationId>();
+
+            // Validate lifecycle content and unique mutation identities.
             foreach (var mutation in mutationSet.Mutations)
             {
+                // Restrict explicit content to operations that own lifecycle bytes.
                 if (mutation.Content is not null
                     && mutation.Type is not MutationType.CreateFile and not MutationType.MoveFile)
                 {
@@ -1351,14 +1601,17 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                         nameof(mutationSet));
                 }
 
+                // Reject missing or repeated mutation identities.
                 if (mutation.MutationId == default || !mutationIds.Add(mutation.MutationId))
                 {
                     throw new ArgumentException("Mutation ids must be non-default and unique.", nameof(mutationSet));
                 }
             }
 
+            // Check current endpoints and retain recovery content before building previews.
             var conflicts = await DetectConflictsAsync(mutationSet.Mutations, captureRecovery: true, cancellationToken);
 
+            // Build final content and review diffs only for conflict-free endpoints.
             var files = conflicts.Count == 0
                 ? BuildStagedFiles(mutationSet.Mutations)
                 : new Dictionary<string, StagedFile>(_pathComparer);
@@ -1389,12 +1642,16 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             _staging.Add(mutationSet.MutationSetId, state);
             _mutationSize.Record(mutationSet.Mutations.Sum(item =>
                 (long)(item.Content?.Text.Length ?? item.ReplacementText.Length)));
+
+            // Record conflicts retained with this proposal.
             if (conflicts.Count > 0)
             {
                 _conflicts.Add(conflicts.Count);
             }
 
             var staged = new StagedMutationSet(mutationSet, preview, report, approvalId);
+
+            // Publish review events only when this caller owns publication.
             if (publishReviewEvents)
             {
                 await PublishReviewEventsAsync(
@@ -1406,6 +1663,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             return staged;
         }
+
+        // Release staging admission for the next workspace operation.
         finally
         {
             _gate.Release();
@@ -1414,9 +1673,12 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private async Task HydrateBaselinesAsync(IReadOnlyList<string> relativePaths, CancellationToken cancellationToken)
     {
+        // Select known baseline files whose original content is not yet retained.
         var paths = relativePaths.Distinct(_pathComparer)
             .Where(path => !_baselineFiles.ContainsKey(path) && _baselineIdentities.ContainsKey(path))
             .ToArray();
+
+        // Skip capture when all requested recovery content is already retained.
         if (paths.Length == 0)
         {
             return;
@@ -1427,14 +1689,19 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         // The workspace gate fixes identities and aggregate admitted bytes throughout capture.
         // Workers own separate result slots; no worker mutates the baseline or publishes metrics.
         var snapshots = new BaselineFileSnapshot[paths.Length];
+
+        // Use sequential capture for batches below the parallel threshold.
         if (!ShouldCaptureRecoveryInParallel(paths.Length, paths.Sum(path => _baselineIdentities[path].Length), _resourceLimits.MaximumConcurrentBaselineHashes))
         {
+            // Capture each original identity into its result slot.
             for (var index = 0; index < paths.Length; index++)
             {
                 var captured = await CaptureRecoverySnapshotAsync(paths[index], capturePolicy, cancellationToken);
                 snapshots[index] = captured.Snapshot ?? throw new InvalidOperationException($"Workspace baseline file '{paths[index]}' changed before recovery capture. A fresh baseline is required.");
             }
         }
+
+        // Bound concurrent capture for large recovery batches.
         else
         {
             await Parallel.ForEachAsync(
@@ -1451,6 +1718,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 });
         }
 
+        // Publish captured content only after every recovery slot is complete.
         PublishRecoverySnapshots(paths, snapshots, capturePolicy, cancellationToken);
     }
 
@@ -1461,6 +1729,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             ? baselinePolicy with { MutationConsentRevision = currentPolicy.MutationConsentRevision }
             : _baselineSecurityPolicy;
         _mutationApprovalPolicy.ValidatePolicyGeneration(capturePolicy);
+
+        // Require baseline read authority before retaining recovery bytes.
         if (!_mutationApprovalPolicy.BypassesMutationPermissions && Baseline.TrustLevel < RepositoryTrustLevel.TrustedRead)
         {
             throw new UnauthorizedAccessException("Recovery capture requires TrustedRead.");
@@ -1476,19 +1746,25 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         CancellationToken cancellationToken)
     {
         _mutationApprovalPolicy.ValidatePolicyGeneration(capturePolicy);
+
+        // Recheck every endpoint before publishing captured content.
         foreach (var path in paths)
         {
             _ = ResolveConfinedPath(path, mustExist: true);
         }
 
+        // Honor cancellation before publishing any captured recovery snapshots.
         cancellationToken.ThrowIfCancellationRequested();
         long materializedBytes = 0;
+
+        // Retain all admitted snapshots and count their actual bytes.
         for (var index = 0; index < paths.Length; index++)
         {
             _baselineFiles.Add(paths[index], snapshots[index]);
             materializedBytes += snapshots[index].Bytes.LongLength;
         }
 
+        // Count only recovery bytes successfully retained by the workspace.
         _recoveryBytes.Add(materializedBytes, new KeyValuePair<string, object?>("materialization", "first"));
     }
 
@@ -1499,9 +1775,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     {
         cancellationToken.ThrowIfCancellationRequested();
         _mutationApprovalPolicy.ValidatePolicyGeneration(capturePolicy);
+
+        // Capture bytes against the retained baseline length and identity.
         var identity = _baselineIdentities[relativePath];
         var fullPath = ResolveConfinedPath(relativePath, mustExist: true);
         var (bytes, sha256) = await BaselineFileSnapshot.CaptureBytesAsync(fullPath, identity.Length, cancellationToken);
+
+        // Recheck policy and endpoint confinement after the capture boundary.
         await _transactionObserver.ObserveAsync(MutationTransactionPoint.AfterRecoveryCapture, relativePath, cancellationToken);
         _mutationApprovalPolicy.ValidatePolicyGeneration(capturePolicy);
         _ = ResolveConfinedPath(relativePath, mustExist: true);
@@ -1519,19 +1799,25 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         bool deferRecovery,
         CancellationToken cancellationToken)
     {
+        // Admit aggregate baseline storage before capturing file content.
         var totalBytes = Baseline.Files.Sum(file => file.Length);
+
+        // Reject a baseline that exceeds retained storage limits.
         if (totalBytes > _maximumBaselineContentBytes)
         {
             throw new InvalidOperationException(
                 $"Workspace baseline content ({totalBytes} bytes) exceeds the configured {_maximumBaselineContentBytes}-byte limit.");
         }
 
+        // Register baseline identities and capture recovery content when requested.
         foreach (var file in Baseline.Files)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var relativePath = NormalizeRelativePath(file.RelativePath);
             var fullPath = ResolveConfinedPath(relativePath, mustExist: true);
             _baselineIdentities.Add(relativePath, file);
+
+            // Keep only identity metadata when recovery capture is deferred.
             if (deferRecovery)
             {
                 continue;
@@ -1540,6 +1826,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             var snapshot = capturedFiles is null
                 ? await BaselineFileSnapshot.CaptureAsync(fullPath, file.Length, cancellationToken)
                 : capturedFiles[file.RelativePath];
+
+            // Retain content only when it matches the captured baseline identity.
             if (snapshot.Bytes.LongLength != file.Length
                 || !string.Equals(snapshot.Sha256, file.Sha256, StringComparison.OrdinalIgnoreCase))
             {
@@ -1556,6 +1844,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         bool captureRecovery,
         CancellationToken cancellationToken)
     {
+        // Allocate ordered conflict results and shared endpoint check state.
         Mutation[] mutationArray = [.. mutations];
         var conflicts = new MutationConflict?[mutationArray.Length];
         var checks = new List<ConflictHashCheck>();
@@ -1566,16 +1855,21 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         for (var index = 0; index < mutationArray.Length; index++)
         {
             var mutation = mutationArray[index];
+
+            // Validate one operation against the simulated endpoint state.
             try
             {
                 var relativePath = NormalizeRelativePath(mutation.RelativePath);
                 var baseline = _baselineIdentities.GetValueOrDefault(relativePath);
                 var exists = present.GetValueOrDefault(relativePath, baseline is not null);
+
+                // Require the source state expected by this ordered operation.
                 if (exists == (mutation.Type == MutationType.CreateFile))
                 {
                     throw new InvalidOperationException($"Operation '{mutation.Type}' has an invalid source state at '{relativePath}' in the selected operation order.");
                 }
 
+                // Reject mutations proposed against another baseline identity.
                 if ((mutation.BaselineSha256 is { } expected && !HashesEqual(expected, baseline?.Sha256))
                     || (mutation.ExpectedIdentity is { } identity
                         && (!HashesEqual(identity.Sha256, baseline?.Sha256) || identity.ByteLength != baseline?.Length)))
@@ -1583,12 +1877,14 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     throw new InvalidOperationException("The mutation was proposed against a different baseline identity.");
                 }
 
+                // Schedule one disk check for each distinct source endpoint.
                 if (checkedPaths.Add(relativePath))
                 {
                     var diskPath = relativePath;
                     checks.Add(new ConflictHashCheck(index, mutation, diskPath, ResolveConfinedPath(diskPath, mustExist: false), baseline?.Sha256));
                 }
 
+                // Validate and track both endpoints of a move.
                 if (mutation.Type == MutationType.MoveFile)
                 {
                     var destination = NormalizeRelativePath(mutation.DestinationRelativePath
@@ -1596,12 +1892,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     var destinationBaseline = _baselineIdentities.GetValueOrDefault(destination);
                     var caseOnlyMove = _pathComparer.Equals(relativePath, destination)
                         && !string.Equals(relativePath, destination, StringComparison.Ordinal);
+
+                    // Permit only an absent destination or a case-only move.
                     if (string.Equals(relativePath, destination, StringComparison.Ordinal)
                         || (!caseOnlyMove && present.GetValueOrDefault(destination, destinationBaseline is not null)))
                     {
                         throw new InvalidOperationException($"Move destination '{destination}' must be absent in the selected operation order.");
                     }
 
+                    // Schedule a disk check for a previously unseen destination.
                     if (checkedPaths.Add(destination))
                     {
                         var diskPath = destination;
@@ -1611,11 +1910,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     present[relativePath] = false;
                     present[destination] = true;
                 }
+
+                // Track the final source presence for other operation types.
                 else
                 {
                     present[relativePath] = mutation.Type != MutationType.DeleteFile;
                 }
             }
+
+            // Convert invalid operation order or endpoint access into a conflict.
             catch (Exception exception) when (exception is ArgumentException
                 or InvalidOperationException or UnauthorizedAccessException or IOException)
             {
@@ -1623,6 +1926,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             }
         }
 
+        // Share one read per endpoint and select missing recovery captures.
         ConflictHashTarget[] targets = [.. checks
             .GroupBy(check => check.RelativePath, _pathComparer)
             .Select(group => new ConflictHashTarget(group.Key, group.First().FullPath))];
@@ -1630,6 +1934,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             ? targets.Where(target => !_baselineFiles.ContainsKey(target.RelativePath) && _baselineIdentities.ContainsKey(target.RelativePath)).ToArray()
             : [];
         var capturePolicy = recoveryTargets.Length > 0 ? GetRecoveryCapturePolicy() : null;
+
+        // Mark targets that must retain original bytes as well as hashes.
         foreach (var target in recoveryTargets)
         {
             target.CaptureRecovery = true;
@@ -1641,13 +1947,18 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             recoveryTargets.Length,
             recoveryTargets.Sum(target => _baselineIdentities[target.RelativePath].Length),
             _resourceLimits.MaximumConcurrentBaselineHashes);
+
+        // Read small recovery batches without parallel scheduling.
         if (recoveryTargets.Length > 0 && !parallelRecovery)
         {
+            // Read each endpoint under the same capture policy.
             foreach (var target in targets)
             {
                 await ReadConflictTargetAsync(target, capturePolicy, cancellationToken);
             }
         }
+
+        // Bound concurrent reads for hash-only or large recovery batches.
         else
         {
             await Parallel.ForEachAsync(
@@ -1664,13 +1975,17 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
         // Map shared endpoint reads back to mutation conflicts before retaining recovery snapshots.
         var targetsByPath = targets.ToDictionary(target => target.RelativePath, _pathComparer);
+
+        // Associate each shared read result with its proposed mutation.
         foreach (var check in checks)
         {
+            // Require a scheduled target for every conflict check.
             if (!targetsByPath.TryGetValue(check.RelativePath, out var target))
             {
                 throw new InvalidOperationException("A conflict hash target was not created.");
             }
 
+            // Report endpoint read failures as mutation conflicts.
             if (target.Error is not null)
             {
                 conflicts[check.Index] = new MutationConflict(
@@ -1678,6 +1993,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     check.RelativePath,
                     target.Error);
             }
+
+            // Report content changes against the registered baseline.
             else if (!string.Equals(target.ActualHash, check.BaselineHash, StringComparison.OrdinalIgnoreCase))
             {
                 conflicts[check.Index] = new MutationConflict(
@@ -1689,6 +2006,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             }
         }
 
+        // Retain recovery content only after all endpoint checks succeed.
         if (recoveryTargets.Length > 0 && conflicts.All(conflict => conflict is null))
         {
             PublishRecoverySnapshots(
@@ -1706,14 +2024,18 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         EffectiveSessionPolicy? capturePolicy,
         CancellationToken cancellationToken)
     {
+        // Capture original bytes when the endpoint needs recovery content.
         if (target.CaptureRecovery)
         {
+            // Retain the captured original bytes and their current identity together.
             try
             {
                 var captured = await CaptureRecoverySnapshotAsync(target.RelativePath, capturePolicy, cancellationToken);
                 target.Snapshot = captured.Snapshot;
                 target.ActualHash = captured.Sha256;
             }
+
+            // Keep recovery capture failures as endpoint conflict evidence.
             catch (Exception exception) when (exception is InvalidOperationException or IOException)
             {
                 target.Error = exception.Message;
@@ -1722,14 +2044,18 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             return;
         }
 
+        // Read only the current hash when recovery content is not needed.
         try
         {
+            // Hash only a current file; an absent endpoint keeps a null identity.
             if (File.Exists(target.FullPath))
             {
                 await _transactionObserver.ObserveAsync(MutationTransactionPoint.BeforeConflictHash, target.RelativePath, cancellationToken);
                 target.ActualHash = await HashFileAsync(target.FullPath, cancellationToken);
             }
         }
+
+        // Preserve read failures for the mutation conflict report.
         catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
         {
             target.Error = exception.Message;
@@ -1738,6 +2064,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private async Task PublishStagingDiscardedAsync(StagingState state, CancellationToken cancellationToken)
     {
+        // Close the pending approval before reporting discarded staging.
         await _events.PublishAsync(
             new ApprovalDenied(
                 state.MutationSet.SessionId,
@@ -1745,6 +2072,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 state.ApprovalId,
                 "Mutation staging was discarded."),
             cancellationToken);
+
+        // Publish rollback with no restored files for an uncommitted proposal.
         await _events.PublishAsync(
             new MutationSetRolledBack(
                 state.MutationSet.SessionId,
@@ -1759,25 +2088,33 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private Mutation[] SelectAuthorizedMutations(StagingState state, MutationApproval approval)
     {
+        // Reject stale proposal policy before evaluating approval.
         _mutationApprovalPolicy.ValidatePolicyGeneration(state.SecurityPolicy);
+
+        // Reject approval levels outside the host contract.
         if (!Enum.IsDefined(approval.Level))
         {
             throw new UnauthorizedAccessException("The mutation approval level is invalid.");
         }
 
+        // Require mutation trust before selecting a commit subset.
         if (!_mutationApprovalPolicy.BypassesMutationPermissions && Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation)
         {
             throw new UnauthorizedAccessException(
                 "Mutation commit requires TrustedMutation. Reopen the repository with mutation trust and recapture the baseline.");
         }
 
+        // Revalidate endpoint policy before interpreting the approval mode.
         _mutationApprovalPolicy.Validate(state.MutationSet, Isolation.RepositoryPath);
+
+        // Do not treat preview authority as permission to write.
         if (approval.Level == MutationApprovalLevel.PreviewOnly
             || state.MutationSet.RequiredApproval == MutationApprovalLevel.PreviewOnly)
         {
             throw new UnauthorizedAccessException("Preview-only authorization cannot commit mutations.");
         }
 
+        // Require an independently policy-approved proposal for automatic approval.
         if (approval.Level == MutationApprovalLevel.PolicyAutoApproved
             && state.MutationSet.RequiredApproval != MutationApprovalLevel.PolicyAutoApproved)
         {
@@ -1785,6 +2122,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 "Policy auto-approval requires an independently authorized policy proposal.");
         }
 
+        // Keep policy approval separate from interactive approval modes.
         if (approval.Level != MutationApprovalLevel.PolicyAutoApproved
             && state.MutationSet.RequiredApproval == MutationApprovalLevel.PolicyAutoApproved)
         {
@@ -1792,15 +2130,19 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 "A policy-authorized proposal must use host policy approval.");
         }
 
+        // Bind approval to this exact staged request.
         if (approval.ApprovalId != state.ApprovalId)
         {
             throw new UnauthorizedAccessException("The mutation approval does not match the staged request.");
         }
 
+        // Select only approved files or mutation identities.
         var selectedFiles = approval.SelectedFiles
             .Select(NormalizeRelativePath)
             .ToHashSet(_pathComparer);
         var selectedMutations = approval.SelectedMutations.ToHashSet();
+
+        // Filter the proposal by the approved file or mutation identities.
         Mutation[] approved = [.. state.MutationSet.Mutations.Where(mutation => approval.Level switch
         {
             MutationApprovalLevel.SelectedFiles => selectedFiles.Contains(
@@ -1808,6 +2150,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             MutationApprovalLevel.SelectedMutations => selectedMutations.Contains(mutation.MutationId),
             _ => true,
         })];
+
+        // Require at least one authorized mutation to commit.
         if (approved.Length == 0)
         {
             throw new UnauthorizedAccessException("The approval selected no mutations to commit.");
@@ -1818,14 +2162,21 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private Dictionary<string, StagedFile> BuildStagedFiles(IEnumerable<Mutation> mutations)
     {
+        // Apply mutations in order with one original owner per endpoint.
         var files = new Dictionary<string, StagedFile>(StringComparer.Ordinal);
         var originalOwners = new HashSet<string>(_pathComparer);
+
+        // Apply each operation to its current staged endpoint state.
         foreach (var mutation in mutations)
         {
             var relativePath = NormalizeRelativePath(mutation.RelativePath);
+
+            // Initialize an endpoint from its retained original content.
             if (!files.TryGetValue(relativePath, out var staged))
             {
                 _baselineFiles.TryGetValue(relativePath, out var original);
+
+                // Assign original content to one endpoint owner only.
                 if (original is not null && !originalOwners.Add(relativePath))
                 {
                     original = null;
@@ -1835,11 +2186,14 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 files.Add(relativePath, staged);
             }
 
+            // Transfer staged content and encoding to the move destination.
             if (mutation.Type == MutationType.MoveFile)
             {
                 var destination = NormalizeRelativePath(
                     mutation.DestinationRelativePath
                         ?? throw new ArgumentException("A move-file mutation requires a destination path."));
+
+                // Require source text before creating a moved endpoint.
                 if (staged.FinalText is null)
                 {
                     throw new InvalidOperationException($"File '{relativePath}' does not exist.");
@@ -1848,16 +2202,20 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 var movedText = mutation.Content?.Text ?? staged.FinalText;
                 var exactMovedBytes = mutation.Content is null ? staged.EncodeFinal() : null;
                 var destinationOriginal = _baselineFiles.GetValueOrDefault(destination);
+
+                // Avoid retaining the same original under two endpoint owners.
                 if (destinationOriginal is not null && !originalOwners.Add(destination))
                 {
                     destinationOriginal = null;
                 }
 
+                // Reject a move onto an existing staged destination.
                 if (files.TryGetValue(destination, out var priorDestination) && priorDestination.FinalText is not null)
                 {
                     throw new InvalidOperationException($"File '{destination}' already exists.");
                 }
 
+                // Transfer destination ownership before marking the source absent.
                 files[destination] = new StagedFile(
                     destination,
                     priorDestination?.Original ?? destinationOriginal,
@@ -1870,6 +2228,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 continue;
             }
 
+            // Apply non-move edits and invalidate any previously encoded final bytes.
             staged.FinalText = ApplyMutationToText(mutation, staged.FinalText, relativePath);
             staged.ExactFinalBytes = null;
             staged.Content = mutation.Content ?? staged.Content;
@@ -1881,12 +2240,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             file.FinalSha256 = file.FinalText is null ? null : Hash(file.EncodeFinal());
         }
 
+        // Verify declared lifecycle hashes against final encoded content.
         foreach (var mutation in mutations.Where(item => item.Content?.Sha256 is not null))
         {
             var contentPath = mutation.Type == MutationType.MoveFile
                 ? NormalizeRelativePath(mutation.DestinationRelativePath ?? string.Empty)
                 : NormalizeRelativePath(mutation.RelativePath);
             var actualHash = files[contentPath].FinalSha256 ?? string.Empty;
+
+            // Reject lifecycle content that differs from its declared identity.
             if (!string.Equals(
                 mutation.Content?.Sha256,
                 actualHash,
@@ -1905,11 +2267,16 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         IReadOnlyDictionary<string, StagedFile> files,
         CancellationToken cancellationToken)
     {
+        // Build operation previews against the preceding staged text.
         var changes = new List<MutationDiff>();
         var rolling = new Dictionary<string, string?>(_pathComparer);
+
+        // Build each operation diff from the preceding staged text.
         foreach (var mutation in mutationSet.Mutations)
         {
             var relativePath = NormalizeRelativePath(mutation.RelativePath);
+
+            // Use baseline text until an earlier operation changes this endpoint.
             if (!rolling.TryGetValue(relativePath, out var before))
             {
                 before = _baselineFiles.GetValueOrDefault(relativePath)?.Text;
@@ -1924,12 +2291,15 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 ? null
                 : NormalizeRelativePath(mutation.DestinationRelativePath);
             var operationDiff = CreateUnifiedDiff(relativePath, before, after, out _, out _, cancellationToken);
+
+            // Include destination creation in the move operation diff.
             if (destination is not null)
             {
                 var movedText = mutation.Content?.Text ?? before;
                 operationDiff += CreateUnifiedDiff(destination, null, movedText, out _, out _, cancellationToken);
             }
 
+            // Retain ordered operation metadata and lifecycle risk with its diff.
             changes.Add(new MutationDiff(
                 mutation.MutationId,
                 relativePath,
@@ -1944,6 +2314,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 LifecycleRisk = CalculateLifecycleRisk(mutation),
             });
             rolling[relativePath] = after;
+
+            // Make moved content available to later operations.
             if (destination is not null)
             {
                 rolling[destination] = mutation.Content?.Text ?? before;
@@ -1954,6 +2326,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         var aggregate = new StringBuilder();
         var added = 0;
         var removed = 0;
+
+        // Combine endpoint diffs and count net added and removed lines.
         foreach (var file in files.Values.OrderBy(item => item.RelativePath, StringComparer.Ordinal))
         {
             aggregate.Append(CreateUnifiedDiff(
@@ -1967,6 +2341,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             removed += fileRemoved;
         }
 
+        // Project net diffs and lifecycle risk into the review result.
         var aggregateText = aggregate.ToString();
         return new MutationPreview(mutationSet.MutationSetId, aggregateText, changes, added, removed)
         {
@@ -2000,25 +2375,37 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         string? current,
         string relativePath)
     {
+        // Apply supported text operations and reject unsupported mutation types.
         switch (mutation.Type)
         {
+            // Create only an absent file.
             case MutationType.CreateFile:
+
+                // Preserve an existing file instead of replacing it.
                 if (current is not null)
                 {
                     throw new InvalidOperationException($"File '{relativePath}' already exists.");
                 }
 
                 return mutation.ReplacementText;
+
+            // Delete only a current file.
             case MutationType.DeleteFile:
+
+                // Require existing content before deletion.
                 if (current is null)
                 {
                     throw new InvalidOperationException($"File '{relativePath}' does not exist.");
                 }
 
                 return null;
+
+            // Apply typed replacements through the same range validation.
             case MutationType.ReplaceText:
             case MutationType.ReplaceSyntaxNode:
             case MutationType.RenameSymbol:
+
+                // Reject ranges outside the current file content.
                 if (current is null
                     || mutation.StartOffset < 0
                     || mutation.Length < 0
@@ -2029,6 +2416,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 }
 
                 var actual = current.Substring(mutation.StartOffset, mutation.Length);
+
+                // Require the selected text to match the supplied expectation.
                 if (mutation.ExpectedText is not null
                     && !string.Equals(actual, mutation.ExpectedText, StringComparison.Ordinal))
                 {
@@ -2040,12 +2429,18 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                     current.AsSpan(0, mutation.StartOffset),
                     mutation.ReplacementText,
                     current.AsSpan(mutation.StartOffset + mutation.Length));
+
+            // Keep moves on the paired endpoint lifecycle path.
             case MutationType.MoveFile:
                 throw new InvalidOperationException(
                     "Move-file mutations are applied as one source/destination lifecycle pair.");
+
+            // Reject untyped diff application at the text mutation boundary.
             case MutationType.ApplyUnifiedDiff:
                 throw new NotSupportedException(
                     "Raw unified-diff application is not accepted in M5; propose typed text ranges instead.");
+
+            // Reject mutation types outside the supported contract.
             default:
                 throw new ArgumentOutOfRangeException(nameof(mutation.Type));
         }
@@ -2053,6 +2448,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private FileLifecycleReconciliation CreateAppliedReconciliation(Mutation mutation)
     {
+        // Project the verified lifecycle endpoints into the host-owned result.
         var destination = mutation.DestinationRelativePath is null
             ? null
             : NormalizeRelativePath(mutation.DestinationRelativePath);
@@ -2066,6 +2462,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private static FileLifecycleRisk? CalculateLifecycleRisk(Mutation mutation)
     {
+        // Exclude ordinary text edits from lifecycle risk classification.
         if (mutation.Type is not MutationType.CreateFile
             and not MutationType.DeleteFile
             and not MutationType.MoveFile)
@@ -2073,6 +2470,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             return null;
         }
 
+        // Classify project-system changes before ordinary lifecycle risk.
         var affectedPath = mutation.DestinationRelativePath ?? mutation.RelativePath;
         var fileName = Path.GetFileName(affectedPath);
         var extension = Path.GetExtension(affectedPath);
@@ -2083,8 +2481,12 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             || extension.Equals(".config", StringComparison.OrdinalIgnoreCase)
             || fileName.StartsWith("appsettings", StringComparison.OrdinalIgnoreCase)
             || fileName.StartsWith("Directory.Build.", StringComparison.OrdinalIgnoreCase);
+
+        // Give project-system changes priority over operation-specific lifecycle risk.
         return projectSystem
             ? FileLifecycleRisk.ProjectSystem
+
+            // Select operation-specific risk for other lifecycle paths.
             : mutation.Type switch
             {
                 MutationType.CreateFile => FileLifecycleRisk.Additive,
@@ -2122,28 +2524,36 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             return Path.GetRelativePath(Isolation.RepositoryPath, Path.GetFullPath(relativePath.Replace('\\', '/'), Isolation.RepositoryPath)).Replace('\\', '/');
         }
 
+        // Reject absolute paths when endpoint admission is confined to the repository.
         if (Path.IsPathRooted(relativePath))
         {
             throw new UnauthorizedAccessException("Mutation paths must be repository-relative.");
         }
 
+        // Normalize endpoint separators before checking path policy.
         var normalized = relativePath.Replace('\\', '/').TrimStart('/');
+
+        // Reject parent traversal before checking repository policy.
         if (normalized.Split('/', StringSplitOptions.RemoveEmptyEntries)
             .Contains("..", StringComparer.Ordinal))
         {
             throw new UnauthorizedAccessException("Mutation paths cannot traverse outside the repository.");
         }
 
+        // Preserve repository-prohibited paths.
         if (RepositoryPathPolicy.IsProhibited(normalized, Baseline.ProhibitedPaths ?? [], Isolation.RepositoryPath))
         {
             throw new UnauthorizedAccessException($"Path '{normalized}' is prohibited by repository policy.");
         }
 
+        // Match normalized endpoints to the immutable approved-root set.
         var approved = (Baseline.ApprovedRoots ?? ["."])
             .Select(root => root.Replace('\\', '/').Trim('/'))
             .Any(root => root is "." || string.IsNullOrEmpty(root)
                 || string.Equals(normalized, root, _pathComparison)
                 || normalized.StartsWith($"{root}/", _pathComparison));
+
+        // Permit only endpoints inside an approved mutation root.
         if (!approved)
         {
             throw new UnauthorizedAccessException($"Path '{normalized}' is outside approved mutation roots.");
@@ -2154,11 +2564,14 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private string ResolveConfinedPath(string relativePath, bool mustExist)
     {
+        // Resolve endpoint and repository paths before applying confinement checks.
         var root = Path.GetFullPath(Isolation.RepositoryPath);
         var fullPath = Path.GetFullPath(
             relativePath.Replace('/', Path.DirectorySeparatorChar),
             root);
         var relative = Path.GetRelativePath(root, fullPath);
+
+        // Reject resolved paths outside the repository when confinement is required.
         if (!_mutationApprovalPolicy.BypassesMutationPermissions
             && (relative == ".."
                 || relative.StartsWith($"..{Path.DirectorySeparatorChar}", _pathComparison)
@@ -2167,17 +2580,23 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             throw new UnauthorizedAccessException($"Path '{relativePath}' escapes the repository root.");
         }
 
+        // Start segment inspection from the repository root.
         var current = root;
+
+        // Inspect each existing path segment for links or junctions.
         foreach (var segment in relative.Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
             StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, segment);
+
+            // Stop inspection at the first absent path segment.
             if (!File.Exists(current) && !Directory.Exists(current))
             {
                 break;
             }
 
+            // Prevent confined mutation paths from crossing filesystem links.
             if (!_mutationApprovalPolicy.BypassesMutationPermissions
                 && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
             {
@@ -2186,6 +2605,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             }
         }
 
+        // Require a current file when the caller needs baseline content.
         if (mustExist && !File.Exists(fullPath))
         {
             throw new FileNotFoundException("A baseline file no longer exists.", fullPath);
@@ -2205,6 +2625,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             : Isolation.RepositoryPath;
         var parts = Path.GetRelativePath(current, fullPath).Replace('\\', '/').Split('/');
         var actual = new List<string>(parts.Length);
+
+        // Resolve the exact spelling of each filesystem entry.
         foreach (var part in parts)
         {
             var entry = new DirectoryInfo(current).EnumerateFileSystemInfos(part, new EnumerationOptions
@@ -2218,6 +2640,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             current = entry.FullName;
         }
 
+        // Return a repository-relative key with the exact endpoint spelling.
         return external
             ? Path.GetRelativePath(Isolation.RepositoryPath, current).Replace('\\', '/')
             : string.Join('/', actual);
@@ -2225,6 +2648,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private static bool FileExistsAsSpecified(string fullPath)
     {
+        // Return absence before checking the exact endpoint spelling.
         if (!File.Exists(fullPath))
         {
             return false;
@@ -2239,12 +2663,16 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private static bool IsCaseSensitiveFileSystem(string repositoryPath)
     {
+        // Prepare the repository name for a filesystem case probe.
         var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryPath));
         var parent = Path.GetDirectoryName(fullPath);
         var name = Path.GetFileName(fullPath);
         var letterIndex = -1;
+
+        // Find a letter whose case can probe filesystem path matching.
         for (var index = 0; index < name.Length; index++)
         {
+            // Use the first letter as the case probe.
             if (char.IsLetter(name[index]))
             {
                 letterIndex = index;
@@ -2252,11 +2680,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
             }
         }
 
+        // Use the platform default when the path cannot support a case probe.
         if (parent is null || letterIndex < 0)
         {
             return !OperatingSystem.IsWindows();
         }
 
+        // Distinguish case aliases from separate filesystem entries.
         var toggledNameCharacters = name.ToCharArray();
         var letter = toggledNameCharacters[letterIndex];
         toggledNameCharacters[letterIndex] = char.IsUpper(letter)
@@ -2289,6 +2719,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         string relativePath,
         string? unchangedHash)
     {
+        // Preserve the source identity for a move with unchanged content.
         if (mutation.Content is null && mutation.Type == MutationType.MoveFile)
         {
             return unchangedHash;
@@ -2304,25 +2735,34 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         CancellationToken cancellationToken)
     {
         var fullPath = ResolveConfinedPath(NormalizeRelativePath(relativePath), mustExist: false);
+
+        // Reject link traversal before reading a confined recovery endpoint.
         if (!_mutationApprovalPolicy.BypassesMutationPermissions)
         {
             ScopedFilePaths.RejectLinks(fullPath, Isolation.RepositoryPath);
         }
 
         FileAttributes attributes;
+
+        // Inspect endpoint attributes before reading file content.
         try
         {
             attributes = File.GetAttributes(fullPath);
         }
+
+        // Represent a missing file with no content identity.
         catch (FileNotFoundException)
         {
             return null;
         }
+
+        // Treat a missing parent directory as an absent endpoint.
         catch (DirectoryNotFoundException)
         {
             return null;
         }
 
+        // Do not treat a directory as an absent recovery file.
         if ((attributes & FileAttributes.Directory) != 0)
         {
             throw new IOException("A recovery endpoint is a directory, not an absent file.");
@@ -2350,8 +2790,11 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private void ValidateLiveRecoveryAuthority(CancellationToken cancellationToken)
     {
+        // Read live authority only after honoring caller cancellation.
         cancellationToken.ThrowIfCancellationRequested();
         var policy = _mutationApprovalPolicy.SecurityPolicy;
+
+        // Require current mutation trust and source-edit permission for recovery.
         if ((!_mutationApprovalPolicy.BypassesMutationPermissions
                 && (Baseline.TrustLevel < RepositoryTrustLevel.TrustedMutation
                     || policy is { MaximumTrust: < RepositoryTrustLevel.TrustedMutation }))
@@ -2370,6 +2813,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         ValidateEditPaths([relativePath]);
         var path = NormalizeRelativePath(relativePath);
         var fullPath = ResolveConfinedPath(path, mustExist: false);
+
+        // Recheck links before publishing to a confined recovery destination.
         if (!_mutationApprovalPolicy.BypassesMutationPermissions)
         {
             ScopedFilePaths.RejectLinks(fullPath, Isolation.RepositoryPath);
@@ -2378,6 +2823,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private void CheckRecoveryAuthority(MutationEffectSnapshot snapshot, bool requireDistinctDestinations, CancellationToken cancellationToken)
     {
+        // Require a bounded set of recovery endpoints.
         if (snapshot.Endpoints.Count == 0 || snapshot.Endpoints.Count > _resourceLimits.MaximumMutations * 2)
         {
             throw new InvalidDataException("The effect contains no bounded endpoint identities.");
@@ -2388,9 +2834,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         // Inspection distinguishes exact spellings for case-only moves. Forward creation replay
         // remains conservative and requires distinct destinations under filesystem semantics.
         var paths = new HashSet<string>(requireDistinctDestinations ? _pathComparer : StringComparer.Ordinal);
+
+        // Validate distinct endpoint paths under the required spelling rules.
         foreach (var endpoint in snapshot.Endpoints)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Reject duplicate paths before checking destination authority.
             if (!paths.Add(NormalizeRelativePath(endpoint.RelativePath)))
             {
                 throw new InvalidDataException("Recovery contains ambiguous endpoint paths.");
@@ -2403,16 +2853,21 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
     private Dictionary<string, MutationCreationContent> ValidateCreationContent(
         MutationEffectSnapshot snapshot, IReadOnlyList<MutationCreationContent> creations, CancellationToken cancellationToken)
     {
+        // Match replay bytes to approved creation endpoints and identities.
         var endpoints = snapshot.Endpoints.Where(endpoint => endpoint.BeforeSha256 is null && endpoint.AfterSha256 is not null)
             .ToDictionary(endpoint => NormalizeRelativePath(endpoint.RelativePath), _pathComparer);
         var content = new Dictionary<string, MutationCreationContent>(_pathComparer);
         var mutationIds = new HashSet<MutationId>();
         var approvedIds = snapshot.AppliedMutations.ToHashSet();
         long totalBytes = 0;
+
+        // Check each replay payload against the approved creation subset.
         foreach (var creation in creations)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = NormalizeRelativePath(creation.RelativePath);
+
+            // Require unique approved content with the exact length and hash.
             if (!content.TryAdd(path, creation) || !mutationIds.Add(creation.MutationId)
                 || !approvedIds.Contains(creation.MutationId)
                 || !endpoints.TryGetValue(path, out var endpoint)
@@ -2426,6 +2881,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
             // Supported UTF-8 candidates use at most four bytes per character plus an encoding mark per file.
             totalBytes = checked(totalBytes + creation.Length);
+
+            // Enforce the aggregate encoded-content limit.
             if (totalBytes > checked((_resourceLimits.MaximumMutationCharacters * 4) + (creations.Count * 3L)))
             {
                 throw new InvalidDataException("Recovery creation content exceeds the edit-size limit.");
@@ -2451,11 +2908,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private static string GetSemanticContentIdentity(StagedFile file)
     {
+        // Represent an absent final file without decoding content.
         if (file.FinalText is null)
         {
             return "missing";
         }
 
+        // Decode final bytes with their encoding mark before computing semantic identity.
         using var stream = new MemoryStream(file.EncodeFinal(), writable: false);
         using var reader = new StreamReader(
             stream,
@@ -2472,6 +2931,7 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
     private static SemanticHostWriteExpectation CreateCommitSemanticWriteExpectation(StagedFile file)
     {
+        // Describe final and compensation identities for one committed endpoint.
         var allowMissingTransition = file.Original is not null
             && file.FinalText is not null;
         var compensationIdentity = file.Original?.Text is { } originalText
@@ -2503,11 +2963,13 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
         IReadOnlyList<string> relativePaths,
         MutationSetId mutationSetId)
     {
+        // Skip completion when no semantic write registration exists.
         if (registration is null || _semanticMutationAttribution is null)
         {
             return;
         }
 
+        // Complete attribution even when caller cancellation has been requested.
         try
         {
             await _semanticMutationAttribution.CompleteExpectedWritesAsync(
@@ -2515,6 +2977,8 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 relativePaths,
                 CancellationToken.None);
         }
+
+        // Report attribution failure without replacing the transaction outcome.
         catch (Exception exception)
         {
             _logger.LogWarning(
@@ -2625,22 +3089,27 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
 
         public byte[] EncodeFinal()
         {
+            // Preserve exact bytes for content transferred without modification.
             if (ExactFinalBytes is not null)
             {
                 return ExactFinalBytes;
             }
 
+            // Emit no bytes for an absent final file.
             if (FinalText is null)
             {
                 return [];
             }
 
+            // Preserve declared newline and encoding choices for final bytes.
             var normalizedText = Content?.Newline switch
             {
                 FileNewline.Lf => FinalText.ReplaceLineEndings("\n"),
                 FileNewline.CrLf => FinalText.ReplaceLineEndings("\r\n"),
                 _ => FinalText,
             };
+
+            // Use the declared encoding or preserve the original encoding.
             var encoding = Content?.Encoding switch
             {
                 FileTextEncoding.Utf8 => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
@@ -2648,14 +3117,19 @@ public sealed class TransactionalWorkspace : ITransactionalWorkspace
                 _ => (EncodingSource ?? Original)?.Encoding
                     ?? new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             };
+
+            // Encode normalized text and decide whether to retain an encoding mark.
             var content = encoding.GetBytes(normalizedText);
             var includePreamble = Content?.Encoding == FileTextEncoding.Utf8Bom
                 || (Content?.Encoding is null && (EncodingSource ?? Original)?.HasPreamble == true);
+
+            // Return encoded content directly when no encoding mark is required.
             if (!includePreamble)
             {
                 return content;
             }
 
+            // Add an encoding mark only when the descriptor or original requires it.
             var preamble = encoding.GetPreamble();
             return [.. preamble, .. content];
         }
@@ -2698,11 +3172,14 @@ public sealed class TransactionalWorkspaceCoordinator :
         WorkspaceResourceLimits? resourceLimits = null)
     {
         ArgumentNullException.ThrowIfNull(events);
+
+        // Require a positive baseline storage limit.
         if (maximumBaselineContentBytes <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(maximumBaselineContentBytes));
         }
 
+        // Retain coordinator services and validated resource limits.
         _events = events;
         _hooks = hooks;
         _resourceLimits = resourceLimits ?? new WorkspaceResourceLimits { MaximumBaselineContentBytes = maximumBaselineContentBytes };
@@ -2732,12 +3209,16 @@ public sealed class TransactionalWorkspaceCoordinator :
     /// <inheritdoc />
     public async Task<IAsyncDisposable> AcquireEditLeaseAsync(WorkspaceId workspaceId, CancellationToken cancellationToken = default)
     {
+        // Share edit admission by physical repository identity across workspaces.
         var workspace = GetWorkspace(workspaceId);
         var identity = RepositoryIdentity.Create(workspace.Isolation.RepositoryPath);
         var gate = _editGates.GetOrAdd(identity, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
+
+        // Recheck workspace ownership after waiting for edit admission.
         lock (_registrationGate)
         {
+            // Grant a lease only while the original workspace remains registered.
             if (_workspaces.TryGetValue(workspaceId, out var current) && ReferenceEquals(current, workspace))
             {
                 return new EditLease(gate);
@@ -2753,6 +3234,8 @@ public sealed class TransactionalWorkspaceCoordinator :
     public async Task ReleaseWorkspaceAsync(WorkspaceId workspaceId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Ignore release requests for an unregistered workspace.
         if (!_workspaces.TryGetValue(workspaceId, out var workspace))
         {
             return;
@@ -2761,10 +3244,14 @@ public sealed class TransactionalWorkspaceCoordinator :
         var identity = RepositoryIdentity.Create(workspace.Isolation.RepositoryPath);
         var gate = _editGates.GetOrAdd(identity, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
+
+        // Remove registration state before disposing the workspace.
         try
         {
+            // Remove only the workspace whose edit gate was acquired.
             lock (_registrationGate)
             {
+                // Preserve a replacement workspace registered while admission was pending.
                 if (!_workspaces.TryGetValue(workspaceId, out var current) || !ReferenceEquals(current, workspace))
                 {
                     return;
@@ -2776,6 +3263,8 @@ public sealed class TransactionalWorkspaceCoordinator :
 
             await workspace.DisposeAsync();
         }
+
+        // Release repository edit admission after workspace disposal.
         finally
         {
             gate.Release();
@@ -2786,6 +3275,8 @@ public sealed class TransactionalWorkspaceCoordinator :
     public async Task DiscardUnattemptedEditAsync(WorkspaceId workspaceId, MutationSetId mutationSetId, CancellationToken cancellationToken = default)
     {
         var workspace = (TransactionalWorkspace)GetWorkspace(workspaceId);
+
+        // Remove review ownership only after staging is discarded.
         if (await workspace.DiscardUnattemptedAsync(mutationSetId, cancellationToken))
         {
             _mutationWorkspaces.TryRemove(mutationSetId, out _);
@@ -2807,16 +3298,21 @@ public sealed class TransactionalWorkspaceCoordinator :
         IReadOnlyList<string> changedFiles,
         CancellationToken cancellationToken = default)
     {
+        // Promote through the registered workspace before updating review ownership.
         ArgumentNullException.ThrowIfNull(changedFiles);
         var workspace = (TransactionalWorkspace)GetWorkspace(workspaceId);
         var promoted = await workspace.PromoteBaselineAsync(changedFiles, cancellationToken);
+
+        // Remove invalidated review owners under the registration lock.
         lock (_registrationGate)
         {
+            // Reject promotion results from a workspace that was replaced.
             if (!_workspaces.TryGetValue(workspaceId, out var current) || !ReferenceEquals(current, workspace))
             {
                 throw new InvalidOperationException("The workspace changed while its baseline was being promoted.");
             }
 
+            // Remove review authority invalidated by the new baseline.
             foreach (var mutationSetId in promoted.Invalidated)
             {
                 _mutationWorkspaces.TryRemove(mutationSetId, out _);
@@ -2832,10 +3328,14 @@ public sealed class TransactionalWorkspaceCoordinator :
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // Stage through the existing workspace before running lifecycle policy.
         var workspace = (TransactionalWorkspace)GetWorkspace(command.MutationSet.WorkspaceId);
         var staged = await workspace.StageForCoordinatorAsync(
             command.MutationSet,
             cancellationToken);
+
+        // Run trusted lifecycle policy before registering review authority.
         if (_hooks is not null)
         {
             var hookDecision = await _hooks.InvokeAsync(
@@ -2851,6 +3351,8 @@ public sealed class TransactionalWorkspaceCoordinator :
                     ["diffLength"] = staged.Preview.UnifiedDiff.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 },
                 cancellationToken: cancellationToken);
+
+            // Discard a proposal blocked by trusted lifecycle policy.
             if (hookDecision.Decision == HookDecisionKind.Block)
             {
                 _ = await workspace.RollbackAsync(command.MutationSet.MutationSetId, cancellationToken);
@@ -2858,8 +3360,10 @@ public sealed class TransactionalWorkspaceCoordinator :
             }
         }
 
+        // Bind review ownership to the still-registered workspace.
         lock (_registrationGate)
         {
+            // Do not register review ownership for a replaced workspace.
             if (!_workspaces.TryGetValue(command.MutationSet.WorkspaceId, out var current) || !ReferenceEquals(current, workspace))
             {
                 throw new InvalidOperationException("The workspace changed while its mutation was being staged.");
@@ -2871,6 +3375,7 @@ public sealed class TransactionalWorkspaceCoordinator :
                 command.MutationSet.SessionId);
         }
 
+        // Publish review requests only for a conflict-free proposal.
         if (!staged.Conflicts.HasConflicts)
         {
             await TransactionalWorkspace.PublishReviewEventsAsync(
@@ -2924,6 +3429,8 @@ public sealed class TransactionalWorkspaceCoordinator :
     {
         var result = await GetOwnedWorkspace(command.SessionId, command.MutationSetId)
             .RollbackAsync(command.MutationSetId, cancellationToken);
+
+        // Release review ownership after rollback succeeds without conflicts.
         if (!result.Conflicts.HasConflicts)
         {
             _mutationWorkspaces.TryRemove(command.MutationSetId, out _);
@@ -2935,11 +3442,13 @@ public sealed class TransactionalWorkspaceCoordinator :
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        // Dispose each registered workspace before clearing ownership.
         foreach (var workspace in _workspaces.Values)
         {
             await workspace.DisposeAsync();
         }
 
+        // Clear workspace and review ownership after all disposals finish.
         _workspaces.Clear();
         _mutationWorkspaces.Clear();
     }
@@ -2978,6 +3487,7 @@ public sealed class TransactionalWorkspaceCoordinator :
         bool deferRecovery,
         CancellationToken cancellationToken)
     {
+        // Validate registration input and capture through ordinary workspace admission.
         ArgumentNullException.ThrowIfNull(baseline);
         cancellationToken.ThrowIfCancellationRequested();
         var workspace = await TransactionalWorkspace.CreateAsync(
@@ -2992,7 +3502,11 @@ public sealed class TransactionalWorkspaceCoordinator :
             capturedFiles: capturedFiles,
             deferRecovery: deferRecovery,
             cancellationToken: cancellationToken);
+
+        // Publish replacement state and invalidate prior review ownership together.
         TransactionalWorkspace? previous;
+
+        // Replace the workspace and invalidate old review owners under one lock.
         lock (_registrationGate)
         {
             _workspaces.TryGetValue(baseline.WorkspaceId, out previous);
@@ -3000,6 +3514,7 @@ public sealed class TransactionalWorkspaceCoordinator :
             RemoveMutationOwnersLocked(baseline.WorkspaceId);
         }
 
+        // Release the previous workspace after replacement state is visible.
         if (previous is not null)
         {
             await previous.DisposeAsync();
@@ -3008,6 +3523,7 @@ public sealed class TransactionalWorkspaceCoordinator :
 
     private void RemoveMutationOwnersLocked(WorkspaceId workspaceId)
     {
+        // Remove review owners associated with this workspace.
         foreach (var mutationSetId in _mutationWorkspaces
             .Where(item => item.Value.WorkspaceId == workspaceId)
             .Select(item => item.Key))
@@ -3028,11 +3544,13 @@ public sealed class TransactionalWorkspaceCoordinator :
 
     private MutationOwner GetMutationOwner(SessionId sessionId, MutationSetId mutationSetId)
     {
+        // Require a registered owner before checking session authority.
         if (!_mutationWorkspaces.TryGetValue(mutationSetId, out var owner))
         {
             throw new KeyNotFoundException($"Mutation set '{mutationSetId}' is not registered.");
         }
 
+        // Review authority belongs to the session that staged this set.
         if (sessionId == default || sessionId != owner.SessionId)
         {
             throw new UnauthorizedAccessException(

@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Logging;
 using Threadsmith.Core;
 
-/// <summary>Analyzes exact writer candidates through the existing compiler queue and promotes only verified inputs.</summary>
+/// <content>Analyzes exact writer candidates through the existing compiler queue and promotes only verified inputs.</content>
 public sealed partial class SemanticEngine
 {
     /// <summary>Optimization-only project admission bound; never narrows analysis scope.</summary>

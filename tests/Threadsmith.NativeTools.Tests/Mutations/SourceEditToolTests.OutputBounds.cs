@@ -16,6 +16,7 @@ public sealed partial class SourceEditToolTests
     [Fact]
     public async Task OversizedOriginalEvidenceFallsBackToTruncatedOutcome()
     {
+        // Arrange: exceed the retained evidence limit with repeated diagnostics.
         var diagnostic = new SourceEditDiagnostic("CS0246", new string('x', 1024), "Example.cs", 1, "Example", "net10.0", "introduced");
         var receipt = new SourceEditReceipt(Guid.NewGuid(), MutationSetId.New(), SourceEditStatus.Applied, ["Example.cs"], "Applied")
         {
@@ -24,11 +25,13 @@ public sealed partial class SourceEditToolTests
         var handler = new ReceiptHandler(receipt);
         var tool = new SourceEditTool(handler, TestPromptLoader.Instance);
 
+        // Act: project the receipt through the model-facing tool.
         var result = await tool.ExecuteAsync(
             new() { Rationale = "Rename", Mutations = [] },
             new(ToolInvocationId.New(), SessionId.New(), RunId.New(), new() { RepositoryPath = Path.GetTempPath(), RequestedBy = "model", WorkspaceId = WorkspaceId.New() }),
             TestContext.Current.CancellationToken);
 
+        // Assert: retain the disk outcome without oversized evidence.
         Assert.Equal(1, handler.Calls);
         Assert.Null(result.RetainedEvidenceContent);
         Assert.True(result.Value.OutputTruncated);
@@ -107,11 +110,15 @@ public sealed partial class SourceEditToolTests
         Assert.True(result.Value.OutputTruncated);
         Assert.Equal(status, result.Value.Status);
         Assert.Contains("Example.cs", result.Value.Detail, StringComparison.Ordinal);
+
+        // Check the shortened recovery instruction for a long name.
         if (oversizedName)
         {
             Assert.Contains("Read 'Source", result.Value.Detail, StringComparison.Ordinal);
             Assert.Contains("already present", result.Value.Detail, StringComparison.Ordinal);
         }
+
+        // Check the normal recovery instruction for the rejection type.
         else
         {
             var readInstruction = missingObservation ? "Read that file" : "Read the current contents";
@@ -141,6 +148,7 @@ public sealed partial class SourceEditToolTests
             staged,
             token =>
             {
+                // Check identity before any simulated publication.
                 token.ThrowIfCancellationRequested();
                 var endpoint = Assert.Single(staged.Endpoints);
                 TransactionalWorkspace.VerifyTargetIdentity(endpoint.RelativePath, endpoint.BeforeSha256, current, untouched);
@@ -187,8 +195,11 @@ public sealed partial class SourceEditToolTests
     [Fact]
     public async Task TooSmallLimitRejectsBeforeCallingWriter()
     {
+        // Arrange: prepare a handler that must not receive the edit.
         var handler = new ReceiptHandler(new(Guid.NewGuid(), MutationSetId.New(), SourceEditStatus.Applied, [], "Applied"));
         var tool = new SourceEditTool(handler, TestPromptLoader.Instance);
+
+        // Act and assert: reject an output limit below the minimum before writing.
         await Assert.ThrowsAsync<ToolArgumentValidationException>(() => tool.ExecuteAsync(
             new() { Rationale = "Rename", Mutations = [] },
             new(ToolInvocationId.New(), SessionId.New(), RunId.New(), new() { RepositoryPath = Path.GetTempPath(), RequestedBy = "model", WorkspaceId = WorkspaceId.New() }) { MaximumOutputBytes = 1023 },

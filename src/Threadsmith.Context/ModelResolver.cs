@@ -13,6 +13,8 @@ public sealed class InMemoryModelPreferenceSnapshotProvider : IModelPreferenceSn
     public void Replace(IEnumerable<ModelPreferenceHint> hints)
     {
         ArgumentNullException.ThrowIfNull(hints);
+
+        // Replace the hint set as one synchronized snapshot.
         lock (_gate)
         {
             _hints = hints.ToArray();
@@ -22,6 +24,7 @@ public sealed class InMemoryModelPreferenceSnapshotProvider : IModelPreferenceSn
     /// <inheritdoc />
     public IReadOnlyList<ModelPreferenceHint> Snapshot(WorkloadClass workloadClass)
     {
+        // Return a detached hint list in stable priority order.
         lock (_gate)
         {
             return _hints
@@ -63,6 +66,7 @@ public sealed class ModelResolver : IModelResolver
         ModelSelectionConstraints constraints,
         ModelProfileId? defaultModelProfileId = null)
     {
+        // Validate selection inputs and create the shared policy request.
         ArgumentNullException.ThrowIfNull(requiredCapabilities);
         ArgumentNullException.ThrowIfNull(constraints);
         var request = new ModelSelectionRequest
@@ -78,6 +82,7 @@ public sealed class ModelResolver : IModelResolver
         // Admit advisory hints only when no default is pinned and the requested profile is compatible.
         foreach (var hint in _hints.Snapshot(workloadClass))
         {
+            // A pinned default takes precedence over advisory hints.
             if (defaultModelProfileId is not null)
             {
                 ignored.Add(new ModelHintResolution(
@@ -87,7 +92,10 @@ public sealed class ModelResolver : IModelResolver
                 continue;
             }
 
+            // Resolve the hinted profile and record missing catalog entries.
             ModelProfile profile;
+
+            // Keep unknown hints out of the eligible set.
             try
             {
                 profile = _catalog.Get(hint.PreferredProfileId);
@@ -101,7 +109,10 @@ public sealed class ModelResolver : IModelResolver
                 continue;
             }
 
+            // Check the hinted profile against the request requirements.
             var negotiation = ModelCapabilityNegotiator.Negotiate(profile, request);
+
+            // Record incompatible hints without selecting them.
             if (!negotiation.IsCompatible)
             {
                 ignored.Add(new ModelHintResolution(
@@ -132,6 +143,8 @@ public sealed class ModelResolver : IModelResolver
                 hint.Source,
                 hint.PreferredProfileId,
                 "Ignored because a higher-precedence compatible choice won.")));
+
+        // Project the selected profile into host-owned resolution facts.
         var selectedProfile = _catalog.Get(selection.ProfileId);
         return new ModelResolution(
             selection.ProfileId,

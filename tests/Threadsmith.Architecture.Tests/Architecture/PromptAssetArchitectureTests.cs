@@ -199,6 +199,7 @@ public static partial class PromptAssetArchitectureTests
         Assert.Equal(constants.Length, sourceFiles.Length);
         Assert.Equal(constants.Length, sourceFiles.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count());
 
+        // Verify each declared asset and its exact token set.
         foreach (var definition in definitions)
         {
             var path = Path.Combine(
@@ -240,6 +241,8 @@ public static partial class PromptAssetArchitectureTests
         Assert.Equal(
             constants.Order(StringComparer.Ordinal),
             documented.Select(match => match.Groups[1].Value).Order(StringComparer.Ordinal));
+
+        // Verify the owner, deployment path, and tokens in each documentation row.
         foreach (var row in documented)
         {
             var definition = PromptAssetCatalog.Get(row.Groups[1].Value);
@@ -255,11 +258,14 @@ public static partial class PromptAssetArchitectureTests
             Assert.Equal(declaredTokens.Length == 0, row.Groups[4].Value == "None");
         }
 
+        // Verify the separate filename reference and its required and optional tokens.
         var referenceRows = File.ReadLines(Path.Combine(RepositoryRoot, "docs", "prompt-file-reference.md"))
             .Select(line => PromptReferenceRowRegex().Match(line))
             .Where(match => match.Success)
             .ToArray();
         Assert.Equal(constants.Order(StringComparer.Ordinal), referenceRows.Select(row => row.Groups[1].Value).Order(StringComparer.Ordinal));
+
+        // Compare each reference row with its required and optional token sets.
         foreach (var row in referenceRows)
         {
             var definition = PromptAssetCatalog.Get(row.Groups[1].Value);
@@ -281,9 +287,12 @@ public static partial class PromptAssetArchitectureTests
     [Fact]
     public static void GovernedPromptSinks_HaveNoMeaningfulDirectStringLiterals()
     {
+        // Arrange source scanning and track violations and used exclusions.
         var cancellationToken = TestContext.Current.CancellationToken;
         var violations = new List<string>();
         var usedExclusions = new HashSet<string>(StringComparer.Ordinal);
+
+        // Inspect each governed project source.
         foreach (var path in GovernedSourceProjects
             .Select(owner => Path.Combine(RepositoryRoot, "src", owner))
             .SelectMany(directory => SourceEncodingTests.EnumerateCSharpSources(directory, cancellationToken)))
@@ -291,13 +300,17 @@ public static partial class PromptAssetArchitectureTests
             var root = CSharpSyntaxTree.ParseText(
                 File.ReadAllText(path),
                 cancellationToken: cancellationToken).GetRoot(cancellationToken);
+
+            // Check direct and structured object-initializer sinks.
             foreach (var assignment in root.DescendantNodes().OfType<AssignmentExpressionSyntax>())
             {
+                // Skip assignments that do not name an initializer property.
                 if (assignment.Left is not IdentifierNameSyntax identifier)
                 {
                     continue;
                 }
 
+                // Classify the initializer property against the governed sink catalogs.
                 var objectCreation = assignment.Ancestors().OfType<ObjectCreationExpressionSyntax>().FirstOrDefault();
                 var typeName = objectCreation?.Type.ToString();
                 var isDirectSink = (identifier.Identifier.ValueText == "Description"
@@ -308,6 +321,8 @@ public static partial class PromptAssetArchitectureTests
                     || (typeName is not null
                         && GovernedStructuredTextProperties.TryGetValue(typeName, out var properties)
                         && properties.Contains(identifier.Identifier.ValueText));
+
+                // Report literal text in direct model-content fields.
                 if (isDirectSink && ContainsMeaningfulLiteral(assignment.Right, assignment))
                 {
                     AddViolationUnlessExcluded(
@@ -318,6 +333,7 @@ public static partial class PromptAssetArchitectureTests
                         usedExclusions);
                 }
 
+                // Check structured text with its separate literal rules.
                 if (isStructuredSink)
                 {
                     AddStructuredViolationUnlessExcluded(
@@ -329,8 +345,10 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Check host-context assignments through member access.
             foreach (var assignment in root.DescendantNodes().OfType<AssignmentExpressionSyntax>())
             {
+                // Check host-context text set through member access.
                 if (assignment.Left is MemberAccessExpressionSyntax member
                     && member.Name.Identifier.ValueText == "CurrentTurnHostContext")
                 {
@@ -343,10 +361,13 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Check governed property defaults as well as object initializers.
             foreach (var property in root.DescendantNodes().OfType<PropertyDeclarationSyntax>())
             {
                 var typeName = property.Ancestors().OfType<TypeDeclarationSyntax>()
                     .FirstOrDefault()?.Identifier.ValueText;
+
+                // Check defaults for governed structured text properties.
                 if (property.Initializer is not null
                     && typeName is not null
                     && GovernedStructuredTextProperties.TryGetValue(typeName, out var properties)
@@ -365,11 +386,14 @@ public static partial class PromptAssetArchitectureTests
             foreach (var creation in root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
             {
                 var typeName = creation.Type.ToString();
+
+                // Skip creations that have no constructor arguments.
                 if (creation.ArgumentList is not { } argumentList)
                 {
                     continue;
                 }
 
+                // Inspect each governed constructor argument.
                 foreach (var expression in EnumerateGovernedStructuredArguments(
                     typeName,
                     argumentList.Arguments))
@@ -383,14 +407,18 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Resolve target-typed creations before checking their arguments.
             foreach (var creation in root.DescendantNodes().OfType<ImplicitObjectCreationExpressionSyntax>())
             {
                 var typeName = GetImplicitObjectCreationTypeName(creation);
+
+                // Skip target-typed creations whose type is unknown.
                 if (typeName is null)
                 {
                     continue;
                 }
 
+                // Inspect each governed argument after type resolution.
                 foreach (var expression in EnumerateGovernedStructuredArguments(
                     typeName,
                     creation.ArgumentList.Arguments))
@@ -407,6 +435,7 @@ public static partial class PromptAssetArchitectureTests
             // Inspect message factories, prompt rendering, and model-visible builder calls.
             foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
+                // Resolve the method name from the invocation syntax.
                 var name = invocation.Expression switch
                 {
                     IdentifierNameSyntax direct => direct.Identifier.ValueText,
@@ -414,8 +443,11 @@ public static partial class PromptAssetArchitectureTests
                     _ => string.Empty,
                 };
                 var arguments = invocation.ArgumentList.Arguments;
+
+                // Validate fact markers before normal invocation checks.
                 if (IsStructuredFactMarker(invocation))
                 {
+                    // Reject misplaced markers or invalid marker content.
                     if (!IsWithinGovernedStructuredSink(invocation)
                         || arguments.Count != 1
                         || ContainsObviousModelDirectedAction(arguments[0].Expression))
@@ -426,7 +458,10 @@ public static partial class PromptAssetArchitectureTests
                     continue;
                 }
 
+                // Check direct factory content before structured builder values.
                 var governedContentArgument = GetGovernedContentArgument(name, arguments);
+
+                // Report literal text passed to governed factory content.
                 if (governedContentArgument is not null
                     && ContainsMeaningfulLiteral(governedContentArgument, invocation))
                 {
@@ -438,6 +473,7 @@ public static partial class PromptAssetArchitectureTests
                         usedExclusions);
                 }
 
+                // Check descriptions in tool-definition factories.
                 if (name == "Create"
                     && invocation.Expression.ToString().StartsWith(
                         "ToolDefinitionFactory.Create",
@@ -452,6 +488,7 @@ public static partial class PromptAssetArchitectureTests
                         usedExclusions);
                 }
 
+                // Check text added to omission collections.
                 if (name is "Add" or "AddRange"
                     && invocation.Expression is MemberAccessExpressionSyntax collectionAccess
                     && collectionAccess.Expression is IdentifierNameSyntax collectionIdentifier
@@ -460,6 +497,7 @@ public static partial class PromptAssetArchitectureTests
                         StringComparison.OrdinalIgnoreCase)
                     && arguments.Count > 0)
                 {
+                    // Inspect each value added to the omission collection.
                     foreach (var argument in arguments)
                     {
                         AddStructuredViolationUnlessExcluded(
@@ -471,17 +509,25 @@ public static partial class PromptAssetArchitectureTests
                     }
                 }
 
+                // Require catalog filenames and inspect rendered token values.
                 var promptFileArgument = GetPromptFileArgument(invocation, name, arguments);
+
+                // Check prompt filenames and render-token values when present.
                 if (promptFileArgument is not null)
                 {
+                    // Require a code-owned filename instead of prompt text.
                     if (ContainsMeaningfulLiteral(promptFileArgument, invocation))
                     {
                         AddViolation(violations, path, invocation);
                     }
 
+                    // Resolve any token-value argument for the same rendering call.
                     var promptTokensArgument = GetPromptTokensArgument(name, arguments);
+
+                    // Check token content when the call supplies tokens.
                     if (promptTokensArgument is not null)
                     {
+                        // Inspect each model-visible token value.
                         foreach (var tokenValue in EnumeratePromptRenderTokenValues(
                             promptTokensArgument,
                             invocation))
@@ -496,6 +542,7 @@ public static partial class PromptAssetArchitectureTests
                     }
                 }
 
+                // Check text appended by governed renderers and builders.
                 if (name is "Append" or "AppendLine"
                     && (IsGovernedRenderer(invocation) || IsGovernedModelTextBuilder(invocation))
                     && arguments.Count > 0)
@@ -508,9 +555,11 @@ public static partial class PromptAssetArchitectureTests
                         usedExclusions);
                 }
 
+                // Check values added by governed renderers.
                 if (name is "Add" or "AddRange"
                     && IsGovernedRenderer(invocation))
                 {
+                    // Inspect each value passed to the renderer collection.
                     foreach (var argument in arguments)
                     {
                         AddStructuredViolationUnlessExcluded(
@@ -526,6 +575,7 @@ public static partial class PromptAssetArchitectureTests
             // Inspect renderer results and tool-result fallback expressions.
             foreach (var returnStatement in root.DescendantNodes().OfType<ReturnStatementSyntax>())
             {
+                // Check returned expressions from governed renderers.
                 if (returnStatement.Expression is not null && IsGovernedRenderer(returnStatement))
                 {
                     AddRendererViolationUnlessExcluded(
@@ -537,8 +587,10 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Check expression-bodied renderer results.
             foreach (var arrowExpression in root.DescendantNodes().OfType<ArrowExpressionClauseSyntax>())
             {
+                // Apply renderer rules only to governed methods.
                 if (IsGovernedRenderer(arrowExpression))
                 {
                     AddRendererViolationUnlessExcluded(
@@ -550,10 +602,12 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Check fallback chains that can supply model-visible result text.
             foreach (var coalesceExpression in root.DescendantNodes()
                 .OfType<BinaryExpressionSyntax>()
                 .Where(expression => expression.IsKind(SyntaxKind.CoalesceExpression)))
             {
+                // Check fallback text that can reach a tool result.
                 if (IsToolResultFallbackChain(coalesceExpression)
                     && ContainsMeaningfulLiteral(coalesceExpression, coalesceExpression))
                 {
@@ -567,6 +621,7 @@ public static partial class PromptAssetArchitectureTests
             }
         }
 
+        // Assert that all inspected sinks use the governed prompt path.
         Assert.True(
             violations.Count == 0,
             "Governed prompt sinks contain direct meaningful literals:" + Environment.NewLine
@@ -583,6 +638,7 @@ public static partial class PromptAssetArchitectureTests
     [Fact]
     public static void StructuredFactMarker_IsLimitedToGovernedFactualFields()
     {
+        // Verify that a complete marked fact is allowed in a governed field.
         var markedFact = ParseObjectCreation(
             "new CodeExploreAvailability(Reason: ModelVisibleStructuredFact.Exact(\"The graph bound was reached.\"))");
         var markedFactInvocation = Assert.Single(
@@ -599,6 +655,7 @@ public static partial class PromptAssetArchitectureTests
                 markedFact,
                 traverseInvocationArguments: true)));
 
+        // Verify that the same unmarked fact remains a literal violation.
         var unmarkedFact = ParseObjectCreation(
             "new CodeExploreAvailability(Reason: \"The graph bound was reached.\")");
         Assert.NotEmpty(EnumerateGovernedStructuredArguments(
@@ -609,6 +666,7 @@ public static partial class PromptAssetArchitectureTests
                 unmarkedFact,
                 traverseInvocationArguments: true)));
 
+        // Verify that the marker cannot authorize model-directed actions.
         var markedAction = ParseObjectCreation(
             "new CodeExploreAvailability(Reason: ModelVisibleStructuredFact.Exact(\"Retry with a smaller graph bound.\"))");
         var markedActionInvocation = Assert.Single(
@@ -618,6 +676,7 @@ public static partial class PromptAssetArchitectureTests
         Assert.True(ContainsObviousModelDirectedAction(
             Assert.Single(markedActionInvocation.ArgumentList.Arguments).Expression));
 
+        // Verify that action wording also fails without a marker.
         var unmarkedAction = ParseObjectCreation(
             "new CodeExploreAvailability(Reason: \"Retry with a smaller graph bound.\")");
         Assert.NotEmpty(EnumerateGovernedStructuredArguments(
@@ -628,6 +687,7 @@ public static partial class PromptAssetArchitectureTests
                 unmarkedAction,
                 traverseInvocationArguments: true)));
 
+        // Reject markers outside a governed factual field.
         var markerInNonGovernedMember = ParseObjectCreation(
             "new CodeExploreAvailability(Available: ModelVisibleStructuredFact.Exact(\"not a governed field\"))");
         var nonGovernedInvocation = Assert.Single(
@@ -635,6 +695,7 @@ public static partial class PromptAssetArchitectureTests
             IsStructuredFactMarker);
         Assert.False(IsWithinGovernedStructuredSink(nonGovernedInvocation));
 
+        // Reject partial marking inside a larger text expression.
         var markerInConcatenation = ParseObjectCreation(
             "new CodeExploreAvailability(Reason: \"prefix \" + ModelVisibleStructuredFact.Exact(\"fact\"))");
         var concatenatedInvocation = Assert.Single(
@@ -642,6 +703,7 @@ public static partial class PromptAssetArchitectureTests
             IsStructuredFactMarker);
         Assert.False(IsWithinGovernedStructuredSink(concatenatedInvocation));
 
+        // Reject marking hidden inside an unrelated wrapper call.
         var nestedMarker = ParseObjectCreation(
             "new CodeExploreAvailability(Reason: Wrap(ModelVisibleStructuredFact.Exact(\"fact\")))");
         var nestedInvocation = Assert.Single(
@@ -668,6 +730,7 @@ public static partial class PromptAssetArchitectureTests
         SyntaxNode node,
         IReadOnlyList<string> literalFragments)
     {
+        // Record location, symbol, and escaped fragments for the failure message.
         var line = node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
         var symbol = GetContainingSymbol(node);
         violations.Add(
@@ -696,20 +759,27 @@ public static partial class PromptAssetArchitectureTests
         ExpressionSyntax expression,
         HashSet<string> usedExclusions)
     {
+        // Ignore expressions with no meaningful literal fragments.
         var literalFragments = GetMeaningfulLiteralFragments(expression, sink)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+
+        // Stop when the expression has no meaningful text.
         if (literalFragments.Length == 0)
         {
             return;
         }
 
+        // Apply declared exclusions before reporting the sink.
         var symbol = GetContainingSymbol(sink);
+
+        // Stop when every fragment has a declared exclusion.
         if (AreGovernedLiteralFragmentsExcluded(symbol, literalFragments, usedExclusions))
         {
             return;
         }
 
+        // Retain unexcluded fragments for the final assertion.
         AddViolation(violations, path, sink, literalFragments);
     }
 
@@ -720,18 +790,24 @@ public static partial class PromptAssetArchitectureTests
         ExpressionSyntax expression,
         HashSet<string> usedExclusions)
     {
+        // Include nested invocation arguments for structured text sinks.
         var literalFragments = GetMeaningfulLiteralFragments(
                 expression,
                 sink,
                 traverseInvocationArguments: true)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+
+        // Stop when the structured expression has no meaningful text.
         if (literalFragments.Length == 0)
         {
             return;
         }
 
+        // Report structured literals unless every fragment is excluded.
         var symbol = GetContainingSymbol(sink);
+
+        // Report any structured fragment without a declared exclusion.
         if (!AreGovernedLiteralFragmentsExcluded(symbol, literalFragments, usedExclusions))
         {
             AddViolation(violations, path, sink, literalFragments);
@@ -743,11 +819,15 @@ public static partial class PromptAssetArchitectureTests
         IReadOnlyList<string> literalFragments,
         HashSet<string> usedExclusions)
     {
+        // Require all fragments to match the containing symbol's exclusions.
         var areExcluded = symbol is not null
             && GovernedLiteralExclusions.TryGetValue(symbol, out var exclusions)
             && literalFragments.All(exclusions.Contains);
+
+        // Track used exclusions so stale entries fail the catalog check.
         if (areExcluded && symbol is not null)
         {
+            // Record each exclusion that matched the source.
             foreach (var fragment in literalFragments)
             {
                 _ = usedExclusions.Add(CreateExclusionKey(symbol, fragment));
@@ -773,18 +853,27 @@ public static partial class PromptAssetArchitectureTests
         HashSet<string>? visitedLocals = null,
         bool traverseInvocationArguments = false)
     {
+        // Follow supported text expressions without treating punctuation as prose.
         switch (expression)
         {
+            // Inspect string literals for prose.
             case LiteralExpressionSyntax literal when literal.IsKind(SyntaxKind.StringLiteralExpression):
+
+                // Ignore literals that contain only punctuation or digits.
                 if (literal.Token.ValueText.Any(char.IsLetter))
                 {
                     yield return literal.Token.ValueText;
                 }
 
                 yield break;
+
+            // Inspect static interpolation text without evaluating expressions.
             case InterpolatedStringExpressionSyntax interpolated:
+
+                // Inspect each static interpolation fragment.
                 foreach (var text in interpolated.Contents.OfType<InterpolatedStringTextSyntax>())
                 {
+                    // Keep only fragments that contain letters.
                     if (text.TextToken.ValueText.Any(char.IsLetter))
                     {
                         yield return text.TextToken.ValueText;
@@ -792,8 +881,12 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Follow both sides of concatenation and fallback expressions.
             case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.AddExpression)
                 || binary.IsKind(SyntaxKind.CoalesceExpression):
+
+                // Follow the left text operand.
                 foreach (var fragment in GetMeaningfulLiteralFragments(
                     binary.Left,
                     sink,
@@ -803,6 +896,7 @@ public static partial class PromptAssetArchitectureTests
                     yield return fragment;
                 }
 
+                // Follow the right text operand.
                 foreach (var fragment in GetMeaningfulLiteralFragments(
                     binary.Right,
                     sink,
@@ -813,7 +907,11 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Inspect either possible text result of a conditional.
             case ConditionalExpressionSyntax conditional:
+
+                // Inspect text from the true branch.
                 foreach (var fragment in GetMeaningfulLiteralFragments(
                     conditional.WhenTrue,
                     sink,
@@ -823,6 +921,7 @@ public static partial class PromptAssetArchitectureTests
                     yield return fragment;
                 }
 
+                // Inspect text from the false branch.
                 foreach (var fragment in GetMeaningfulLiteralFragments(
                     conditional.WhenFalse,
                     sink,
@@ -833,7 +932,11 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Unwrap parentheses before checking text.
             case ParenthesizedExpressionSyntax parenthesized:
+
+                // Inspect the enclosed expression.
                 foreach (var fragment in GetMeaningfulLiteralFragments(
                     parenthesized.Expression,
                     sink,
@@ -844,9 +947,14 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Inspect text within collection elements.
             case CollectionExpressionSyntax collection:
+
+                // Visit each expression element.
                 foreach (var item in collection.Elements.OfType<ExpressionElementSyntax>())
                 {
+                    // Follow literal text in this element.
                     foreach (var fragment in GetMeaningfulLiteralFragments(
                         item.Expression,
                         sink,
@@ -858,21 +966,29 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Follow content arguments with optional structured-argument traversal.
             case InvocationExpressionSyntax invocation:
                 var invocationName = GetInvocationName(invocation);
+
+                // Do not treat explicitly marked facts as direct literal text.
                 if (traverseInvocationArguments && IsStructuredFactMarker(invocation))
                 {
                     yield break;
                 }
 
+                // Resolve the content-bearing argument before considering wider traversal.
                 var contentArgument = GetGovernedContentArgument(
                     invocationName,
                     invocation.ArgumentList.Arguments);
                 contentArgument ??= invocationName == "PrefixLegacySection"
                     ? invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression
                     : null;
+
+                // Follow the known model-content argument when present.
                 if (contentArgument is not null)
                 {
+                    // Inspect literal text in the content argument.
                     foreach (var fragment in GetMeaningfulLiteralFragments(
                         contentArgument,
                         sink,
@@ -883,10 +999,13 @@ public static partial class PromptAssetArchitectureTests
                     }
                 }
 
+                // Traverse all arguments only when structured-text rules require it.
                 if (contentArgument is null && traverseInvocationArguments)
                 {
+                    // Visit each possible structured text argument.
                     foreach (var argument in invocation.ArgumentList.Arguments)
                     {
+                        // Follow literal text within the argument.
                         foreach (var fragment in GetMeaningfulLiteralFragments(
                             argument.Expression,
                             sink,
@@ -899,17 +1018,26 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Resolve local names to their earlier text expressions.
             case IdentifierNameSyntax identifier:
+
                 // Follow local initializers without revisiting the same identifier.
                 visitedLocals ??= new HashSet<string>(StringComparer.Ordinal);
+
+                // Stop if this local name was already inspected.
                 if (!visitedLocals.Add(identifier.Identifier.ValueText))
                 {
                     yield break;
                 }
 
+                // Find the earlier value for this local name.
                 var initializer = FindLocalInitializer(identifier, sink);
+
+                // Follow the value only when an initializer exists.
                 if (initializer is not null)
                 {
+                    // Inspect literal text in the local initializer.
                     foreach (var fragment in GetMeaningfulLiteralFragments(
                         initializer,
                         sink,
@@ -926,12 +1054,16 @@ public static partial class PromptAssetArchitectureTests
 
     private static ExpressionSyntax? FindLocalInitializer(IdentifierNameSyntax identifier, SyntaxNode sink)
     {
+        // Limit local lookup to the containing method.
         var method = sink.AncestorsAndSelf().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+
+        // Stop when there is no containing method for local lookup.
         if (method is null)
         {
             return null;
         }
 
+        // Select the nearest earlier initializer with the same local name.
         return method.DescendantNodes()
             .OfType<VariableDeclaratorSyntax>()
             .Where(variable => variable.SpanStart < identifier.SpanStart
@@ -946,39 +1078,57 @@ public static partial class PromptAssetArchitectureTests
         SyntaxNode sink,
         HashSet<string>? visitedLocals = null)
     {
+        // Unwrap supported token containers without inspecting dictionary keys.
         switch (expression)
         {
+            // Read token values from an explicit object initializer.
             case ObjectCreationExpressionSyntax { Initializer: { } objectInitializer }:
+
+                // Follow each value in the initializer.
                 foreach (var value in EnumeratePromptRenderTokenValues(objectInitializer, sink, visitedLocals))
                 {
                     yield return value;
                 }
 
                 yield break;
+
+            // Read token values from a target-typed initializer.
             case ImplicitObjectCreationExpressionSyntax { Initializer: { } implicitObjectInitializer }:
+
+                // Follow each value in the initializer.
                 foreach (var value in EnumeratePromptRenderTokenValues(implicitObjectInitializer, sink, visitedLocals))
                 {
                     yield return value;
                 }
 
                 yield break;
+
+            // Dictionary element initializers store values after their keys.
             case InitializerExpressionSyntax complexInitializer
                 when complexInitializer.IsKind(SyntaxKind.ComplexElementInitializerExpression):
+
+                // Skip the dictionary key and return only values.
                 foreach (var value in complexInitializer.Expressions.Skip(1))
                 {
                     yield return value;
                 }
 
                 yield break;
+
+            // Follow assigned values and nested initializer elements.
             case InitializerExpressionSyntax generalInitializer:
+
+                // Visit each nested initializer item.
                 foreach (var item in generalInitializer.Expressions)
                 {
+                    // Return the assigned value without inspecting the key.
                     if (item is AssignmentExpressionSyntax assignment)
                     {
                         yield return assignment.Right;
                         continue;
                     }
 
+                    // Follow nested initializer items.
                     foreach (var value in EnumeratePromptRenderTokenValues(item, sink, visitedLocals))
                     {
                         yield return value;
@@ -986,9 +1136,14 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Unwrap the token factory before following tuple values.
             case InvocationExpressionSyntax invocation when GetInvocationName(invocation) == "Tokens":
+
+                // Visit each token-factory argument.
                 foreach (var argument in invocation.ArgumentList.Arguments)
                 {
+                    // Unwrap token values inside the argument.
                     foreach (var value in EnumeratePromptRenderTokenValues(
                         argument.Expression,
                         sink,
@@ -999,12 +1154,19 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Return the value slot of a token tuple.
             case TupleExpressionSyntax tuple when tuple.Arguments.Count >= 2:
                 yield return tuple.Arguments[1].Expression;
                 yield break;
+
+            // Read token values from collection expressions.
             case CollectionExpressionSyntax collection:
+
+                // Visit each expression element.
                 foreach (var item in collection.Elements.OfType<ExpressionElementSyntax>())
                 {
+                    // Follow token values in the element.
                     foreach (var value in EnumeratePromptRenderTokenValues(
                         item.Expression,
                         sink,
@@ -1015,21 +1177,33 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Read token values from an explicit array initializer.
             case ArrayCreationExpressionSyntax { Initializer: { } arrayInitializer }:
+
+                // Follow each array token value.
                 foreach (var value in EnumeratePromptRenderTokenValues(arrayInitializer, sink, visitedLocals))
                 {
                     yield return value;
                 }
 
                 yield break;
+
+            // Read token values from an implicit array initializer.
             case ImplicitArrayCreationExpressionSyntax { Initializer: { } implicitArrayInitializer }:
+
+                // Follow each array token value.
                 foreach (var value in EnumeratePromptRenderTokenValues(implicitArrayInitializer, sink, visitedLocals))
                 {
                     yield return value;
                 }
 
                 yield break;
+
+            // Unwrap parentheses around token containers.
             case ParenthesizedExpressionSyntax parenthesized:
+
+                // Inspect the enclosed token expression.
                 foreach (var value in EnumeratePromptRenderTokenValues(
                     parenthesized.Expression,
                     sink,
@@ -1039,16 +1213,24 @@ public static partial class PromptAssetArchitectureTests
                 }
 
                 yield break;
+
+            // Follow each local initializer once to prevent recursive cycles.
             case IdentifierNameSyntax identifier:
                 visitedLocals ??= new HashSet<string>(StringComparer.Ordinal);
+
+                // Stop if this token local was already inspected.
                 if (!visitedLocals.Add(identifier.Identifier.ValueText))
                 {
                     yield break;
                 }
 
+                // Find the earlier value for this token local.
                 var initializer = FindLocalInitializer(identifier, sink);
+
+                // Follow token values only when the local has an initializer.
                 if (initializer is not null)
                 {
+                    // Inspect values in the local token container.
                     foreach (var value in EnumeratePromptRenderTokenValues(initializer, sink, visitedLocals))
                     {
                         yield return value;
@@ -1063,6 +1245,7 @@ public static partial class PromptAssetArchitectureTests
         string invocationName,
         SeparatedSyntaxList<ArgumentSyntax> arguments)
     {
+        // Resolve positional content contracts for known message factories.
         var ordinal = invocationName switch
         {
             "CreateDeveloperCorrectionMessage" or "CreateMessage" or "CreateTextMessage"
@@ -1071,11 +1254,14 @@ public static partial class PromptAssetArchitectureTests
             "CreateJsonContentPart" or "CreateTextContentPart" => 0,
             _ => -1,
         };
+
+        // Ignore factories without a governed content position.
         if (ordinal < 0)
         {
             return null;
         }
 
+        // Prefer an explicit content argument over its positional slot.
         var named = arguments.FirstOrDefault(argument =>
             argument.NameColon?.Name.Identifier.ValueText == "content");
         return named?.Expression ?? (arguments.Count > ordinal ? arguments[ordinal].Expression : null);
@@ -1085,10 +1271,13 @@ public static partial class PromptAssetArchitectureTests
         string typeName,
         SeparatedSyntaxList<ArgumentSyntax> arguments)
     {
+        // Resolve named structured-text arguments from the property catalog.
         if (GovernedStructuredTextProperties.TryGetValue(typeName, out var properties))
         {
+            // Visit each named constructor argument.
             foreach (var argument in arguments.Where(argument => argument.NameColon is not null))
             {
+                // Return only governed structured text fields.
                 if (properties.Contains(argument.NameColon!.Name.Identifier.ValueText))
                 {
                     yield return argument.Expression;
@@ -1096,14 +1285,18 @@ public static partial class PromptAssetArchitectureTests
             }
         }
 
+        // Inspect positional slots only when the type has an ordinal contract.
         if (!GovernedStructuredTextOrdinals.TryGetValue(typeName, out var ordinals))
         {
             yield break;
         }
 
+        // Named arguments were handled above and must not be counted again.
         foreach (var ordinal in ordinals.Where(index => arguments.Count > index))
         {
             var argument = arguments[ordinal];
+
+            // Return positional arguments that were not handled as named fields.
             if (argument.NameColon is null)
             {
                 yield return argument.Expression;
@@ -1113,6 +1306,7 @@ public static partial class PromptAssetArchitectureTests
 
     private static string? GetImplicitObjectCreationTypeName(ImplicitObjectCreationExpressionSyntax creation)
     {
+        // Use the explicit variable type for declaration-based target typing.
         if (creation.Parent is EqualsValueClauseSyntax
             {
                 Parent: VariableDeclaratorSyntax
@@ -1124,8 +1318,11 @@ public static partial class PromptAssetArchitectureTests
             return declaration.Type.ToString();
         }
 
+        // Otherwise infer the type from the containing method return.
         var methodReturnType = creation.Ancestors().OfType<MethodDeclarationSyntax>()
             .FirstOrDefault()?.ReturnType;
+
+        // Resolve a direct return type or its single generic argument.
         return methodReturnType switch
         {
             GenericNameSyntax generic when generic.TypeArgumentList.Arguments.Count == 1 =>
@@ -1145,8 +1342,10 @@ public static partial class PromptAssetArchitectureTests
 
     private static bool IsWithinGovernedStructuredSink(InvocationExpressionSyntax marker)
     {
+        // Accept only a complete fact value at a recognized structured sink.
         foreach (var ancestor in marker.Ancestors())
         {
+            // Accept complete facts in omission-collection calls.
             if (ancestor is InvocationExpressionSyntax invocation
                 && GetInvocationName(invocation) is "Add" or "AddRange"
                 && invocation.Expression is MemberAccessExpressionSyntax collectionAccess
@@ -1160,6 +1359,7 @@ public static partial class PromptAssetArchitectureTests
                 return true;
             }
 
+            // Check explicit and target-typed constructor argument contracts.
             if (ancestor is ObjectCreationExpressionSyntax creation
                 && creation.ArgumentList is { } argumentList
                 && EnumerateGovernedStructuredArguments(
@@ -1170,6 +1370,7 @@ public static partial class PromptAssetArchitectureTests
                 return true;
             }
 
+            // Accept complete facts in target-typed constructor fields.
             if (ancestor is ImplicitObjectCreationExpressionSyntax implicitCreation
                 && GetImplicitObjectCreationTypeName(implicitCreation) is { } implicitType
                 && EnumerateGovernedStructuredArguments(
@@ -1180,14 +1381,18 @@ public static partial class PromptAssetArchitectureTests
                 return true;
             }
 
+            // Resolve governed properties without accepting partial marking.
             if (ancestor is AssignmentExpressionSyntax assignment)
             {
+                // Resolve the property name from the assignment target.
                 var propertyName = assignment.Left switch
                 {
                     IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
                     MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
                     _ => null,
                 };
+
+                // Require a complete fact in a recognized property.
                 if (propertyName == "CurrentTurnHostContext"
                     || (propertyName is not null
                         && assignment.Ancestors().OfType<ObjectCreationExpressionSyntax>()
@@ -1201,6 +1406,7 @@ public static partial class PromptAssetArchitectureTests
                 }
             }
 
+            // Do not let a marker escape its containing method.
             if (ancestor is MethodDeclarationSyntax)
             {
                 break;
@@ -1214,11 +1420,13 @@ public static partial class PromptAssetArchitectureTests
         ExpressionSyntax expression,
         InvocationExpressionSyntax marker)
     {
+        // Accept the exact marker before unwrapping supported containers.
         if (ReferenceEquals(expression, marker))
         {
             return true;
         }
 
+        // Follow complete branch and collection values, not arbitrary nested calls.
         return expression switch
         {
             ParenthesizedExpressionSyntax parenthesized =>
@@ -1240,9 +1448,12 @@ public static partial class PromptAssetArchitectureTests
 
     private static bool ContainsObviousModelDirectedAction(ExpressionSyntax expression)
     {
+        // Normalize meaningful fragments before checking directive wording.
         var fragments = GetMeaningfulLiteralFragments(expression, expression)
             .Select(fragment => fragment.Trim())
             .ToArray();
+
+        // Reject obvious model actions even inside a fact marker.
         return fragments.Any(fragment =>
             fragment.StartsWith("Retry ", StringComparison.OrdinalIgnoreCase)
             || fragment.StartsWith("Use ", StringComparison.OrdinalIgnoreCase)
@@ -1267,6 +1478,7 @@ public static partial class PromptAssetArchitectureTests
         string invocationName,
         SeparatedSyntaxList<ArgumentSyntax> arguments)
     {
+        // Recognize direct prompt-loader calls first.
         if (invocationName is "Get" or "Render"
             && invocation.Expression is MemberAccessExpressionSyntax loaderAccess
             && loaderAccess.Expression.ToString().Contains("prompt", StringComparison.OrdinalIgnoreCase))
@@ -1274,6 +1486,7 @@ public static partial class PromptAssetArchitectureTests
             return arguments.FirstOrDefault()?.Expression;
         }
 
+        // Resolve filename slots for the remaining known helpers.
         var ordinal = invocationName switch
         {
             "GetPromptValue" or "RenderPrompt" => 0,
@@ -1290,6 +1503,7 @@ public static partial class PromptAssetArchitectureTests
         string invocationName,
         SeparatedSyntaxList<ArgumentSyntax> arguments)
     {
+        // Resolve the token position for each rendering helper.
         var ordinal = invocationName switch
         {
             "Render" or "RenderPrompt" => 1,
@@ -1303,6 +1517,7 @@ public static partial class PromptAssetArchitectureTests
 
     private static string GetInvocationName(InvocationExpressionSyntax invocation)
     {
+        // Resolve direct names and member-access method names.
         return invocation.Expression switch
         {
             IdentifierNameSyntax direct => direct.Identifier.ValueText,
@@ -1325,6 +1540,7 @@ public static partial class PromptAssetArchitectureTests
 
     private static bool IsToolResultFallbackChain(BinaryExpressionSyntax expression)
     {
+        // Identify the complete model-result fallback chain by its member names.
         var memberNames = expression.DescendantNodesAndSelf()
             .OfType<MemberAccessExpressionSyntax>()
             .Select(access => access.Name.Identifier.ValueText)

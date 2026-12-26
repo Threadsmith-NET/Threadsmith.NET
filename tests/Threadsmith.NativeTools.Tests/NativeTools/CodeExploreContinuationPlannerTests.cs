@@ -361,6 +361,7 @@ public sealed class CodeExploreContinuationPlannerTests
 
     private static CodeExploreContinuationTarget Exact(int startLine, int endLine, string reason = "Omitted source.")
     {
+        // Create an exact retry with the shared path and snapshot identity.
         return new CodeExploreContinuationTarget(
             CodeExploreAnchorKind.Path,
             _path,

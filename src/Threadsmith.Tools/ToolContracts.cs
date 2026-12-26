@@ -754,6 +754,7 @@ public sealed record ToolExecutionContext(
     /// <summary>Consumes the exact execution grant issued by the pipeline for this tool and input.</summary>
     public IReadOnlySet<string>? TakeSecretReferences(ITool tool, object input)
     {
+        // Consume the grant only for the exact tool and input pair.
         if (_admissions.TryGetValue(this, out var admission)
             && ReferenceEquals(tool, admission.Tool) && ReferenceEquals(input, admission.Input)
             && _admissions.Remove(this))
@@ -787,6 +788,7 @@ public sealed record ToolExecutionContext(
     /// <summary>Returns the remaining shared execution budget without restarting its clock.</summary>
     public TimeSpan GetRemainingExecutionTimeout(TimeSpan fallback)
     {
+        // Prefer the live active-time budget over an absolute deadline.
         if (ActiveBudget is { } budget)
         {
             var allowance = budget.Remaining;
@@ -794,11 +796,13 @@ public sealed record ToolExecutionContext(
                 ? allowance : throw new TimeoutException("The tool execution deadline expired.");
         }
 
+        // Use the configured fallback when no absolute deadline exists.
         if (ExecutionDeadline is not { } deadline)
         {
             return ExecutionTimeout ?? fallback;
         }
 
+        // Reject an expired deadline rather than restarting the timeout.
         var remaining = deadline - TimeProvider.GetUtcNow();
         return remaining > TimeSpan.Zero ? remaining : throw new TimeoutException("The tool execution deadline expired.");
     }
@@ -920,18 +924,26 @@ public abstract class Tool<TInput, TOutput> : ITool
     public object DeserializeInput(string argumentsJson)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(argumentsJson);
+
+        // Bind normalized JSON and validate host-owned input constraints.
         try
         {
+            // Normalize optional nulls before typed input binding.
             argumentsJson = ModelJsonCleanup.Clean(argumentsJson);
             var normalizedArgumentsJson = NormalizeOptionalNullArguments(argumentsJson);
             var input = JsonSerializer.Deserialize<TInput>(normalizedArgumentsJson, _jsonOptions)
                 ?? throw new ToolArgumentValidationException("Tool arguments were empty.");
+
+            // Check concept hints before tool-specific validation.
             if (input is IConceptToolInput conceptInput)
             {
+                // Validate hints before the tool consumes them.
                 try
                 {
                     _ = MemoryConcepts.Normalize(conceptInput.Concepts);
                 }
+
+                // Return correction guidance for invalid concept hints.
                 catch (ArgumentException exception)
                 {
                     throw new ToolArgumentValidationException(
@@ -940,19 +952,26 @@ public abstract class Tool<TInput, TOutput> : ITool
                 }
             }
 
+            // Admit only inputs that satisfy the tool contract.
             ValidateInput(input);
             return input;
         }
+
+        // Preserve errors already classified as input failures.
         catch (ToolArgumentValidationException)
         {
             throw;
         }
+
+        // Report malformed JSON through the schema correction path.
         catch (JsonException exception)
         {
             throw new ToolArgumentValidationException(
                 CreateSchemaMismatchMessage(exception, argumentsJson),
                 exception);
         }
+
+        // Convert remaining input constraint errors to validation failures.
         catch (ArgumentException exception)
         {
             throw new ToolArgumentValidationException(
@@ -1004,6 +1023,8 @@ public abstract class Tool<TInput, TOutput> : ITool
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(context);
+
+        // Derive path and repository claims from the declared side effect.
         var accessMode = Definition.SideEffect switch
         {
             ToolSideEffect.ReadOnly => ToolAccessMode.Read,
@@ -1020,6 +1041,8 @@ public abstract class Tool<TInput, TOutput> : ITool
             ToolResourceKind.Repository,
             Path.GetFullPath(context.RepositoryPath),
             accessMode));
+
+        // Include semantic workspace and process capacity when required.
         if (Definition.Category == ToolCategory.SemanticSearch && context.WorkspaceId is { } workspaceId)
         {
             claims.Add(new ToolResourceClaim(
@@ -1028,6 +1051,7 @@ public abstract class Tool<TInput, TOutput> : ITool
                 accessMode));
         }
 
+        // Reserve process capacity for executable tool requests.
         if (GetExecutable((TInput)input, context) is not null)
         {
             claims.Add(new ToolResourceClaim(ToolResourceKind.ProcessPool, "host", ToolAccessMode.Execute));
@@ -1131,11 +1155,13 @@ public abstract class Tool<TInput, TOutput> : ITool
 
     private static ToolExecutionEnvelope CreateEnvelope(ToolExecution<TOutput> result)
     {
+        // Reject missing output before creating the dynamic result.
         if (result.Value is null)
         {
             throw new InvalidOperationException("A tool returned a null output value.");
         }
 
+        // Transfer typed output into the host-owned execution envelope.
         return new ToolExecutionEnvelope(
             result.Value,
             result.Sources,
@@ -1152,23 +1178,31 @@ public abstract class Tool<TInput, TOutput> : ITool
 
     private string NormalizeOptionalNullArguments(string argumentsJson)
     {
+        // Avoid parsing when no null argument can be present.
         if (!argumentsJson.Contains("null", StringComparison.Ordinal))
         {
             return argumentsJson;
         }
 
+        // Inspect argument and schema objects only when null values may need removal.
         var argumentsNode = JsonNode.Parse(argumentsJson, nodeOptions: _jsonNodeOptions);
+
+        // Leave non-object input for typed schema validation.
         if (argumentsNode is not JsonObject argumentsObject)
         {
             return argumentsJson;
         }
 
+        // Read the declared schema before removing optional nulls.
         var schemaNode = JsonNode.Parse(Definition.InputSchema.JsonSchema, nodeOptions: _jsonNodeOptions);
+
+        // Keep arguments unchanged when no object schema is available.
         if (schemaNode is not JsonObject schemaObject)
         {
             return argumentsJson;
         }
 
+        // Serialize only when schema-driven normalization changed the arguments.
         var definitions = schemaObject["$defs"] as JsonObject;
         return RemoveOptionalNulls(argumentsObject, schemaObject, definitions)
             ? argumentsObject.ToJsonString()
@@ -1180,7 +1214,10 @@ public abstract class Tool<TInput, TOutput> : ITool
         JsonObject schemaObject,
         JsonObject? definitions)
     {
+        // Resolve local references before inspecting property declarations.
         var effectiveSchema = ResolveSchema(schemaObject, definitions) ?? schemaObject;
+
+        // Stop when the schema has no declared object properties.
         if (effectiveSchema["properties"] is not JsonObject properties)
         {
             return false;
@@ -1189,16 +1226,22 @@ public abstract class Tool<TInput, TOutput> : ITool
         // Remove only optional nulls rejected by their schema, then recurse into declared nested shapes.
         var required = ReadRequiredProperties(effectiveSchema);
         var changed = false;
+
+        // Check a copy so optional entries can be removed safely.
         foreach (var property in valueObject.ToArray())
         {
             var propertySchema = FindPropertySchema(properties, property.Key, definitions);
+
+            // Leave undeclared properties for typed validation.
             if (propertySchema is null)
             {
                 continue;
             }
 
+            // Remove only optional null properties that reject null.
             if (property.Value is null)
             {
+                // Keep required properties and explicit nullable values.
                 if (!required.Contains(property.Key) && !SchemaAllowsNull(propertySchema))
                 {
                     _ = valueObject.Remove(property.Key);
@@ -1208,11 +1251,16 @@ public abstract class Tool<TInput, TOutput> : ITool
                 continue;
             }
 
+            // Apply the same null rules to declared nested objects and arrays.
             var nestedSchema = ResolveSchema(propertySchema, definitions) ?? propertySchema;
+
+            // Normalize declared child objects with the same rules.
             if (property.Value is JsonObject nestedObject)
             {
                 changed |= RemoveOptionalNulls(nestedObject, nestedSchema, definitions);
             }
+
+            // Normalize child arrays when their item schema is known.
             else if (property.Value is JsonArray nestedArray
                 && TryGetArrayItemSchema(nestedSchema, definitions) is { } itemSchema)
             {
@@ -1228,13 +1276,19 @@ public abstract class Tool<TInput, TOutput> : ITool
         JsonObject itemSchema,
         JsonObject? definitions)
     {
+        // Visit nested containers without removing array positions.
         var changed = false;
+
+        // Keep array positions while normalizing nested containers.
         foreach (var item in array)
         {
+            // Apply object property rules to each object item.
             if (item is JsonObject itemObject)
             {
                 changed |= RemoveOptionalNulls(itemObject, itemSchema, definitions);
             }
+
+            // Recurse into nested arrays with a declared item shape.
             else if (item is JsonArray nestedArray
                 && TryGetArrayItemSchema(itemSchema, definitions) is { } nestedItemSchema)
             {
@@ -1250,8 +1304,10 @@ public abstract class Tool<TInput, TOutput> : ITool
         string propertyName,
         JsonObject? definitions)
     {
+        // Match declared property names using the input binding case rules.
         foreach (var property in properties)
         {
+            // Return the schema for the matching declared name.
             if (string.Equals(property.Key, propertyName, StringComparison.OrdinalIgnoreCase)
                 && property.Value is JsonObject schema)
             {
@@ -1272,6 +1328,7 @@ public abstract class Tool<TInput, TOutput> : ITool
 
     private static JsonObject? ResolveSchema(JsonObject schema, JsonObject? definitions)
     {
+        // Resolve only valid references into local definitions.
         if (definitions is null
             || schema["$ref"] is not JsonValue refValue
             || !refValue.TryGetValue<string>(out var reference)
@@ -1281,6 +1338,7 @@ public abstract class Tool<TInput, TOutput> : ITool
             return null;
         }
 
+        // Resolve only local schema definitions.
         var name = reference["#/$defs/".Length..];
         return definitions.TryGetPropertyValue(name, out var definition)
             && definition is JsonObject definitionObject
@@ -1290,14 +1348,19 @@ public abstract class Tool<TInput, TOutput> : ITool
 
     private static HashSet<string> ReadRequiredProperties(JsonObject schema)
     {
+        // Start with no required properties until the schema declares them.
         var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Return the empty set when no required list is declared.
         if (schema["required"] is not JsonArray requiredArray)
         {
             return required;
         }
 
+        // Retain valid required-property names with case-insensitive lookup.
         foreach (var item in requiredArray)
         {
+            // Ignore invalid entries in the required-property list.
             if (item is JsonValue value && value.TryGetValue<string>(out var name) && !string.IsNullOrWhiteSpace(name))
             {
                 required.Add(name);
@@ -1309,6 +1372,7 @@ public abstract class Tool<TInput, TOutput> : ITool
 
     private static bool SchemaAllowsNull(JsonObject schema)
     {
+        // Check direct null declarations before union and enum forms.
         if (schema["type"] is JsonValue typeValue
             && typeValue.TryGetValue<string>(out var typeName)
             && string.Equals(typeName, "null", StringComparison.Ordinal))
@@ -1316,6 +1380,7 @@ public abstract class Tool<TInput, TOutput> : ITool
             return true;
         }
 
+        // Accept null as one member of a type union.
         if (schema["type"] is JsonArray typeArray
             && typeArray.Any(item => item is JsonValue value
                 && value.TryGetValue<string>(out var arrayType)
@@ -1324,6 +1389,7 @@ public abstract class Tool<TInput, TOutput> : ITool
             return true;
         }
 
+        // Check the remaining enum and anyOf representations.
         if (schema["enum"] is JsonArray enumArray && enumArray.Any(static item => item is null))
         {
             return true;
@@ -1338,16 +1404,21 @@ public abstract class Tool<TInput, TOutput> : ITool
 
     private static string? BoundJsonPath(string? path)
     {
+        // Omit missing schema paths from model-visible errors.
         if (string.IsNullOrWhiteSpace(path))
         {
             return null;
         }
 
+        // Bound and neutralize the path before using it in an error message.
         var maximumContentCharacters = MaximumSchemaPathCharacters - TruncationSuffix.Length;
         var builder = new StringBuilder(Math.Min(path.Length, maximumContentCharacters));
         var truncated = false;
+
+        // Copy a bounded path without whitespace or control characters.
         foreach (var character in path)
         {
+            // Stop before consuming space reserved for the truncation mark.
             if (builder.Length == maximumContentCharacters)
             {
                 truncated = true;
@@ -1357,7 +1428,10 @@ public abstract class Tool<TInput, TOutput> : ITool
             builder.Append(char.IsWhiteSpace(character) || char.IsControl(character) ? ' ' : character);
         }
 
+        // Suppress empty paths and mark any truncation.
         var result = builder.ToString().Trim();
+
+        // Suppress paths that contain no visible text.
         if (result.Length == 0)
         {
             return null;

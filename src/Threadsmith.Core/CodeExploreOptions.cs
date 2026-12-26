@@ -235,6 +235,7 @@ public sealed record CodeExploreOptions
     /// <summary>Validates and resolves zero caps to the representable unbounded sentinel once at composition.</summary>
     public CodeExploreOptions Resolve()
     {
+        // Validate the configured operational limits before resolving disabled caps.
         ArgumentNullException.ThrowIfNull(Limits);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumCurrentSourceFileBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumCodeExploreCatalogEntries);
@@ -291,6 +292,8 @@ public sealed record CodeExploreOptions
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumMetadataReservationCharacters);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumPrefixKeysPerTerm);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumFuzzyNames);
+
+        // Validate request limits independently of presentation limits.
         ArgumentOutOfRangeException.ThrowIfNegative(Limits.MaximumAnchors);
         ArgumentOutOfRangeException.ThrowIfNegative(Limits.MaximumAlternatives);
         ArgumentOutOfRangeException.ThrowIfNegative(Limits.MaximumFiles);
@@ -310,11 +313,15 @@ public sealed record CodeExploreOptions
         ArgumentOutOfRangeException.ThrowIfNegative(Limits.MaximumAssociatedArtifactBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(Limits.MaximumAssociatedArtifactNameMatches);
         ArgumentOutOfRangeException.ThrowIfNegative(Limits.TimeoutMilliseconds);
+
+        // Require a complete set of adaptive tiers.
         ArgumentNullException.ThrowIfNull(Tiny);
         ArgumentNullException.ThrowIfNull(Small);
         ArgumentNullException.ThrowIfNull(Medium);
         ArgumentNullException.ThrowIfNull(Large);
         ArgumentNullException.ThrowIfNull(VeryLarge);
+
+        // Resolve disabled operational caps without changing the configured snapshot.
         return this with
         {
             MaximumCurrentSourceFileBytes = Cap(MaximumCurrentSourceFileBytes, EnforceOperationalLimits),
@@ -404,10 +411,15 @@ public sealed record CodeExploreOptions
     /// <summary>Combines normalized caller allowances with this resolved administrative snapshot while preserving adaptive origin.</summary>
     public CodeExploreRequest ResolveRequest(CodeExploreRequest request)
     {
+        // Validate the request and retain the origin of its source allowances.
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Limits);
+
+        // Use explicit caller limits when supplied; otherwise use host defaults.
         var limits = request.HasExplicitLimits ? request.Limits : Limits;
         var adaptive = request.UseAdaptiveDefaults;
+
+        // Intersect caller limits with the administrative ceilings.
         return request with
         {
             UseAdaptiveDefaults = adaptive,
@@ -439,6 +451,7 @@ public sealed record CodeExploreOptions
     /// <summary>Resolves the source/display defaults for a known scale; unknown scale retains configured settings.</summary>
     public CodeExploreAdaptiveOptions? GetTier(CodeExploreRepositoryScaleTier tier)
     {
+        // Select the configured tier and leave unknown scales without adaptive defaults.
         return tier switch
         {
             CodeExploreRepositoryScaleTier.Tiny => Tiny,
@@ -459,11 +472,14 @@ public sealed record CodeExploreOptions
     private static int IntersectTimeout(int requested, int configured)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(requested);
+
+        // Treat a zero timeout as disabled before combining active deadlines.
         return requested == 0 ? configured : configured == 0 ? requested : Math.Min(requested, configured);
     }
 
     private static int Cap(int value, bool enabled)
     {
+        // Use the unbounded sentinel when the cap is disabled.
         return enabled && value > 0 ? value : int.MaxValue;
     }
 }
@@ -492,16 +508,20 @@ public sealed record CodeExploreAdaptiveOptions
     /// <summary>Validates this tier and resolves its disabled caps.</summary>
     internal CodeExploreAdaptiveOptions Resolve(bool enabled)
     {
+        // Validate adaptive allowances before resolving disabled caps.
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumFiles);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumSourceCharacters);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumPerFileSourceCharacters);
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumMarkdownBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(RecommendedFollowUpCount);
+
+        // Reject unknown display policies.
         if (!Enum.IsDefined(PresentationVerbosity))
         {
             throw new InvalidOperationException($"{nameof(PresentationVerbosity)} must be a defined {nameof(CodeExplorePresentationVerbosity)} value.");
         }
 
+        // Resolve each source and display allowance with the same cap policy.
         return this with
         {
             MaximumFiles = enabled && MaximumFiles > 0 ? MaximumFiles : int.MaxValue,

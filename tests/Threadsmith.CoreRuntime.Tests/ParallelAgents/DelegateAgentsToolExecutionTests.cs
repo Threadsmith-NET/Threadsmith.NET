@@ -199,10 +199,12 @@ public sealed partial class DelegateAgentsToolExecutionTests
     [Fact]
     public async Task TerminalLifecycleRetiresChildStatusWithoutWorkspaceObserver()
     {
+        // Arrange child lifecycle capture and separate root usage status.
         await using var events = new DomainEventStream();
         var observed = new List<AgentRunLifecycleObserved>();
         await using var subscription = events.Subscribe((item, _) =>
         {
+            // Capture child lifecycle events without retaining unrelated events.
             if (item is AgentRunLifecycleObserved lifecycle)
             {
                 observed.Add(lifecycle);
@@ -222,7 +224,10 @@ public sealed partial class DelegateAgentsToolExecutionTests
         var rootStatus = new AgentRequestStatus(null, ReasoningLevel.Low, 10, 100, 1);
         usage.ObserveRequest(fixture.Context.SessionId, fixture.Context.RunId, rootStatus);
 
+        // Act through delegation without a workspace observer.
         var execution = await fixture.Tool.ExecuteAsync(CreateInput(1), fixture.Context, TestContext.Current.CancellationToken);
+
+        // Assert terminal child metadata and unchanged root accounting ownership.
         var child = Assert.Single(observed, item => item.TerminalRequest is not null);
         Assert.Equal(AgentRunStatus.Completed, child.Status);
         Assert.Equal(21, child.TerminalRequest?.ContextTokens);
@@ -332,6 +337,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
     [Fact]
     public async Task ExecuteAsync_SteeringDuringJoin_KeepsChildrenCompletedAndDeliversToParentOnly()
     {
+        // Arrange a join that remains blocked while parent steering is submitted.
         var cancellationToken = TestContext.Current.CancellationToken;
         await using var events = new DomainEventStream();
         await using var scheduler = CreateScheduler();
@@ -345,6 +351,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
         steering.RegisterRun(sessionId, runId);
         var executionTask = fixture.Tool.ExecuteAsync(CreateInput(2), fixture.Context, cancellationToken);
         await DelegationTestProgress.WaitAsync(runner.JoinEntered, executionTask, cancellationToken);
+
+        // Act at the explicit join boundary without requiring child pause acknowledgements.
         try
         {
             var pause = steering.RequestPause(sessionId, runId);
@@ -355,12 +363,16 @@ public sealed partial class DelegateAgentsToolExecutionTests
                 RunSteeringSubmissionStatus.Accepted,
                 steering.Submit(sessionId, runId, pause.PauseId, "main conversation only").Status);
             var execution = await executionTask;
+
+            // Assert that completed children stay complete and only the parent gets steering.
             Assert.All(execution.Value.Children, child => Assert.Equal("Completed", child.Status));
             Assert.Equal(new DelegationSteeringSummary(1, 0, 0), execution.Value.Steering);
             var messages = await steering.PauseParentAtBoundaryAsync(sessionId, runId, cancellationToken);
             Assert.Equal("main conversation only", Assert.Single(messages).Text);
             Assert.Empty(await steering.PauseParentAtBoundaryAsync(sessionId, runId, cancellationToken));
         }
+
+        // Release the join and retire steering state even if the assertion fails.
         finally
         {
             runner.ReleaseJoin();
@@ -445,11 +457,15 @@ public sealed partial class DelegateAgentsToolExecutionTests
         var cancellationTask = Task.Run(() => coordinator.CancelAsync(plan.DelegationId));
         await DelegationTestProgress.WaitAsync(scheduler.CancellationEntered, cancellationTask, TestContext.Current.CancellationToken);
         DelegationCheckpoint checkpoint;
+
+        // Complete execution while cancellation holds the active token source.
         try
         {
             scheduler.Complete();
             checkpoint = await executionTask.WaitAsync(TestContext.Current.CancellationToken);
         }
+
+        // Release the cancellation callback after observing run completion.
         finally
         {
             scheduler.ReleaseCancellation();
@@ -613,20 +629,25 @@ public sealed partial class DelegateAgentsToolExecutionTests
     [Fact]
     public async Task ExecuteAsync_MissingResponseWithLegacyFindings_FailsAtCheckpointAndResultBoundaries()
     {
+        // Arrange legacy findings without an ordinary child response.
         await using var events = new DomainEventStream();
         await using var scheduler = CreateScheduler();
         var checkpoints = new RecordingCheckpointStore();
         var coordinator = new DelegationCoordinator(scheduler, checkpoints, events, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
         var fixture = CreateTool(coordinator, new FixedRunnerFactory(new UncertainFindingRunner("legacy fixture")));
 
+        // Act through the ordinary response contract.
         var execution = await fixture.Tool.ExecuteAsync(CreateInput(1), fixture.Context);
 
+        // Assert failure when legacy findings have no ordinary response.
         Assert.Equal(DelegateAgentsStatus.Failed, execution.Value.Status);
         Assert.Equal("Failed", Assert.Single(execution.Value.Children).Status);
         Assert.Equal(DelegationCheckpointPhase.Failed, checkpoints.History[^1].Phase);
         var outcome = Assert.Single(checkpoints.History[^1].ChildOutcomes);
         Assert.Equal(AgentRunStatus.Failed, outcome.Status);
         Assert.Null(outcome.Response);
+
+        // Verify that legacy metadata did not change the ordinary response contract.
         Assert.Equal(AgentAssignment.ResponseSchema, Assert.Single(checkpoints.History[^1].Assignments).OutputSchema);
     }
 
@@ -638,6 +659,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
     [InlineData("hook:test")]
     public async Task ExecuteAsync_NonModelCallerCannotLaunchChildren(string requestedBy)
     {
+        // Arrange a valid snapshot with a non-model caller identity.
         await using var events = new DomainEventStream();
         await using var scheduler = CreateScheduler();
         var checkpoints = new RecordingCheckpointStore();
@@ -648,6 +670,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             Invocation = fixture.Context.Invocation with { RequestedBy = requestedBy },
         };
 
+        // Act and assert rejection before any durable delegation checkpoint.
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Tool.ExecuteAsync(CreateInput(1), context));
         Assert.Empty(checkpoints.History);
     }
@@ -682,6 +705,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
     [Fact]
     public async Task Project_DuplicateFindings_RetainsAssignmentReferencesWithoutTruncation()
     {
+        // Arrange duplicate cited findings under distinct child assignments.
         await using var events = new DomainEventStream();
         await using var scheduler = CreateScheduler();
         var coordinator = new DelegationCoordinator(scheduler, new RecordingCheckpointStore(), events, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
@@ -699,8 +723,10 @@ public sealed partial class DelegateAgentsToolExecutionTests
         };
         var checkpoint = CreateJoinedCheckpoint(plan, first, second);
 
+        // Act through ordinary structured-result projection.
         var projection = new DelegateAgentsResultProjector(new DelegateAgentsOptions(), TestPromptLoader.Instance).Project(plan, checkpoint);
 
+        // Assert one retained finding with visible assignment references and no truncation.
         Assert.Equal(2, projection.Result.Children.Count);
         Assert.Single(projection.Result.Children[0].Findings);
         Assert.Empty(projection.Result.Children[1].Findings);
@@ -813,6 +839,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
     [InlineData(true, 4_096, false)]
     public async Task Project_FailedChild_RespectsSummaryConfiguration(bool enforce, int maximum, bool truncated)
     {
+        // Arrange a failed child with a long reason and the selected summary limit.
         await using var events = new DomainEventStream();
         await using var scheduler = CreateScheduler();
         var coordinator = new DelegationCoordinator(scheduler, new RecordingCheckpointStore(), events, timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
@@ -836,16 +863,22 @@ public sealed partial class DelegateAgentsToolExecutionTests
             Reason = reason,
         };
 
+        // Act by projecting the failed child with the selected summary limit.
         var projection = new DelegateAgentsResultProjector(options, TestPromptLoader.Instance)
             .Project(plan, CreateJoinedCheckpoint(plan, outcome));
 
+        // Assert configured clipping without changing the child's terminal status.
         var child = Assert.Single(projection.Result.Children);
         Assert.Equal("Failed", child.Status);
+
+        // Verify summary clipping when the configured bound applies.
         if (truncated)
         {
             Assert.True(child.Summary.Length <= maximum);
             Assert.NotEqual(reason, child.Summary);
         }
+
+        // Verify complete failure text when no clipping applies.
         else
         {
             Assert.Equal(reason, child.Summary);
@@ -1001,6 +1034,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
         // Act
         var running = fixture.Tool.ExecuteAsync(CreateInput(1), fixture.Context, TestContext.Current.CancellationToken);
+
+        // Advance both abandoned progress saves through their controlled timer phases.
         for (var progress = 0; progress < 2; progress++)
         {
             await clock.WaitForTimerAsync(TimeSpan.FromMilliseconds(50), TestContext.Current.CancellationToken);
@@ -1068,6 +1103,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
     internal static AgentRunScheduler CreateScheduler()
     {
+        // Keep fixture concurrency bounded with a controllable clock.
         return new AgentRunScheduler(
             new AgentSchedulerOptions
             {
@@ -1133,6 +1169,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             models: models ?? ModelExplorerAssignmentRunnerTests.CreateSelector(ModelExplorerAssignmentRunnerTests.CreatePackageProfile()),
             agents: agents ?? new StubAgentCatalog(),
             registry: registry);
+
+        // Select production projection bounds unless the fixture supplies its own limits.
         var promptLoader = prompts ?? TestPromptLoader.Instance;
         var tool = projectionLimits is null
             ? new DelegateAgentsTool(
@@ -1155,6 +1193,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
     private static DelegateAgentsInput CreateInput(int count)
     {
+        // Build read-only child assignments with separate bounded objectives.
         return new DelegateAgentsInput
         {
             Agents = Enumerable.Range(1, count).Select(index => new DelegateAgentRequest
@@ -1170,6 +1209,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         DelegationPlan plan,
         AgentAssignment assignment)
     {
+        // Build a successful ordinary response tied to its assignment and generation.
         return new AgentRunOutcome
         {
             AssignmentId = assignment.AssignmentId,
@@ -1199,6 +1239,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         DelegationPlan plan,
         params AgentRunOutcome[] outcomes)
     {
+        // Capture joined outcomes with the original plan identity and assignments.
         return new DelegationCheckpoint
         {
             DelegationId = plan.DelegationId,
@@ -1215,6 +1256,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         DelegationPlan plan,
         AgentAssignment assignment)
     {
+        // Replace the ordinary response with the legacy finding-set fixture.
         return CreateCompletedOutcome(plan, assignment) with
         {
             Response = null,
@@ -1262,6 +1304,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Publish final child request metadata and its independent usage report.
             usage.RegisterChild(plan.Provenance.SessionId, assignment.ChildRunId);
             usage.ObserveRequest(
                 plan.Provenance.SessionId,
@@ -1356,11 +1400,14 @@ public sealed partial class DelegateAgentsToolExecutionTests
             IAgentAssignmentRunner runner,
             CancellationToken cancellationToken = default)
         {
+            // Hold cancellation in flight while the scheduler can complete independently.
             _registration = cancellationToken.Register(() =>
             {
                 _cancellationEntered.TrySetResult();
                 _releaseCancellation.Wait();
             });
+
+            // Signal entry and wait for the test-owned completion phase.
             _entered.TrySetResult();
 #pragma warning disable VSTHRD003 // The fake completes independently while cancellation is in flight.
             await _complete.Task;
@@ -1405,11 +1452,13 @@ public sealed partial class DelegateAgentsToolExecutionTests
             AgentAssignment assignment,
             CancellationToken cancellationToken = default)
         {
+            // Complete the first sibling while the other remains cancellable.
             if (assignment.AssignmentId == plan.Assignments[0].AssignmentId)
             {
                 return CreateCompletedOutcome(plan, assignment);
             }
 
+            // Signal the blocked sibling before waiting for caller cancellation.
             _blockingChildEntered.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             throw new InvalidOperationException("A cancelled child returned unexpectedly.");
@@ -1536,6 +1585,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
             Func<bool> tryCommit,
             CancellationToken cancellationToken = default)
         {
+            // Commit child evidence through the host-owned batch admission boundary.
             return await evidence.TryAddBatchAsync(
                 [
                     new Evidence
@@ -1573,11 +1623,14 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Keep one successful response beside one explicit failed outcome.
             if (assignment.AssignmentId == plan.Assignments[0].AssignmentId)
             {
                 return Task.FromResult(CreateCompletedOutcome(plan, assignment));
             }
 
+            // Return the failed sibling without a successful response.
             return Task.FromResult(new AgentRunOutcome
             {
                 AssignmentId = assignment.AssignmentId,
@@ -1614,6 +1667,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Return opposing ordinary text without creating host-classified findings.
             var concern = assignment.AssignmentId == plan.Assignments[0].AssignmentId;
             return Task.FromResult(CreateCompletedOutcome(plan, assignment) with
             {
@@ -1632,6 +1687,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Preserve negated safety wording as an unverified child response.
             var concern = assignment.AssignmentId == plan.Assignments[0].AssignmentId;
             return Task.FromResult(CreateCompletedOutcome(plan, assignment) with
             {
@@ -1650,6 +1707,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Build deterministic legacy metadata large enough to exercise projection bounds.
             AgentFinding[] findings =
             [
                 .. Enumerable.Range(1, 3).Select(index => new AgentFinding
@@ -1667,6 +1726,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
                     Uncertainty = $"Uncertainty {index}.",
                 }),
             ];
+
+            // Keep the ordinary response separate from optional legacy finding metadata.
             return Task.FromResult(new AgentRunOutcome
             {
                 AssignmentId = assignment.AssignmentId,
@@ -1701,6 +1762,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             cancellationToken.ThrowIfCancellationRequested();
             var completed = CreateLegacyCompletedOutcome(plan, assignment);
             var findings = Assert.IsType<AgentFindingSet>(completed.Findings);
+
+            // Enlarge only the legacy title field under test.
             var finding = Assert.Single(findings.Findings) with
             {
                 Summary = new string('x', 2_049),
@@ -1722,6 +1785,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             cancellationToken.ThrowIfCancellationRequested();
             var completed = CreateLegacyCompletedOutcome(plan, assignment);
             var findings = Assert.IsType<AgentFindingSet>(completed.Findings);
+
+            // Add extra legacy location and symbol values for projection truncation.
             var finding = Assert.Single(findings.Findings) with
             {
                 Locations = ["src/first.cs", "src/second.cs"],
@@ -1753,18 +1818,25 @@ public sealed partial class DelegateAgentsToolExecutionTests
             AgentAssignment assignment,
             CancellationToken cancellationToken = default)
         {
+            // Track overlap before waiting for the test-owned release signal.
             var active = Interlocked.Increment(ref _active);
             UpdateMaximum(active);
+
+            // Release active-count ownership on both completion and cancellation.
             try
             {
+                // Signal the test once both child calls overlap.
                 if (active == 2)
                 {
                     _entered.TrySetResult();
                 }
 
+                // Wait until the test releases both child responses.
                 await Release.Task.WaitAsync(cancellationToken);
                 return CreateCompletedOutcome(plan, assignment);
             }
+
+            // Release the active-child count on every exit path.
             finally
             {
                 Interlocked.Decrement(ref _active);
@@ -1773,9 +1845,12 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
         private void UpdateMaximum(int active)
         {
+            // Retain the largest observed overlap with an atomic compare-and-swap loop.
             while (true)
             {
                 var current = Volatile.Read(ref _maximumActive);
+
+                // Stop when the maximum already covers this value or the update succeeds.
                 if (current >= active
                     || Interlocked.CompareExchange(ref _maximumActive, active, current) == current)
                 {
@@ -1831,16 +1906,20 @@ public sealed partial class DelegateAgentsToolExecutionTests
             AgentAssignment assignment,
             CancellationToken cancellationToken = default)
         {
+            // Signal only when the expected number of children is active.
             if (Interlocked.Increment(ref _active) == expectedActive)
             {
                 _allEntered.TrySetResult();
             }
 
+            // Stay blocked until cancellation and release active-count ownership afterward.
             try
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 throw new InvalidOperationException("A blocked child completed without cancellation.");
             }
+
+            // Release the active-child count after cancellation or failure.
             finally
             {
                 Interlocked.Decrement(ref _active);
@@ -1865,6 +1944,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         {
             get
             {
+                // Copy checkpoint history while writers cannot change it.
                 lock (_gate)
                 {
                     return _history.ToArray();
@@ -1876,10 +1956,14 @@ public sealed partial class DelegateAgentsToolExecutionTests
             DelegationCheckpoint checkpoint,
             CancellationToken cancellationToken = default)
         {
+            // Store only newer checkpoint revisions under the fixture lock.
             cancellationToken.ThrowIfCancellationRequested();
             var applied = false;
+
+            // Update current state and history as one locked operation.
             lock (_gate)
             {
+                // Store only absent or newer delegation revisions.
                 if (!_latest.TryGetValue(checkpoint.DelegationId, out var current)
                     || current.Revision < checkpoint.Revision)
                 {
@@ -1903,6 +1987,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Read the delegation checkpoint under the fixture lock.
             lock (_gate)
             {
                 return Task.FromResult(_latest.GetValueOrDefault(delegationId));
@@ -1930,6 +2016,7 @@ public sealed partial class DelegateAgentsToolExecutionTests
         {
             get
             {
+                // Read the latest checkpoint under the fixture lock.
                 lock (_gate)
                 {
                     return _latest;
@@ -1946,12 +2033,15 @@ public sealed partial class DelegateAgentsToolExecutionTests
             DelegationCheckpoint checkpoint,
             CancellationToken cancellationToken = default)
         {
+            // Hold progress writes beyond caller cancellation until the test releases them.
             if (checkpoint.Phase == DelegationCheckpointPhase.ChildrenRunning)
             {
 #pragma warning disable VSTHRD003 // The fake intentionally outlives the caller's progress timeout.
                 await _release.Task;
 #pragma warning restore VSTHRD003
             }
+
+            // Honor cancellation immediately for non-progress checkpoints.
             else
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1959,8 +2049,11 @@ public sealed partial class DelegateAgentsToolExecutionTests
 
             // Apply the revision fence even when a delayed progress write resumes after completion.
             var applied = false;
+
+            // Apply the revision check and state update under the same lock.
             lock (_gate)
             {
+                // Apply only a checkpoint newer than the stored revision.
                 if (_latest is null || _latest.Revision < checkpoint.Revision)
                 {
                     _latest = checkpoint;
@@ -1968,8 +2061,10 @@ public sealed partial class DelegateAgentsToolExecutionTests
                 }
             }
 
+            // Signal when both delayed writes have completed their revision checks.
             if (checkpoint.Phase == DelegationCheckpointPhase.ChildrenRunning)
             {
+                // Signal only after both delayed saves complete their checks.
                 if (Interlocked.Increment(ref _lateSaveCount) == 2)
                 {
                     _lateSaveCompleted.TrySetResult();
@@ -1984,6 +2079,8 @@ public sealed partial class DelegateAgentsToolExecutionTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Read the matching latest checkpoint while the revision state is stable.
             lock (_gate)
             {
                 return Task.FromResult(_latest?.DelegationId == delegationId ? _latest : null);

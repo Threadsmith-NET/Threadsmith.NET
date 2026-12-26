@@ -57,6 +57,7 @@ internal sealed class ChildAgentModelLoop
         IAgentCatalog? agents = null,
         PreparedDelegationExecution? prepared = null)
     {
+        // Validate required services before retaining child execution dependencies.
         ArgumentNullException.ThrowIfNull(models);
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentNullException.ThrowIfNull(evidence);
@@ -64,6 +65,8 @@ internal sealed class ChildAgentModelLoop
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(parentRegistrations);
         ArgumentNullException.ThrowIfNull(prompts);
+
+        // Retain the exact parent registrations and shared execution services.
         _models = models;
         _display = display;
         _tools = tools;
@@ -76,12 +79,15 @@ internal sealed class ChildAgentModelLoop
         _selection = selection;
         _trustedModels = trustedModels;
         _compactionProfile = compactionProfile;
+
+        // A dedicated compaction profile requires the trusted provider.
         if (compactionProfile is not null)
         {
             ArgumentNullException.ThrowIfNull(trustedModels);
             _compactionModels = trustedModels;
         }
 
+        // Resolve optional execution limits and delegation authority.
         _options = options;
         _executionLimits = executionLimits ?? new ExecutionLimits();
         _agents = agents;
@@ -98,6 +104,7 @@ internal sealed class ChildAgentModelLoop
         AgentModelSelection model,
         CancellationToken cancellationToken)
     {
+        // Capture child authority and evidence inherited from the parent.
         using var promptScope = _prompts.BeginModelScope(model.ProfileId);
         var capture = _prepared?.GetTools(plan, assignment);
         childToolContext = childToolContext with
@@ -121,6 +128,8 @@ internal sealed class ChildAgentModelLoop
         capture?.Revalidate(assignment, childToolContext);
         var registrations = (capture is null ? ResolveRegistrations(assignment) : capture.Registrations)
             .Where(registration => ConversationToolAvailability.IsAdvertised(registration.Tool.Definition, childToolContext)).ToList();
+
+        // Add evidence access only when child policy permits it.
         if (!childToolContext.DenyAllTools
             && childToolContext.AllowedToolIds.Contains(ChildAgentEvidenceTool.ToolId, StringComparer.OrdinalIgnoreCase)
             && !childToolContext.DeniedToolIds.Contains(ChildAgentEvidenceTool.ToolId, StringComparer.OrdinalIgnoreCase)
@@ -131,6 +140,7 @@ internal sealed class ChildAgentModelLoop
                 new ToolActivitySource(ToolActivitySourceKind.BuiltIn, "child-evidence")));
         }
 
+        // Build the initial prompt from admitted tool and evidence snapshots.
         var registrationById = registrations.ToDictionary(
             registration => registration.Tool.Definition.Id,
             StringComparer.OrdinalIgnoreCase);
@@ -146,14 +156,20 @@ internal sealed class ChildAgentModelLoop
             };
         var messages = prompt.CreateMessages(handoff, instructions, childToolContext, registrations);
         var boundPromptProfileId = model.ProfileId;
+
         IReadOnlyList<ModelToolDefinition> BindPrompts(ModelProfileId profileId)
         {
+            // Refresh initial prompt sections when the selected profile changes.
             if (boundPromptProfileId != profileId)
             {
                 var initial = prompt.CreateMessages(handoff, instructions, childToolContext, registrations);
+
+                // Replace the initial prompt sections already in history.
                 foreach (var replacement in initial.Take(4))
                 {
                     var index = messages.FindIndex(message => message.SectionId == replacement.SectionId);
+
+                    // Update only sections present in history.
                     if (index >= 0)
                     {
                         messages[index] = replacement;
@@ -166,6 +182,7 @@ internal sealed class ChildAgentModelLoop
             return ModelToolCanonicalizer.Canonicalize(ChildAgentPrompt.CreateToolDefinitions(registrations, _tools, childToolContext, _prompts));
         }
 
+        // Share history, evidence progress, and budget accounting across child rounds.
         var history = new ChildAgentHistory(messages, _options.Compaction, _prompts, _compactionProfile);
         history.RecordInitialEvidence(deliveredEvidenceIds.ToArray());
         var evidenceProgress = new ChildAgentEvidenceProgressTracker(context.Evidence);
@@ -184,24 +201,31 @@ internal sealed class ChildAgentModelLoop
             ChildToolResult = (result, token) => StoreToolEvidenceAsync(
                 plan, assignment, model.ProfileId, result, childToolContext.RepositoryPath, ledger, evidenceProgress, token),
         };
+
+        // Retain replay state and resource usage for the full child run.
         var stopwatch = Stopwatch.StartNew();
         using var transientState = new ModelRequestTransientState();
         try
         {
+            // Bound continuation rounds with the assignment budget.
             var maximumRounds = assignment.Budget.EnforceLimits
                 ? Math.Max(1, assignment.Budget.ToolCalls + assignment.Budget.Corrections + 1)
                 : int.MaxValue;
+
+            // Apply the explicit model-turn limit when set.
             if (assignment.Budget.EnforceLimits && assignment.Budget.ModelTurns > 0)
             {
                 maximumRounds = Math.Min(maximumRounds, assignment.Budget.ModelTurns);
             }
 
+            // Revalidate authority before preparing each request.
             for (var round = 0; round < maximumRounds; round++)
             {
                 await RevalidatePackageAsync(assignment, cancellationToken);
                 childToolContext = childToolContext.OperationScope?.RefreshCommandPolicy(childToolContext) ?? childToolContext;
                 capture?.Revalidate(assignment, childToolContext);
 
+                // Bind prompts, images, and compaction services to the current model.
                 using var roundPromptScope = _prompts.BeginModelScope(model.ProfileId);
                 model = model with { ProviderInstructions = model.ProviderInstructions?.Resolve(_prompts) };
                 var toolDefinitions = BindPrompts(model.ProfileId);
@@ -233,11 +257,14 @@ internal sealed class ChildAgentModelLoop
                 // Enforce the frozen route and hard capacity before capturing tool visibility.
                 var fitted = FitRequest(assignment, model, prepared);
                 model = fitted.Model;
+
+                // Record initial instruction delivery once.
                 if (round == 0)
                 {
                     await ChildAgentInstructionObservation.ObservePreparedAsync(plan, assignment, fitted.Request, cancellationToken);
                 }
 
+                // Freeze model budget and visible tool authority for dispatch.
                 using var selectedPromptScope = _prompts.BeginModelScope(model.ProfileId);
                 childToolContext = childToolContext with
                 {
@@ -262,6 +289,7 @@ internal sealed class ChildAgentModelLoop
                 childToolContext = childToolContext with { ModelVisibleToolSnapshotId = snapshotId };
                 try
                 {
+                    // Charge the response before processing corrections or tool requests.
                     ledger.ReserveModelTurn();
                     var response = await StreamAsync(
                         plan.Provenance.SessionId,
@@ -273,6 +301,8 @@ internal sealed class ChildAgentModelLoop
                     ledger.Charge(new AgentResourceUsage { ModelTokens = response.ModelTokens });
                     cancellationToken.ThrowIfCancellationRequested();
                     history.MarkDelivered();
+
+                    // Correct malformed responses before tool execution.
                     if (response.InvocationFailure is { } failure)
                     {
                         var correctionStart = messages.Count;
@@ -281,10 +311,13 @@ internal sealed class ChildAgentModelLoop
                         continue;
                     }
 
+                    // Keep the tool exchange and progress message in one history group.
                     if (response.ToolRequests.Count > 0)
                     {
                         var exchangeStart = messages.Count;
                         IReadOnlyList<EvidenceId> exchangeEvidence = [];
+
+                        // Recheck package authority before executing the batch.
                         try
                         {
                             await RevalidatePackageAsync(assignment, cancellationToken);
@@ -305,6 +338,8 @@ internal sealed class ChildAgentModelLoop
                                 response.HasResponseEnvelope,
                                 transientState,
                                 cancellationToken);
+
+                            // Retain the exchange and evidence progress as one group.
                             messages.AddRange(continuation.Messages);
                             var progressMessage = prompt.CreateEvidenceProgressMessage(continuation.Progress);
                             messages.Add(transientState.HasResponses
@@ -319,6 +354,7 @@ internal sealed class ChildAgentModelLoop
                             or UnauthorizedAccessException
                             or MalformedInvocationException)
                         {
+                            // Convert rejected batches into bounded corrections.
                             var diagnostic = exception is MalformedInvocationException malformed
                                 ? malformed.Diagnostic
                                 : CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -345,6 +381,7 @@ internal sealed class ChildAgentModelLoop
                         continue;
                     }
 
+                    // Return a sanitized answer with measured usage and delivered evidence.
                     var acceptedResponse = JsonOutputSanitizer.SanitizeJsonOrText(response.Text, _sanitizer);
 
                     stopwatch.Stop();
@@ -356,6 +393,7 @@ internal sealed class ChildAgentModelLoop
                 }
                 finally
                 {
+                    // Release the tool snapshot after dispatch ends.
                     _snapshots.Release(snapshotId);
                 }
             }
@@ -364,6 +402,7 @@ internal sealed class ChildAgentModelLoop
         }
         catch (OperationCanceledException exception)
         {
+            // Preserve measured usage when cancellation stops the run.
             ChildAgentFailureDetails.Attach(
                 exception,
                 "child cancellation observed",
@@ -375,6 +414,7 @@ internal sealed class ChildAgentModelLoop
         }
         catch (Exception exception)
         {
+            // Preserve measured usage and safe failure details.
             stopwatch.Stop();
             ChildAgentFailureDetails.Attach(
                 exception,
@@ -396,6 +436,7 @@ internal sealed class ChildAgentModelLoop
         int round,
         ModelRequestTransientState? transientState)
     {
+        // Bind the request to its assignment, selected model, and round authority.
         return new ModelStreamRequest
         {
             RunId = assignment.ChildRunId,
@@ -404,6 +445,8 @@ internal sealed class ChildAgentModelLoop
             Input = assignment.Objective,
             Seed = HashCode.Combine(assignment.AssignmentId.Value, round),
             ToolContinuationRound = round,
+
+            // Select the workload for the assigned role.
             WorkloadClass = assignment.Role switch
             {
                 AgentRole.Explorer => WorkloadClass.General,
@@ -443,13 +486,18 @@ internal sealed class ChildAgentModelLoop
             Policy = assignment.Policy with { ModelSelection = model.Provenance },
         };
         var selected = _selection?.SelectForRequest(effectiveAssignment, request, useProfileOutputReserve: true) ?? model;
+
+        // Reject route changes during request fitting.
         if (selected.ProfileId != model.ProfileId)
         {
             throw new InvalidOperationException("Automatic child model failover is disabled.");
         }
 
+        // Enforce hard capacity using the provider-prepared estimate.
         var preparedEstimate = request.WireEstimate
             ?? throw new InvalidOperationException("The prepared child request has no capacity estimate.");
+
+        // Reject requests above the assigned context capacity.
         if (preparedEstimate.TotalCapacityTokens > model.ContextWindowTokens)
         {
             throw new InvalidOperationException("The complete child context exceeds the assigned model context window after compaction.");
@@ -460,6 +508,7 @@ internal sealed class ChildAgentModelLoop
 
     private async Task RevalidatePackageAsync(AgentAssignment assignment, CancellationToken cancellationToken)
     {
+        // Revalidate catalog authority for packaged assignments.
         if (assignment.Package is { } package)
         {
             var catalog = _agents ?? throw new UnauthorizedAccessException("Agent catalog authority is unavailable.");
@@ -475,6 +524,7 @@ internal sealed class ChildAgentModelLoop
         ModelRequestTransientState transientState,
         CancellationToken cancellationToken)
     {
+        // Publish request status and prepare display and accounting state.
         _sessionUsage?.ObserveRequest(sessionId, assignment.ChildRunId, new AgentRequestStatus(
             model.ProfileId,
             model.ReasoningLevel,
@@ -503,39 +553,50 @@ internal sealed class ChildAgentModelLoop
             "delegate-agent",
             request.ToolContinuationRound,
             Guid.NewGuid());
+
+        // Accept replay envelopes and streamed output from the assigned provider.
         try
         {
             transientState.ValidateHistory(request);
+
+            // Process provider output in delivery order.
             await foreach (var chunk in provider.StreamAsync(
                 request,
                 cancellationToken))
             {
+                // Show retry status outside the answer.
                 if (chunk.ProviderBusy)
                 {
                     _display?.Publish(new AgentDisplayText(sessionId, assignment.ChildRunId, ModelStreamRetry.ProviderBusyMessage, false, IsDiagnostic: true));
                 }
 
+                // Retain provider usage and replay state independently of visible text.
                 if (chunk.Usage is not null)
                 {
                     usage = chunk.Usage;
                     _sessionUsage?.Observe(sessionId, usageRequestId, chunk.Usage);
                 }
 
+                // Retain signed response state for replay.
                 if (chunk.ResponseEnvelope is { } envelope)
                 {
                     transientState.Accept(request, envelope);
                     receivedEnvelope = true;
                 }
 
+                // Display text and reasoning while accounting for retained output.
                 if (chunk.Text is { } delta)
                 {
                     text.Append(delta);
                     displayText.Append(delta);
                 }
 
+                // Display reasoning separately from answer text.
                 if (chunk.Reasoning is { } reasoning)
                 {
                     displayReasoning.Append(reasoning);
+
+                    // Exclude display-only reasoning from retained token counts.
                     if (!chunk.IsDisplayOnlyReasoning)
                     {
                         reasoningCharacters = checked(reasoningCharacters + reasoning.Length);
@@ -543,9 +604,12 @@ internal sealed class ChildAgentModelLoop
                     }
                 }
 
+                // Admit supported outputs within tool count, name, and payload bounds.
                 switch (chunk.Output)
                 {
                     case ToolRequestModelOutput toolRequest:
+
+                        // Reject invalid tool names or excessive call counts.
                         if (ExceedsLimit(toolRequests.Count + 1, _options.MaximumToolRequestsPerRound)
                             || string.IsNullOrWhiteSpace(toolRequest.ToolName)
                             || ExceedsLimit(toolRequest.ToolName.Length, _options.MaximumToolNameCharacters))
@@ -556,6 +620,8 @@ internal sealed class ChildAgentModelLoop
 
                         var argumentBytes = Encoding.UTF8.GetByteCount(toolRequest.ArgumentsJson);
                         toolArgumentBytes = checked(toolArgumentBytes + argumentBytes);
+
+                        // Reject argument payloads above their byte limits.
                         if (ExceedsLimit(argumentBytes, _options.MaximumToolArgumentBytes)
                             || ExceedsLimit(toolArgumentBytes, _options.MaximumToolArgumentsAggregateBytes))
                         {
@@ -569,18 +635,25 @@ internal sealed class ChildAgentModelLoop
                             + TokenEstimator.Estimate(toolRequest.ToolName)
                             + TokenEstimator.Estimate(toolRequest.ArgumentsJson));
                         break;
+
+                    // Accept structured text when no delta carries it.
                     case TextModelOutput textOutput when chunk.Text is null:
                         text.Append(textOutput.Text);
                         displayText.Append(textOutput.Text);
                         break;
+
+                    // Ignore empty output and text already delivered by a delta.
                     case null:
                     case TextModelOutput:
                         break;
+
+                    // Reject unsupported output types.
                     default:
                         throw new InvalidDataException(
                             "The child returned an unsupported structured output type.");
                 }
 
+                // Enforce aggregate character capacity before accepting more output.
                 if (ExceedsLimit(checked(text.Length + reasoningCharacters), _options.MaximumChildOutputCharacters))
                 {
                     throw new InvalidDataException("The child response exceeds its output bound.");
@@ -602,8 +675,11 @@ internal sealed class ChildAgentModelLoop
         }
         finally
         {
+            // Flush accepted text before usage reconciliation.
             displayReasoning.Flush(false);
             displayText.Flush(true);
+
+            // Record missing provider usage explicitly.
             if (usage is null)
             {
                 _sessionUsage?.ObserveMissing(sessionId, usageRequestId);
@@ -621,6 +697,8 @@ internal sealed class ChildAgentModelLoop
             ? 0
             : checked(usage.InputTokens + usage.OutputTokens);
         var modelTokens = Math.Max(hostModelTokens, providerModelTokens);
+
+        // Reject invalid usage before returning the response.
         if (modelTokens < 0)
         {
             throw new InvalidDataException("The child provider returned invalid usage.");
@@ -664,6 +742,7 @@ internal sealed class ChildAgentModelLoop
         ModelRequestTransientState transientState,
         CancellationToken cancellationToken)
     {
+        // Resolve exact registrations and charge the batch before preflight.
         ToolRegistration[] resolvedRegistrations =
         [
             .. requests.Select(request => ResolveRegistration(request, registrations)),
@@ -676,6 +755,8 @@ internal sealed class ChildAgentModelLoop
             ToolCalls = requests.Count,
             Processes = processCalls,
         });
+
+        // Build pipeline requests with stable call identities and child authority.
         var repositoryPath = childContext.RepositoryPath;
         ToolBatchRequest[] batch =
         [
@@ -697,7 +778,11 @@ internal sealed class ChildAgentModelLoop
                     });
             }),
         ];
+
+        // Validate evidence reads separately from ordinary pipeline preflight.
         var reads = batch.Where(item => item.Invocation.ExpectedRegistration?.Implementation is ChildAgentEvidenceTool).ToArray();
+
+        // Validate evidence-read arguments before ordinary preflight.
         foreach (var read in reads)
         {
             registrations[read.Invocation.ToolId].Tool.DeserializeInput(read.Invocation.ArgumentsJson);
@@ -705,6 +790,8 @@ internal sealed class ChildAgentModelLoop
 
         var ordinary = batch.Except(reads).ToArray();
         var preflight = ordinary.Length > 0 ? _tools.PreflightBatch(ordinary) : null;
+
+        // Reject the batch when ordinary preflight fails.
         if (preflight is not null && (!preflight.Succeeded || preflight.Preparation is null))
         {
             throw new MalformedInvocationException(CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -719,9 +806,13 @@ internal sealed class ChildAgentModelLoop
         var pendingCalls = new ToolCallHistory(toolCalls);
         var semanticToolAttempted = toolDefinitions.Any(tool =>
             SemanticFirstSearchPolicy.IsSemanticInspectionTool(tool.Name) && toolCalls.ContainsTool(tool.Name));
+
+        // Check every request before any batch operation runs.
         for (var ordinal = 0; ordinal < requests.Count; ordinal++)
         {
             var request = requests[ordinal];
+
+            // Require semantic inspection before restricted text search.
             if (SemanticFirstSearchPolicy.TryCreateCorrection(
                 request,
                 childContext,
@@ -738,6 +829,7 @@ internal sealed class ChildAgentModelLoop
                     requests.Count));
             }
 
+            // Reject repeated calls before batch execution.
             if (!pendingCalls.TryAdd(ToolRuntimePolicy.ApplyCeiling(resolvedRegistrations[ordinal].Tool, childContext.SecurityPolicy).Definition, request.ArgumentsJson, out var rejection))
             {
                 throw new MalformedInvocationException(CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -751,17 +843,22 @@ internal sealed class ChildAgentModelLoop
             semanticToolAttempted |= SemanticFirstSearchPolicy.IsSemanticInspectionTool(request.ToolName);
         }
 
+        // Record accepted calls only after the entire batch passes policy checks.
         for (var ordinal = 0; ordinal < requests.Count; ordinal++)
         {
             toolCalls.TryAdd(ToolRuntimePolicy.ApplyCeiling(resolvedRegistrations[ordinal].Tool, childContext.SecurityPolicy).Definition, requests[ordinal].ArgumentsJson);
         }
 
+        // Execute through the shared pipeline and collect all results.
         var results = new List<ToolBatchResult>();
+
+        // Execute ordinary calls from the accepted preparation.
         if (preflight?.Preparation is { } preparation)
         {
             results.AddRange(await _tools.InvokePreparedBatchAsync(preparation, cancellationToken));
         }
 
+        // Execute evidence reads through the invocation pipeline.
         foreach (var read in reads)
         {
             var result = await _tools.InvokeAsync(read.Invocation, cancellationToken);
@@ -775,11 +872,15 @@ internal sealed class ChildAgentModelLoop
         var reservedImages = currentMessages.SelectMany(message => message.Content)
             .Where(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image)
             .Select(part => part.Image).OfType<ImageArtifact>().ToList();
+
+        // Build ordered exchanges from admitted results.
         foreach (var batchResult in results.OrderBy(result => result.Ordinal))
         {
             var result = batchResult with { Result = ToolEvidenceAdmission.AdmitImages(batchResult.Result, reservedImages) };
             var request = requests[result.Ordinal];
             toolCalls.ObserveResult(resolvedRegistrations[result.Ordinal].Tool.Definition, request.ArgumentsJson, batchResult.Result);
+
+            // Bind results to signed provider calls when available.
             if (hasResponseEnvelope)
             {
                 transientState.BindToolCall(round, result.Ordinal, result.CorrelationId);
@@ -809,11 +910,13 @@ internal sealed class ChildAgentModelLoop
                 result.Result.Images));
         }
 
+        // Seal the signed exchange for replay.
         if (hasResponseEnvelope)
         {
             transientState.SealRound(round, messages.ToArray());
         }
 
+        // Return the complete exchange and its measured evidence progress.
         return new ToolContinuation(
             messages,
             deliveredEvidenceIds,
@@ -839,6 +942,7 @@ internal sealed class ChildAgentModelLoop
         ChildAgentEvidenceProgressTracker evidenceProgress,
         CancellationToken cancellationToken)
     {
+        // Sanitize output before evidence progress, accounting, and storage.
         var content = JsonOutputSanitizer.SanitizeJsonOrText(
             result.ModelResultContent
                 ?? result.ResultJson
@@ -850,6 +954,7 @@ internal sealed class ChildAgentModelLoop
             evidenceProgress.Observe(result, content);
         }
 
+        // Retain delivered evidence with host-owned provenance.
         ChargeDelivery(ledger, result, content, 1);
         var evidenceId = EvidenceId.New();
         var source = result.Sources.Count > 0 ? result.Sources[0] : default;
@@ -886,6 +991,8 @@ internal sealed class ChildAgentModelLoop
                 SemanticObservedAt = ToolEvidenceAdmission.GetSemanticObservation(result),
             },
             cancellationToken);
+
+        // Give the model the retained identity beside the evidence content.
         var modelContent = JsonSerializer.Serialize(new
         {
             evidenceId = evidenceId.Value.ToString("D"),
@@ -898,6 +1005,7 @@ internal sealed class ChildAgentModelLoop
 
     private static object CreateModelVisibleToolContent(string content)
     {
+        // Preserve structured JSON when possible; otherwise retain plain text.
         try
         {
             using var document = JsonDocument.Parse(content);
@@ -911,11 +1019,15 @@ internal sealed class ChildAgentModelLoop
 
     private IReadOnlyList<ToolRegistration> ResolveRegistrations(AgentAssignment assignment)
     {
+        // Resolve child tools only from the exact parent registration snapshot.
         var available = _parentRegistrations.ToDictionary(
             registration => registration.Tool.Definition.Id,
             StringComparer.OrdinalIgnoreCase);
+
+        // Exclude registrations that are not available to child agents.
         return assignment.Policy.AllowedToolIds.Select(toolId =>
         {
+            // Reject tools absent from the captured parent snapshot.
             if (!available.TryGetValue(toolId, out var registration))
             {
                 throw new UnauthorizedAccessException(
@@ -947,6 +1059,7 @@ internal sealed class ChildAgentModelLoop
         bool hasResponseEnvelope,
         ModelRequestTransientState transientState)
     {
+        // Bound the safe diagnostic before charging and creating a correction.
         diagnostic = diagnostic with
         {
             SafeMessage = BoundedText.Truncate(
@@ -954,14 +1067,20 @@ internal sealed class ChildAgentModelLoop
                 _options.EffectiveLimit(_options.MaximumCorrectionReasonCharacters) is > 0 and var limit ? limit : int.MaxValue,
                 out _),
         };
+
+        // Charge one correction and create matching rejected results for the batch.
         var attemptNumber = correctiveTurns.BeginAttemptOrThrow(diagnostic);
         ledger.Charge(new AgentResourceUsage { Corrections = 1 });
         var corrections = new CorrectiveMessageFactory(_prompts);
         var summary = corrections.CreateToolBatchFailureSummary(diagnostic.ToolOrdinal, diagnostic.ToolName, diagnostic.SafeMessage);
         var resultsAdded = false;
+
+        // Create rejected results for calls that can be represented safely.
         for (var ordinal = 0; ordinal < requests.Count; ordinal++)
         {
             var request = requests[ordinal];
+
+            // Omit unknown tools when no signed response requires results.
             if (!hasResponseEnvelope
                 && !registrations.ContainsKey(request.ToolName))
             {
@@ -969,6 +1088,8 @@ internal sealed class ChildAgentModelLoop
             }
 
             var correlationId = CreateToolCallId(assignment, round, ordinal);
+
+            // Preserve signed identity in the corrective exchange.
             if (hasResponseEnvelope)
             {
                 transientState.BindToolCall(round, ordinal, correlationId);
@@ -986,11 +1107,13 @@ internal sealed class ChildAgentModelLoop
             resultsAdded = true;
         }
 
+        // Seal signed rejected results for replay.
         if (hasResponseEnvelope)
         {
             transientState.SealRound(round, messages.ToArray());
         }
 
+        // Use a standalone correction when no tool result can carry the reason.
         if (!resultsAdded)
         {
             var correctionMessage = corrections.CreateDeveloperMessage(diagnostic, attemptNumber, correctiveTurns.MaximumTurns);
@@ -1041,6 +1164,7 @@ internal sealed class ChildAgentModelLoop
             Guid invocationId,
             CancellationToken cancellationToken = default)
         {
+            // Publish compaction request status before the provider call.
             cancellationToken.ThrowIfCancellationRequested();
             _usage?.ObserveRequest(_sessionId, request.RunId, new AgentRequestStatus(
                 request.CandidateProfile?.ProfileId ?? request.ProfileId,
@@ -1060,11 +1184,16 @@ internal sealed class ChildAgentModelLoop
             TimeSpan duration,
             CancellationToken cancellationToken = default)
         {
+            // Account for the compaction call, including missing provider usage.
             var id = new ModelRequestUsageId(request.RunId, "child-compaction", request.ToolContinuationRound, invocationId);
+
+            // Record absent usage without inventing token counts.
             if (usage is null)
             {
                 _usage?.ObserveMissing(_sessionId, id);
             }
+
+            // Charge reported compaction usage to the child budget.
             else
             {
                 _usage?.Observe(_sessionId, id, usage);

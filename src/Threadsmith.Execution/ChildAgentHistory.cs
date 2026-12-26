@@ -51,6 +51,7 @@ internal sealed class ChildAgentHistory
     /// <summary>Includes parent-observed evidence eligible for compaction before the child's first request.</summary>
     public void RecordInitialEvidence(IReadOnlyList<EvidenceId> evidenceIds)
     {
+        // Record supplied evidence before the first model request.
         if (evidenceIds.Count > 0)
         {
             var message = Messages.Single(message => message.SectionId == "child-initial-evidence");
@@ -64,6 +65,7 @@ internal sealed class ChildAgentHistory
     /// <summary>Marks complete exchanges as seen by the child model.</summary>
     public void MarkDelivered()
     {
+        // Mark each complete group as delivered.
         for (var index = 0; index < _groups.Count; index++)
         {
             _groups[index] = _groups[index] with { WasDeliveredVerbatim = true };
@@ -83,6 +85,8 @@ internal sealed class ChildAgentHistory
         // Prepare both histories from the same clean template so framing and replay are counted once.
         cancellationToken.ThrowIfCancellationRequested();
         var tools = ModelWireEstimator.EstimateTools(template.Tools, template.ToolTransportMode);
+
+        // Prepare a candidate with its complete wire estimate.
         ModelStreamRequest Prepare(ModelStreamRequest candidate)
         {
             var estimate = ModelWireEstimator.Estimate(
@@ -92,6 +96,8 @@ internal sealed class ChildAgentHistory
 
         // Reuse the prepared original for every no-op or rejected summary.
         var original = Prepare(template with { Messages = Messages.ToArray(), HistoryRewriteGeneration = RewriteGeneration });
+
+        // Keep the original request when compaction is disabled.
         if (!_options.Enabled || !_options.Summary.Enabled)
         {
             return original;
@@ -112,6 +118,8 @@ internal sealed class ChildAgentHistory
             retentionPressure: false,
             budgetPressure: false,
             child: _options);
+
+        // Skip compaction without pressure or before the next allowed round.
         if (!pressure.UnderPressure
             || (!pressure.IsRequired && _lastAttemptRound is { } last && round - last < _options.MinimumRoundsBetweenAttempts))
         {
@@ -126,6 +134,8 @@ internal sealed class ChildAgentHistory
             _options.Summary,
             Math.Max(1, _options.RecentTokens),
             retainRecentGroup: !initialEvidenceOnly);
+
+        // Require enough eligible content for a useful summary.
         if (prefix.Count == 0 || !pressure.CanSummarize(prefix, model.ModelId))
         {
             return original;
@@ -169,6 +179,8 @@ internal sealed class ChildAgentHistory
             var result = await compactor.CompactAsync(request, observer, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             activity?.SetTag("threadsmith.compaction.outcome", result.Outcome.ToString());
+
+            // Keep the original request when no summary is available.
             if (result.Summary is not { } summary)
             {
                 return original;
@@ -176,6 +188,8 @@ internal sealed class ChildAgentHistory
 
             // Accept only a summary whose cumulative coverage matches the selected oldest exchanges.
             var selected = prefix.TakeWhile(group => group.Sequence <= summary.ThroughGroupSequence).ToArray();
+
+            // Reject incomplete or inconsistent summary coverage.
             if (selected.Length == 0
                 || !summary.CoveredGroupSequences.SequenceEqual(
                     (_summary?.CoveredGroupSequences ?? []).Concat(selected.Select(group => group.Sequence))))
@@ -183,6 +197,7 @@ internal sealed class ChildAgentHistory
                 return original;
             }
 
+            // Retain evidence identities with the replacement summary.
             var sources = _archivedSources.Concat(selected.SelectMany(group => group.Sources)).Distinct().ToArray();
             var summaryMessage = ActiveTurnSummaryFormatter.CreateMessage(summary.Version, summary.Content, _prompts);
 
@@ -193,6 +208,7 @@ internal sealed class ChildAgentHistory
                 summaryMessage = summaryMessage with { Role = ModelMessageRole.User };
             }
 
+            // Keep the evidence index beside the summary in the replacement history.
             var indexMessage = new ModelMessage
             {
                 Role = summaryMessage.Role,
@@ -206,25 +222,36 @@ internal sealed class ChildAgentHistory
                     },
                 ],
             };
+
+            // Remove the selected exchanges and any prior summary and index.
             var removed = new HashSet<ModelMessage>(selected.SelectMany(group => group.Messages), ReferenceEqualityComparer.Instance);
+
+            // Remove the previous summary from active history.
             if (_summaryMessage is not null)
             {
                 removed.Add(_summaryMessage);
             }
 
+            // Remove the previous evidence index from active history.
             if (_indexMessage is not null)
             {
                 removed.Add(_indexMessage);
             }
 
+            // Insert the new summary once at the first removed exchange.
             var replacement = new List<ModelMessage>();
             var inserted = false;
+
+            // Copy retained messages and insert the replacement at the cut.
             foreach (var message in Messages)
             {
+                // Preserve messages outside the replaced prefix.
                 if (!removed.Contains(message))
                 {
                     replacement.Add(message);
                 }
+
+                // Insert the summary and index only once.
                 else if (!inserted)
                 {
                     replacement.Add(summaryMessage);
@@ -243,6 +270,8 @@ internal sealed class ChildAgentHistory
                 ?? throw new InvalidOperationException("The rewritten child request has no capacity estimate.");
             activity?.SetTag("threadsmith.compaction.after_input_tokens", after);
             var afterPressure = ModelWireEstimator.EstimatePressureInputTokens(after, prepared.Messages, model.ModelId);
+
+            // Reject a rewrite that does not save enough capacity.
             if (!pressure.Accepts(before - after, afterPressure))
             {
                 activity?.SetTag("threadsmith.compaction.outcome", "insufficient_savings");
@@ -251,11 +280,14 @@ internal sealed class ChildAgentHistory
 
             // Adopt the validated replay state and replacement messages only after savings admission succeeds.
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Adopt replay state only after the replacement is accepted.
             if (replayProjection is not null)
             {
                 original.TransientState?.AdoptHistoryRewrite(replayProjection);
             }
 
+            // Update active history and compaction state together.
             Messages.Clear();
             Messages.AddRange(replacement);
             _groups.RemoveRange(0, selected.Length);
@@ -283,7 +315,10 @@ internal sealed class ChildAgentHistory
 
     private void RecordGroup(IReadOnlyList<ModelMessage> messages, int round, IReadOnlyList<EvidenceId> evidenceIds)
     {
+        // Give the exchange a stable sequence for summary coverage and evidence lookup.
         var sequence = ++_sequence;
+
+        // Retain messages, evidence, and size as one complete exchange.
         _groups.Add(new ActiveTurnContinuationGroup
         {
             Sequence = sequence,

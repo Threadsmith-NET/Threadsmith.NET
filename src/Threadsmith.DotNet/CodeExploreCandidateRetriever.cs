@@ -22,10 +22,13 @@ internal static class CodeExploreCandidateRetriever
         CodeExploreOptions options,
         CancellationToken cancellationToken)
     {
+        // Restrict retrieval to the admitted declaration set.
         ArgumentNullException.ThrowIfNull(index);
         ArgumentNullException.ThrowIfNull(allowedEntries);
         ArgumentNullException.ThrowIfNull(request);
         var allowed = new HashSet<CodeExploreDeclarationCatalogEntry>();
+
+        // Record each declaration that retrieval can return.
         foreach (var entry in allowedEntries)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -61,6 +64,8 @@ internal static class CodeExploreCandidateRetriever
             CodeExploreCandidateTier.Peripheral,
             CodeExploreSelectionReason.None,
             cancellationToken);
+
+        // Include declarations selected by composition evidence.
         foreach (var entry in request.CompositionEntries)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -72,6 +77,7 @@ internal static class CodeExploreCandidateRetriever
                 CodeExploreSelectionReason.MultiTerm | CodeExploreSelectionReason.UserFocus);
         }
 
+        // Expand structural matches with query terms and explicit paths.
         AddIndexedCandidates(
             candidates,
             allowed,
@@ -102,6 +108,8 @@ internal static class CodeExploreCandidateRetriever
             CodeExploreCandidateTier.Peripheral,
             CodeExploreSelectionReason.None,
             cancellationToken);
+
+        // Include each explicit path and its direct matches.
         foreach (var path in request.Paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -114,6 +122,8 @@ internal static class CodeExploreCandidateRetriever
                 CodeExploreCandidateTier.ExactQualified,
                 CodeExploreSelectionReason.Path,
                 cancellationToken);
+
+            // Include declarations matched by the path suffix.
             foreach (var entry in path.MatchedEntries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -126,6 +136,7 @@ internal static class CodeExploreCandidateRetriever
             }
         }
 
+        // Add bounded spelling matches and return candidates in stable source order.
         AddFuzzyNameCandidates(
             candidates,
             allowed,
@@ -152,16 +163,20 @@ internal static class CodeExploreCandidateRetriever
         CodeExploreSelectionReason reasons,
         CancellationToken cancellationToken)
     {
+        // Expand each distinct key only within the admitted declaration set.
         foreach (var key in keys
             .Where(key => !string.IsNullOrWhiteSpace(key))
             .Distinct(StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Skip keys with no declaration postings.
             if (!postings.TryGetValue(key, out var entries))
             {
                 continue;
             }
 
+            // Merge only declarations admitted for this request.
             foreach (var entry in entries.Where(allowed.Contains))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -178,6 +193,7 @@ internal static class CodeExploreCandidateRetriever
         int maximumKeys,
         CancellationToken cancellationToken)
     {
+        // Prefer the strongest normalized form of each eligible query term.
         var variants = terms
             .SelectMany(CodeExploreTermNormalizer.CreateWeightedVariants)
             .Where(variant => variant.Value.Length >= MinimumPrefixTermLength)
@@ -186,17 +202,23 @@ internal static class CodeExploreCandidateRetriever
             .OrderBy(variant => variant.Kind)
             .ThenBy(variant => variant.Value, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+
+        // Limit prefix expansion before reading declaration postings.
         foreach (var variant in variants)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var matchingKeys = new List<string>();
             var prefixStart = FindPrefixStart(index.NameTermVocabulary, variant.Value);
+
+            // Read the contiguous vocabulary range for this prefix.
             for (var indexPosition = prefixStart;
                 indexPosition < index.NameTermVocabulary.Count;
                 indexPosition++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var key = index.NameTermVocabulary[indexPosition];
+
+                // Stop when the ordered vocabulary leaves the prefix range.
                 if (!key.StartsWith(variant.Value, StringComparison.OrdinalIgnoreCase))
                 {
                     break;
@@ -221,21 +243,27 @@ internal static class CodeExploreCandidateRetriever
 
     private static void AddBoundedPrefixKey(List<string> matchingKeys, string key, int maximumKeys)
     {
+        // Keep all matches until the prefix capacity is full.
         if (matchingKeys.Count < maximumKeys)
         {
             matchingKeys.Add(key);
             return;
         }
 
+        // Replace the least relevant key only when the new match is better.
         var leastRelevantIndex = 0;
+
+        // Find the weakest retained prefix match.
         for (var index = 1; index < matchingKeys.Count; index++)
         {
+            // Retain the index of the weaker key.
             if (ComparePrefixKeys(matchingKeys[index], matchingKeys[leastRelevantIndex]) > 0)
             {
                 leastRelevantIndex = index;
             }
         }
 
+        // Replace the weakest key only with a stronger match.
         if (ComparePrefixKeys(key, matchingKeys[leastRelevantIndex]) < 0)
         {
             matchingKeys[leastRelevantIndex] = key;
@@ -245,6 +273,8 @@ internal static class CodeExploreCandidateRetriever
     private static int ComparePrefixKeys(string left, string right)
     {
         var lengthComparison = left.Length.CompareTo(right.Length);
+
+        // Use name order only when both prefix keys have the same length.
         return lengthComparison != 0
             ? lengthComparison
             : StringComparer.OrdinalIgnoreCase.Compare(left, right);
@@ -252,15 +282,22 @@ internal static class CodeExploreCandidateRetriever
 
     private static int FindPrefixStart(IReadOnlyList<string> vocabulary, string prefix)
     {
+        // Find the first vocabulary entry that can match the prefix.
         var lower = 0;
         var upper = vocabulary.Count;
+
+        // Narrow the search to the first eligible vocabulary entry.
         while (lower < upper)
         {
             var midpoint = lower + ((upper - lower) / 2);
+
+            // Discard entries that sort before the prefix.
             if (StringComparer.OrdinalIgnoreCase.Compare(vocabulary[midpoint], prefix) < 0)
             {
                 lower = midpoint + 1;
             }
+
+            // Keep the midpoint as a possible first match.
             else
             {
                 upper = midpoint;
@@ -278,21 +315,28 @@ internal static class CodeExploreCandidateRetriever
         int maximumNames,
         CancellationToken cancellationToken)
     {
+        // Find nearby names without expanding short or duplicate queries.
         foreach (var queryName in queryNames
             .Where(name => name.Length >= MinimumFuzzyNameLength)
             .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var matchingNames = new List<(string Name, int Distance)>();
+
+            // Compare each catalog name within the edit-distance bound.
             foreach (var name in index.ExactNameVocabulary)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Skip names whose length already exceeds the distance bound.
                 if (Math.Abs(name.Length - queryName.Length) > MaximumFuzzyDistance)
                 {
                     continue;
                 }
 
                 var distance = CalculateBoundedEditDistance(queryName, name, MaximumFuzzyDistance);
+
+                // Retain only names close enough to the query.
                 if (distance <= MaximumFuzzyDistance)
                 {
                     matchingNames.Add((name, distance));
@@ -306,12 +350,16 @@ internal static class CodeExploreCandidateRetriever
                 .Take(maximumNames))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Skip matches whose declaration postings are unavailable.
                 if (!index.ExactNames.TryGetValue(match.Name, out var entries))
                 {
                     continue;
                 }
 
                 var score = Math.Max(40, 100 - (match.Distance * 25));
+
+                // Merge admitted declarations with the distance-based score.
                 foreach (var entry in entries.Where(allowed.Contains))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -333,12 +381,14 @@ internal static class CodeExploreCandidateRetriever
         CodeExploreCandidateTier tier,
         CodeExploreSelectionReason reasons)
     {
+        // Preserve a new candidate without losing stronger evidence from other channels.
         if (!candidates.TryGetValue(entry, out var existing))
         {
             candidates.Add(entry, new CodeExploreRetrievedCandidate(entry, tier, reasons, score));
             return;
         }
 
+        // Combine reasons while retaining the strongest tier and score.
         candidates[entry] = existing with
         {
             Tier = (CodeExploreCandidateTier)Math.Min((int)existing.Tier, (int)tier),
@@ -349,24 +399,32 @@ internal static class CodeExploreCandidateRetriever
 
     private static int CalculateBoundedEditDistance(string left, string right, int maximumDistance)
     {
+        // Resolve exact matches and impossible length differences before allocating rows.
         if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
         {
             return 0;
         }
 
+        // Reject length differences that cannot meet the distance bound.
         if (Math.Abs(left.Length - right.Length) > maximumDistance)
         {
             return maximumDistance + 1;
         }
 
+        // Compute edit distance with two rows and stop when the bound cannot be met.
         var previous = Enumerable.Range(0, right.Length + 1).ToArray();
         var current = new int[right.Length + 1];
+
+        // Build one distance row for each character in the left name.
         for (var leftIndex = 1; leftIndex <= left.Length; leftIndex++)
         {
             current[0] = leftIndex;
             var rowMinimum = current[0];
+
+            // Compare this character with each character in the right name.
             for (var rightIndex = 1; rightIndex <= right.Length; rightIndex++)
             {
+                // Charge a substitution only when the characters differ by more than case.
                 var substitutionCost = char.ToUpperInvariant(left[leftIndex - 1])
                     == char.ToUpperInvariant(right[rightIndex - 1])
                     ? 0
@@ -377,6 +435,7 @@ internal static class CodeExploreCandidateRetriever
                 rowMinimum = Math.Min(rowMinimum, current[rightIndex]);
             }
 
+            // Stop when no value in this row can meet the bound.
             if (rowMinimum > maximumDistance)
             {
                 return maximumDistance + 1;
@@ -388,6 +447,7 @@ internal static class CodeExploreCandidateRetriever
         return previous[right.Length];
     }
 
+    // Match source paths with the platform's case rules.
     private static StringComparer PathComparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;

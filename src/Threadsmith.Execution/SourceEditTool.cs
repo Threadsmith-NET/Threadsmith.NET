@@ -19,6 +19,7 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
     /// <summary>Initializes a new instance of the <see cref="SourceEditTool"/> class.</summary>
     public SourceEditTool(ICommandHandler<ApplySourceEditCommand, SourceEditReceipt> edits, IPromptLoader prompts, WorkspaceResourceLimits? limits = null)
     {
+        // Validate dependencies and resolve the mutation limit.
         ArgumentNullException.ThrowIfNull(edits);
         ArgumentNullException.ThrowIfNull(prompts);
         _edits = edits;
@@ -26,6 +27,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         var effectiveLimits = limits ?? new WorkspaceResourceLimits();
         effectiveLimits.Validate();
         _maximumMutations = effectiveLimits.MaximumMutations;
+
+        // Apply host limits to the advertised mutation schema.
         var schema = JsonNode.Parse(MutationInstructionSchema.Schema)
             ?? throw new InvalidOperationException("Mutation schema is unavailable.");
         var properties = schema["properties"]?.AsObject()
@@ -33,6 +36,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         var mutations = properties["mutations"] ?? throw new InvalidOperationException("Mutation schema has no operations.");
         mutations["minItems"] = 1;
         mutations["maxItems"] = effectiveLimits.MaximumMutations;
+
+        // Advertise the direct-edit tool and its execution requirements.
         _definition = new()
         {
             Id = "edit_source",
@@ -67,12 +72,16 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
     /// <inheritdoc />
     public override async Task<ToolExecution<SourceEditReceipt>> ExecuteAsync(SourceEditInput input, ToolExecutionContext context, CancellationToken cancellationToken = default)
     {
+        // Reserve enough output capacity to report the proven disk outcome.
         var maximumOutputBytes = context.MaximumOutputBytes ?? Definition.MaximumOutputBytes;
+
+        // Reject output limits that cannot hold the disk outcome.
         if (maximumOutputBytes < 1024)
         {
             throw new ToolArgumentValidationException("edit_source requires maximumOutputBytes of at least 1024 to preserve its disk outcome. No edit was attempted.");
         }
 
+        // Bind the edit identity, read observations, and child authority before admission.
         var workspaceId = context.Invocation.WorkspaceId ?? throw new InvalidOperationException("Source editing requires an active workspace.");
         var repositoryPath = context.Invocation.RepositoryPath;
         var reads = FileReadTracker.For(context.Invocation);
@@ -89,17 +98,23 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
             RequireCurrentFileObservation = context.Invocation.IsChildAgent
                 && context.Invocation.ChildAssignmentMode == AgentRunMode.SharedWorkspace,
         };
+
+        // Apply the edit through the shared owner and retain verified own-write observations.
         try
         {
             var receipt = await _edits.HandleAsync(command, cancellationToken);
+
+            // Retain observations for files written by this run.
             if (reads is not null && receipt.Status == SourceEditStatus.Applied)
             {
                 RecordWrittenFiles(receipt, reads, context.RunId, repositoryPath);
             }
 
+            // Bound transport output without changing the retained disk receipt.
             var bounded = BoundReceipt(receipt, maximumOutputBytes, _prompts.Get(PromptFileNames.ToolSourceEditReceiptTruncated), _prompts);
             var modelResult = CreateModelResult(bounded);
 
+            // Report analysis reuse separately from the edit outcome.
             var reuseDetail = receipt.Status == SourceEditStatus.Applied && receipt.Analysis is { CandidateReused: true, Obsolete: false, CommittedGeneration: not null }
                 ? "Candidate analysis reused for committed source" + (receipt.Analysis.Pending ? "; broader analysis pending" : string.Empty)
                 : null;
@@ -122,6 +137,7 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
         int maximumOutputBytes,
         IOutputSanitizer sanitizer)
     {
+        // Read the sanitized receipt as the only source for this boundary.
         var receipt = JsonSerializer.Deserialize<SourceEditReceipt>(resultJson)
             ?? throw new InvalidOperationException("The sanitized edit receipt could not be deserialized.");
 
@@ -140,8 +156,11 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
     /// <inheritdoc />
     protected override void ValidateInput(SourceEditInput input)
     {
+        // Require a rationale before checking operation count and endpoints.
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(input.Rationale);
+
+        // Reject malformed batches before direct-edit admission.
         if (input.Mutations is null || input.Mutations.Count == 0 || input.Mutations.Count > _maximumMutations
             || input.Mutations.Any(change => change is null || string.IsNullOrWhiteSpace(change.RelativePath)
                 || (change is MoveFileMutationProposal move && string.IsNullOrWhiteSpace(move.DestinationRelativePath))))
@@ -154,6 +173,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
     {
         // Include observations beyond proposal paths: semantic renames discover additional endpoints later.
         var observed = new Dictionary<string, string>(RepositoryPathPolicy.GetPathComparer(repositoryPath));
+
+        // Convert each recorded path to the edit endpoint format.
         foreach (var (path, sha256) in reads.GetObservations(runId))
         {
             observed.TryAdd(Path.GetRelativePath(repositoryPath, path).Replace('\\', '/'), sha256);
@@ -174,9 +195,12 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
 
     private static string CreateModelResult(SourceEditReceipt receipt)
     {
+        // Use a readable status and the bounded analysis projection for the model.
         var result = JsonSerializer.SerializeToNode(receipt)?.AsObject()
             ?? throw new InvalidOperationException("Source edit receipt could not be serialized.");
         result[nameof(receipt.Status)] = receipt.Status.ToString();
+
+        // Include only the model-facing analysis projection.
         if (receipt.Analysis is { } analysis)
         {
             result[nameof(receipt.Analysis)] = SourceEditAnalysisProjection.Create(analysis);
@@ -207,22 +231,32 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                 OriginalChangedFileCount = receipt.OriginalChangedFileCount ?? receipt.ChangedFiles.Count,
                 Detail = recoveryPath is not null || receipt.Status == SourceEditStatus.Conflict ? receipt.Detail : truncationDetail,
             };
+
+            // Remove optional payloads before reducing recovery detail.
             if (receipt.Commit is not null)
             {
                 receipt = receipt with { Commit = null };
             }
+
+            // Reduce diagnostics before removing changed file names.
             else if (receipt.Analysis is { Diagnostics.Count: > 0 } analysis)
             {
                 receipt = receipt with { Analysis = analysis with { Diagnostics = analysis.Diagnostics.Take(Math.Min(analysis.Diagnostics.Count / 2, maximumOutputBytes / 2)).ToArray(), FindingProjectionTruncated = true } };
             }
+
+            // Reduce the file list while retaining its original count.
             else if (receipt.ChangedFiles.Count > 0)
             {
                 receipt = receipt with { ChangedFiles = receipt.ChangedFiles.Take(Math.Min(receipt.ChangedFiles.Count / 2, maximumOutputBytes / 2)).ToArray() };
             }
+
+            // Remove remaining optional analysis when space is still limited.
             else if (receipt.Analysis is not null)
             {
                 receipt = receipt with { Analysis = null };
             }
+
+            // Reduce recovery text only after optional payloads are removed.
             else
             {
                 // Never reload prompts at the post-sanitization boundary.
@@ -232,6 +266,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                         PromptFileNames.ToolSourceEditCompactRecovery,
                         new Dictionary<string, string>(StringComparer.Ordinal) { ["RelativePath"] = recoveryPath });
                     receipt = receipt with { Detail = compact };
+
+                    // Return when the compact recovery text fits.
                     if (Fits(receipt))
                     {
                         return receipt;
@@ -240,6 +276,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                     // Keep the actual filename and mark omitted directories explicitly.
                     var fileName = Path.GetFileName(recoveryPath);
                     receipt = receipt with { Detail = compact.Replace(recoveryPath, ".../" + fileName, StringComparison.Ordinal) };
+
+                    // Return when the filename-only recovery text fits.
                     if (Fits(receipt))
                     {
                         return receipt;
@@ -252,6 +290,8 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                         var endLength = char.IsLowSurrogate(fileName[^32]) ? 31 : 32;
                         var abbreviated = fileName[..startLength] + "..." + fileName[^endLength..];
                         receipt = receipt with { Detail = compact.Replace(recoveryPath, abbreviated, StringComparison.Ordinal) };
+
+                        // Return when the shortened filename fits.
                         if (Fits(receipt))
                         {
                             return receipt;
@@ -259,6 +299,7 @@ public sealed class SourceEditTool : Tool<SourceEditInput, SourceEditReceipt>, I
                     }
                 }
 
+                // Keep a minimal disk-outcome envelope when recovery detail still cannot fit.
                 var bounded = receipt with { Detail = truncationDetail };
                 return Fits(bounded) ? bounded : bounded with { Detail = string.Empty };
             }

@@ -230,6 +230,7 @@ public sealed class CodeExploreSnapshotTests
         // A disabled cap must not overflow the scan calculation and hide projects after document 64.
         if (disableSummaryCap)
         {
+            // Add enough empty documents to cross the scan boundary.
             for (var index = 0; index < 64; index++)
             {
                 var name = $"Noise{index}.cs";
@@ -307,6 +308,8 @@ public sealed class CodeExploreSnapshotTests
         // Arrange: the long range makes a compact back-reference smaller than the source.
         await using var fixture = new SnapshotFixture(CreateLongSource());
         var entry = fixture.CreateVisibleEntry();
+
+        // Select the visible-source mismatch used by this scenario.
         entry = scenario switch
         {
             "miss" => entry with { Range = new SourceRange(100, 1, 110, 1) },
@@ -320,6 +323,8 @@ public sealed class CodeExploreSnapshotTests
 
         // Assert: a failed frontier check must not add another current-file read.
         Assert.Equal(1, fixture.Reader.Reads);
+
+        // Require a back-reference when the visible range matches.
         if (scenario == "match")
         {
             Assert.Empty(result.FileSections);
@@ -328,6 +333,8 @@ public sealed class CodeExploreSnapshotTests
             Assert.Equal(entry.FileSha256, backReference.FileSha256);
             Assert.Equal(1, result.Deduplication!.SuppressedRanges);
         }
+
+        // Require current source when the visible range does not match.
         else
         {
             Assert.Empty(result.BackReferences!);
@@ -566,6 +573,8 @@ public sealed class CodeExploreSnapshotTests
             Assert.Same(entered.Task, await Task.WhenAny(entered.Task, query).WaitAsync(token));
             await deadline.CancelAsync();
             Assert.Same(clock.Armed.Task, await Task.WhenAny(clock.Armed.Task, query).WaitAsync(token));
+
+            // Cancel the caller after the backstop is armed when requested.
             if (cancelCaller)
             {
                 await caller.CancelAsync();
@@ -578,6 +587,8 @@ public sealed class CodeExploreSnapshotTests
             {
                 await Assert.ThrowsAsync<SemanticOperationAbandonedException>(() => query.WaitAsync(token));
             }
+
+            // Check the partial source result when the caller remains active.
             else
             {
                 partial = await query.WaitAsync(token);
@@ -596,6 +607,8 @@ public sealed class CodeExploreSnapshotTests
         {
             // Join physical completion before disposing the engine, reader or workspace.
             release.Set();
+
+            // Join abandoned work before fixture disposal.
             if (fixture.AbandonedCompletion is { } completion)
             {
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(token));
@@ -603,6 +616,7 @@ public sealed class CodeExploreSnapshotTests
             }
         }
 
+        // Confirm that late worker completion does not change the published result.
         if (partial is not null)
         {
             Assert.Equal(published, JsonSerializer.Serialize(partial));
@@ -746,6 +760,7 @@ public sealed class CodeExploreSnapshotTests
 
     private static string CreateImpactSource()
     {
+        // Supply two target methods and their shared caller without disk access.
         return """
             namespace Example;
             public static class Target
@@ -766,6 +781,7 @@ public sealed class CodeExploreSnapshotTests
 
     private static CodeExploreDeclarationCatalogEntry CreateCatalogEntry(string name, string path)
     {
+        // Create a public method entry with a stable source location.
         return new CodeExploreDeclarationCatalogEntry(
             new SemanticSymbolIdentity($"M:Example.{name}", name, "Method"),
             name,
@@ -802,7 +818,10 @@ public sealed class CodeExploreSnapshotTests
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
+            // Expose when the engine arms its cancellation backstop.
             var timer = base.CreateTimer(callback, state, dueTime, period);
+
+            // Signal only the cancellation backstop timer.
             if (dueTime == Delay)
             {
                 Armed.TrySetResult();
@@ -875,6 +894,7 @@ public sealed class CodeExploreSnapshotTests
             // Supply the same additional documents to Roslyn and the current-source reader.
             if (additionalSources is not null)
             {
+                // Register each additional source in both fixture views.
                 foreach (var (name, content) in additionalSources)
                 {
                     solution = solution.AddDocument(DocumentId.CreateNewId(projectId), name, SourceText.From(content), filePath: Path.Combine(_repository, name));
@@ -914,6 +934,7 @@ public sealed class CodeExploreSnapshotTests
 
         public ToolExecutionContext CreateContext()
         {
+            // Bind tool execution to the prepared in-memory workspace.
             return new ToolExecutionContext(ToolInvocationId.New(), SessionId.New(), RunId.New(), new ToolInvocationContext
             {
                 RepositoryPath = _repository,
@@ -940,6 +961,7 @@ public sealed class CodeExploreSnapshotTests
 
         public SemanticEngine CreateEngine(BackstopClock clock)
         {
+            // Use the controlled clock and the same immutable compiler solution.
             return new SemanticEngine(
                 _events,
                 NullLogger<SemanticEngine>.Instance,
@@ -952,6 +974,7 @@ public sealed class CodeExploreSnapshotTests
 
         public ModelVisibleSourceEntry CreateVisibleEntry()
         {
+            // Describe source already visible to the model at generation one.
             return new ModelVisibleSourceEntry(
                 "holder",
                 "call",
@@ -998,6 +1021,8 @@ public sealed class CodeExploreSnapshotTests
                 _repository,
                 projectPath,
                 generation);
+
+            // Run the production query with the prepared snapshots and owner token.
             return _service.QueryCodeExploreSnapshotAsync(
                 _workspaceId,
                 request,
@@ -1017,6 +1042,7 @@ public sealed class CodeExploreSnapshotTests
                 CancellationToken queryDeadline,
                 CancellationToken cancellationToken)
             {
+                // Retain physical completion when the engine abandons its bounded wait.
                 try
                 {
                     return await engine.RunSnapshotQueryAsync(solution, operation, queryDeadline, cancellationToken);
@@ -1085,6 +1111,8 @@ public sealed class CodeExploreSnapshotTests
             // Count policy separately from fake disk access, including repeated delivery checks.
             PolicyCalls++;
             PolicyCallsByPath[path] = PolicyCallsByPath.GetValueOrDefault(path) + 1;
+
+            // Trigger cancellation once after the first source read.
             if (Reads > 0 && !CancellationTriggered && AfterFirstReadPolicyCheck is { } cancel)
             {
                 CancellationTriggered = true;
@@ -1098,11 +1126,14 @@ public sealed class CodeExploreSnapshotTests
         {
             // Model read-time policy without canceling a successfully completed primary capture.
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Reject source reads that fail the current path policy.
             if (!IsPathAllowed(path))
             {
                 throw new UnauthorizedAccessException();
             }
 
+            // Capture admitted source and update the fake read counters.
             var text = AdditionalSources.GetValueOrDefault(Path.GetFileName(path), Text);
             var bytes = Encoding.UTF8.GetByteCount(text);
             Assert.True(bytes <= maximumBytes);

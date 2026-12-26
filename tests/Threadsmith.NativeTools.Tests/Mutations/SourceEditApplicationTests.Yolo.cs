@@ -172,6 +172,8 @@ public sealed partial class SourceEditApplicationTests
         var edit = new SourceEditTool(application, TestPromptLoader.Instance);
         var read = new ReadFileTool(TestPromptLoader.Instance, new SecretOutputSanitizer());
         await using var scope = new ToolOperationScope(ct);
+
+        // Keep external reads and edits in the same operation and session policy.
         ToolExecutionContext Context() => new(ToolInvocationId.New(), fixture.SessionId, fixture.RunId, new ToolInvocationContext
         {
             RepositoryPath = fixture.Repository,
@@ -244,6 +246,8 @@ public sealed partial class SourceEditApplicationTests
         var bytes = await File.ReadAllBytesAsync(moved, ct);
         Assert.Equal(SourceEditStatus.Applied, (await edits.HandleAsync(command, ct)).Status);
         Assert.Equal(1, fixture.Commits.Count);
+
+        // Delete the moved artifact through the same durable edit path.
         var deleted = await edits.HandleAsync(
             command with
             {
@@ -263,6 +267,7 @@ public sealed partial class SourceEditApplicationTests
 
     private static SessionPolicyBinding CreateExternalEditPolicy(string repository)
     {
+        // Create a repository-bound policy for external edit tests.
         var binding = new SessionPolicyBinding();
         binding.Publish(new EffectiveSessionPolicy
         {
@@ -296,11 +301,14 @@ public sealed partial class SourceEditApplicationTests
                 RedirectStandardError = true,
             },
         };
+
+        // Set the junction command arguments in order.
         foreach (var argument in new[] { "/d", "/c", "mklink", "/J", Path.GetFullPath(link), Path.GetFullPath(target) })
         {
             process.StartInfo.ArgumentList.Add(argument);
         }
 
+        // Start the link command and drain both output streams.
         Assert.True(process.Start());
         var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -310,6 +318,7 @@ public sealed partial class SourceEditApplicationTests
         }
         catch (OperationCanceledException)
         {
+            // Stop the command if cancellation occurs before exit.
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
@@ -320,6 +329,7 @@ public sealed partial class SourceEditApplicationTests
             throw;
         }
 
+        // Check the command result after all process work has completed.
         Assert.True(process.ExitCode == 0, await output + await error);
     }
 }

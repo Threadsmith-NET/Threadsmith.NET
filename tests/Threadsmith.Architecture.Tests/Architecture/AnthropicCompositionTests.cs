@@ -20,6 +20,7 @@ public sealed class AnthropicCompositionTests
     [Fact]
     public async Task OneTrustedDiscoveryFeedsIndependentCatalogsAndExplicitDefault()
     {
+        // Arrange trusted discovery and a separate repository policy view.
         using var fixture = new Fixture();
         var id = AnthropicProfileIdentifiers.Create("primary", "claude-opus-5");
         fixture.WriteUser(new ModelProviderCatalogConfiguration
@@ -33,6 +34,8 @@ public sealed class AnthropicCompositionTests
 
         // Materialize both policy views from the same trusted discovery.
         var (ordinary, trusted) = await fixture.LoadAsync();
+
+        // Assert that discovery is shared but policy views remain separate.
         Assert.Equal(1, fixture.Handler.Calls);
         Assert.Equal(SecretProviderTrust.UserOwned, Assert.Single(fixture.Secrets.Requests).MinimumTrust);
         Assert.Equal(id, ordinary?.DefaultModelId);
@@ -62,6 +65,7 @@ public sealed class AnthropicCompositionTests
     [InlineData(false)]
     public async Task OptionalAnthropicOutagePreservesExistingProvider(bool missingKey)
     {
+        // Arrange an unavailable optional provider beside a configured provider.
         using var fixture = new Fixture();
         fixture.Secrets.Available = !missingKey;
         fixture.Handler.Status = HttpStatusCode.ServiceUnavailable;
@@ -79,7 +83,11 @@ public sealed class AnthropicCompositionTests
             ],
         };
         fixture.WriteUser(new ModelProviderCatalogConfiguration { Providers = [Provider("primary"), other] });
+
+        // Act through catalog loading with optional discovery unavailable.
         var (ordinary, trusted) = await fixture.LoadAsync();
+
+        // Assert that both views retain the unrelated model.
         Assert.Equal("Existing model", Assert.Single(ordinary?.ModelCatalog.Profiles ?? []).Name);
         Assert.Equal("Existing model", Assert.Single(trusted?.ModelCatalog.Profiles ?? []).Name);
         Assert.Equal(missingKey ? 0 : 1, fixture.Handler.Calls);
@@ -140,6 +148,8 @@ public sealed class AnthropicCompositionTests
                 SessionConfiguration = Path.Combine(directory, "session.json"),
                 SecretsConfiguration = Path.Combine(directory, "secrets.json"),
             };
+
+            // Keep discovery under fixture control without a client deadline.
             _http = new HttpClient(Handler) { Timeout = Timeout.InfiniteTimeSpan };
         }
 
@@ -197,8 +207,11 @@ public sealed class AnthropicCompositionTests
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            // Record the request before returning the controlled discovery response.
             cancellationToken.ThrowIfCancellationRequested();
             Calls++;
+
+            // Return the fixture catalog with the selected status.
             return Task.FromResult(new HttpResponseMessage(Status)
             {
                 Content = new StringContent("""{"data":[{"id":"claude-opus-5","display_name":"Fixture Claude","created_at":"2026-07-24T00:00:00Z","type":"model","max_input_tokens":200000,"max_tokens":32000,"capabilities":null}],"has_more":false,"first_id":"claude-opus-5","last_id":"claude-opus-5"}""", Encoding.UTF8, "application/json"),

@@ -232,10 +232,14 @@ public static class ModelRequestAdmissionEstimator
     public static ModelRequestAdmissionEstimate Estimate(ModelStreamRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // Resolve complete wire input and the enforced output ceiling.
         var wireEstimate = request.WireEstimate ?? EstimateWire(request);
         var outputTokens = request.AdmissionOutputTokenCeiling
             ?? request.MaximumOutputTokens
             ?? wireEstimate.OutputReserveTokens;
+
+        // Restrict output admission to the remaining model context capacity.
         if (request.AdmissionContextWindowTokens is { } contextWindowTokens)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(contextWindowTokens);
@@ -260,17 +264,26 @@ public static class ModelRequestAdmissionEstimator
     {
         ArgumentNullException.ThrowIfNull(wireEstimate);
         ArgumentOutOfRangeException.ThrowIfNegative(outputTokens);
+
+        // Keep cost absent unless reviewed pricing can supply it.
         decimal? cost = null;
+
+        // Calculate charges only from available pricing metadata.
         if (pricing is { PricesAvailable: true })
         {
+            // Calculate the complete admission charge without losing overflow safety.
             try
             {
                 cost = pricing.CalculateAdmission(wireEstimate.WireInputTokens, outputTokens);
             }
+
+            // Preserve unknown cost when provider pricing cannot be applied.
             catch (ModelProviderException)
             {
                 cost = null;
             }
+
+            // Saturate an excessive known charge instead of wrapping it.
             catch (OverflowException)
             {
                 cost = decimal.MaxValue;
@@ -294,9 +307,13 @@ public static class ModelRequestAdmissionEstimator
     {
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(second);
+
+        // Add known request dimensions without numeric wraparound.
         var inputTokens = SaturatingAdd(first.InputTokens, second.InputTokens);
         var outputTokens = SaturatingAdd(first.OutputTokens, second.OutputTokens);
         var calls = SaturatingAdd(first.Calls, second.Calls);
+
+        // Retain known cost and duration lower bounds without inventing missing values.
         decimal? cost = first.Cost is not null || second.Cost is not null
             ? SaturatingAdd(first.Cost ?? 0, second.Cost ?? 0)
             : null;
@@ -305,6 +322,8 @@ public static class ModelRequestAdmissionEstimator
                 first.WallClock?.Ticks ?? 0,
                 second.WallClock?.Ticks ?? 0))
             : null;
+
+        // Mark a dimension complete only when both sequential requests establish it.
         return new ModelRequestAdmissionEstimate(
             inputTokens,
             outputTokens,
@@ -323,6 +342,8 @@ public static class ModelRequestAdmissionEstimator
         ArgumentOutOfRangeException.ThrowIfNegative(estimate.OutputTokens);
         ArgumentOutOfRangeException.ThrowIfNegative(estimate.Calls);
         ArgumentOutOfRangeException.ThrowIfNegative(estimate.Cost ?? 0);
+
+        // Reject negative durations before mapping to execution-budget units.
         if (estimate.WallClock is { } wallClock && wallClock < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(estimate), "Wall-clock admission cannot be negative.");
@@ -337,21 +358,25 @@ public static class ModelRequestAdmissionEstimator
 
     private static long SaturatingAdd(long first, long second)
     {
+        // Saturate the token total at the largest supported value.
         return first > long.MaxValue - second ? long.MaxValue : first + second;
     }
 
     private static int SaturatingAdd(int first, int second)
     {
+        // Saturate the call total at the largest supported value.
         return first > int.MaxValue - second ? int.MaxValue : first + second;
     }
 
     private static decimal SaturatingAdd(decimal first, decimal second)
     {
+        // Saturate the known charge at the largest supported value.
         return first > decimal.MaxValue - second ? decimal.MaxValue : first + second;
     }
 
     private static ModelWireEstimate EstimateWire(ModelStreamRequest request)
     {
+        // Use structured messages or the legacy user-input envelope.
         var messages = request.Messages.Count > 0
             ? request.Messages
             :
@@ -363,6 +388,8 @@ public static class ModelRequestAdmissionEstimator
                     Content = [new ModelContentPart { Content = request.Input }],
                 },
             ];
+
+        // Bound the stable prefix to the messages actually estimated.
         var stablePrefixMessageCount = Math.Min(
             request.Layout?.StablePrefixMessageCount ?? 0,
             messages.Count);
@@ -553,8 +580,12 @@ public static class ModelToolCanonicalizer
         IEnumerable<ModelToolDefinition> definitions)
     {
         ArgumentNullException.ThrowIfNull(definitions);
+
+        // Prepare an ordered inventory with unique case-insensitive tool identities.
         var canonical = new List<ModelToolDefinition>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Validate and canonicalize each definition in stable group and name order.
         foreach (var definition in definitions
             .OrderBy(item => ResolveGroup(item.Name), StringComparer.Ordinal)
             .ThenBy(item => item.Name, StringComparer.Ordinal))
@@ -563,6 +594,8 @@ public static class ModelToolCanonicalizer
             ArgumentException.ThrowIfNullOrWhiteSpace(definition.Name);
             ArgumentException.ThrowIfNullOrWhiteSpace(definition.Description);
             ArgumentException.ThrowIfNullOrWhiteSpace(definition.ArgumentsJsonSchema);
+
+            // Reject duplicate tool identities before publishing the inventory.
             if (!names.Add(definition.Name))
             {
                 throw new InvalidOperationException($"Duplicate model tool id '{definition.Name}'.");
@@ -598,6 +631,8 @@ public static class ModelToolCanonicalizer
     {
         ArgumentNullException.ThrowIfNull(definitions);
         ArgumentNullException.ThrowIfNull(prompts);
+
+        // Render admitted tool definitions through the deployed text template.
         var parts = definitions.Select(definition =>
             prompts.Render(
                 PromptFileNames.SystemToolInventoryTextFallback,
@@ -621,6 +656,7 @@ public static class ModelToolCanonicalizer
 
     private static string CanonicalizeSchema(string toolName, string schemaJson)
     {
+        // Parse schemas without comments or trailing commas.
         JsonNode? node;
         try
         {
@@ -630,11 +666,14 @@ public static class ModelToolCanonicalizer
                 AllowTrailingCommas = false,
             });
         }
+
+        // Translate schema syntax errors at the tool-definition boundary.
         catch (JsonException exception)
         {
             throw new InvalidOperationException($"Tool '{toolName}' has an invalid JSON argument schema.", exception);
         }
 
+        // Require an object schema before recursive canonicalization.
         if (node is not JsonObject schema)
         {
             throw new InvalidOperationException($"Tool '{toolName}' argument schema must be a JSON object.");
@@ -646,15 +685,19 @@ public static class ModelToolCanonicalizer
             ValidateNoDuplicateProperties(toolName, document.RootElement, "$");
         }
 
+        // Emit deterministic property ordering after duplicate checks succeed.
         var canonical = CanonicalizeNode(schema, propertyName: null);
         return canonical.ToJsonString(JsonOptions);
     }
 
     private static JsonNode CanonicalizeNode(JsonNode node, string? propertyName)
     {
+        // Rebuild object properties in ordinal order.
         if (node is JsonObject jsonObject)
         {
             var result = new JsonObject();
+
+            // Canonicalize each populated child while retaining null values.
             foreach ((var key, var value) in jsonObject.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
                 result.Add(key, value is null ? null : CanonicalizeNode(value, key));
@@ -663,9 +706,12 @@ public static class ModelToolCanonicalizer
             return result;
         }
 
+        // Preserve array order except for unordered required-property names.
         if (node is JsonArray jsonArray)
         {
             JsonNode?[] values = [.. jsonArray.Select(value => value?.DeepClone())];
+
+            // Sort required-property names only when every member is a string.
             if (string.Equals(propertyName, "required", StringComparison.Ordinal)
                 && values.All(value => value is JsonValue jsonValue
                     && jsonValue.TryGetValue<string>(out _)))
@@ -674,6 +720,8 @@ public static class ModelToolCanonicalizer
             }
 
             var result = new JsonArray();
+
+            // Canonicalize each array member without changing other array semantics.
             foreach (var value in values)
             {
                 result.Add(value is null ? null : CanonicalizeNode(value, propertyName: null));
@@ -690,11 +738,15 @@ public static class ModelToolCanonicalizer
         JsonElement element,
         string path)
     {
+        // Validate property identity at each object boundary.
         if (element.ValueKind == JsonValueKind.Object)
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
+
+            // Track exact property names and inspect nested schema values.
             foreach (var property in element.EnumerateObject())
             {
+                // Reject duplicates before ordering can hide them.
                 if (!names.Add(property.Name))
                 {
                     throw new InvalidOperationException(
@@ -704,9 +756,13 @@ public static class ModelToolCanonicalizer
                 ValidateNoDuplicateProperties(toolName, property.Value, $"{path}.{property.Name}");
             }
         }
+
+        // Inspect all array members for nested duplicate properties.
         else if (element.ValueKind == JsonValueKind.Array)
         {
             var index = 0;
+
+            // Retain the exact array position in error paths.
             foreach (var item in element.EnumerateArray())
             {
                 ValidateNoDuplicateProperties(toolName, item, $"{path}[{index}]");
@@ -718,6 +774,8 @@ public static class ModelToolCanonicalizer
     private static string ResolveGroup(string toolName)
     {
         var separator = toolName.IndexOfAny([':', '.', '/']);
+
+        // Use the explicit namespace prefix or the core tool group.
         return separator > 0 ? toolName[..separator] : "core";
     }
 }
@@ -732,9 +790,13 @@ public static class ModelWireEstimator
         IPromptLoader? prompts = null)
     {
         ArgumentNullException.ThrowIfNull(tools);
+
+        // Prepare independent native and text transport allowances.
         var textToolTokens = 0;
         var components = new List<ContextUsageComponent>();
         var nativeTokens = 0;
+
+        // Estimate the deployed textual inventory for legacy transport.
         if (toolTransportMode == ToolTransportMode.Text)
         {
             var textPrompts = prompts
@@ -742,6 +804,8 @@ public static class ModelWireEstimator
             textToolTokens = EstimateCharacters(ModelToolCanonicalizer.RenderText(tools, textPrompts).Length);
             components.Add(new("text-tool-allowance", "Provider overhead/replay", "Text tool capacity allowance", "Capacity allowances", textToolTokens));
         }
+
+        // Attribute native definitions using cumulative inventory rounding.
         else
         {
             var serialized = JsonSerializer.Serialize(tools);
@@ -749,6 +813,8 @@ public static class ModelWireEstimator
             using var document = JsonDocument.Parse(serialized);
             var characters = 1;
             var index = 0;
+
+            // Assign the incremental serialized token contribution to each tool.
             foreach (var element in document.RootElement.EnumerateArray())
             {
                 var before = EstimateCharacters(characters);
@@ -760,6 +826,7 @@ public static class ModelWireEstimator
             components.Add(new("tools:framing", "Provider overhead/replay", "Tool inventory framing", "Native tools", nativeTokens - components.Sum(item => item.Tokens)));
         }
 
+        // Publish reusable totals and their ordered attribution.
         return new ModelWireToolEstimate
         {
             NativeToolTokens = nativeTokens,
@@ -772,6 +839,8 @@ public static class ModelWireEstimator
     public static int EstimatePressureInputTokens(int wireInputTokens, IReadOnlyList<ModelMessage> messages, string? modelId)
     {
         ArgumentNullException.ThrowIfNull(messages);
+
+        // Keep the original estimate when model-specific repricing is unavailable.
         if (string.IsNullOrWhiteSpace(modelId) || wireInputTokens == int.MaxValue)
         {
             return wireInputTokens;
@@ -779,10 +848,14 @@ public static class ModelWireEstimator
 
         // Keep all prepared framing, tool and private replay allowances in the original units.
         var pressure = (long)wireInputTokens;
+
+        // Reprice only image contributions already included in visible messages.
         foreach (var message in messages)
         {
+            // Inspect every part without changing text or framing allowances.
             foreach (var part in message.Content)
             {
+                // Replace the conservative allowance only for a visible image.
                 if (part.IsModelVisible && part.Image is { } image)
                 {
                     pressure -= ModelImages.EstimateTokens(image) - ModelImages.EstimatePressureTokens(image, modelId);
@@ -827,26 +900,34 @@ public static class ModelWireEstimator
         ArgumentOutOfRangeException.ThrowIfNegative(outputReserveTokens);
         ArgumentOutOfRangeException.ThrowIfNegative(tools.NativeToolTokens);
         ArgumentOutOfRangeException.ThrowIfNegative(tools.TextToolTokens);
+
+        // Validate provider-owned instructions before estimating their contribution.
         if (providerInstructions is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(providerInstructions.SectionId);
             ArgumentNullException.ThrowIfNull(providerInstructions.Content);
         }
 
+        // Prepare section totals and additive component attribution.
         var sections = new Dictionary<string, int>(StringComparer.Ordinal);
         var components = new List<ContextUsageComponent>();
         var logicalTokens = 0;
         var stablePrefixTokens = 0;
         var toolComponents = new List<ContextUsageComponent>(tools.Components ?? []);
         var unattributedTools = (long)tools.NativeToolTokens + tools.TextToolTokens - toolComponents.Sum(item => item.Tokens);
+
+        // Retain tool allowance not covered by individual definition sizes.
         if (unattributedTools > 0)
         {
             toolComponents.Add(new("tools:unallocated", "Tools", "Tool inventory (individual sizes unavailable)", "Tools", unattributedTools));
         }
 
+        // Estimate the optional instruction block independently of messages.
         var providerInstructionTokens = providerInstructions is null
             ? 0
             : EstimateCharacters(providerInstructions.Content.Length);
+
+        // Attribute provider instructions before the ordinary message sequence.
         if (providerInstructions is not null)
         {
             sections[providerInstructions.SectionId] = providerInstructionTokens;
@@ -855,6 +936,7 @@ public static class ModelWireEstimator
             components.Add(new("provider-instructions", "System prompt", providerInstructions.SectionId, "Provider instructions", providerInstructionTokens));
         }
 
+        // Locate the native tool position in the canonical message order.
         var conversationPolicyIndex = messages.Select((message, index) => (message, index))
             .Where(item => item.message.SectionId == "conversation-policy")
             .Select(item => item.index)
@@ -865,6 +947,8 @@ public static class ModelWireEstimator
             : messages.TakeWhile(message => message.Role is ModelMessageRole.System or ModelMessageRole.Developer).Count();
         var nativeToolsInStablePrefix = tools.NativeToolTokens > 0
             && nativeToolInsertionIndex <= stablePrefixMessageCount;
+
+        // Charge native tools to the stable prefix only when their position belongs to it.
         if (nativeToolsInStablePrefix)
         {
             stablePrefixTokens = checked(stablePrefixTokens + tools.NativeToolTokens);
@@ -873,11 +957,13 @@ public static class ModelWireEstimator
         // Attribute messages in context order, inserting native tools at their wire position.
         for (var index = 0; index < messages.Count; index++)
         {
+            // Insert native tool attribution at its actual wire position.
             if (tools.NativeToolTokens > 0 && index == nativeToolInsertionIndex)
             {
                 components.AddRange(toolComponents);
             }
 
+            // Add visible content, image, and tool-correlation contributions.
             var message = messages[index];
             var tokens = checked(
                 EstimateCharacters(message.GetModelVisibleContentLength())
@@ -889,12 +975,15 @@ public static class ModelWireEstimator
                 : tokens;
             logicalTokens = checked(logicalTokens + tokens);
             components.Add(ContextUsageAttribution.Message(message, index, "Messages", tokens, length => EstimateCharacters(length)));
+
+            // Include only leading stable messages and their framing in prefix totals.
             if (index < stablePrefixMessageCount)
             {
                 stablePrefixTokens = checked(stablePrefixTokens + tokens + 3);
             }
         }
 
+        // Append native tools when their wire position follows all messages.
         if (tools.NativeToolTokens > 0 && nativeToolInsertionIndex == messages.Count)
         {
             components.AddRange(toolComponents);
@@ -907,11 +996,14 @@ public static class ModelWireEstimator
             + tools.NativeToolTokens
             + tools.TextToolTokens
             + framingTokens);
+
+        // Add non-native tool allowances outside native insertion points.
         if (tools.NativeToolTokens == 0)
         {
             components.AddRange(toolComponents);
         }
 
+        // Complete component attribution and publish the immutable wire estimate.
         components.Add(new("framing", "Provider overhead/replay", "Message / request framing", "Capacity allowances", framingTokens));
         var stablePrefixComponentCount = (providerInstructions is null ? 0 : 1)
             + stablePrefixMessageCount
@@ -934,6 +1026,7 @@ public static class ModelWireEstimator
 
     private static int EstimateCharacters(int characters)
     {
+        // Keep empty fields free and round nonempty fields up to token units.
         return characters == 0
         ? 0
         : Math.Max(1, checked(characters + 3) / 4);

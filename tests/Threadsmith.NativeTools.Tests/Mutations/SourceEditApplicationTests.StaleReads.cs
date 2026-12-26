@@ -217,6 +217,8 @@ public sealed partial class SourceEditApplicationTests
         await read.ExecuteAsync(new ReadFileInput { Path = "notes.md" }, CreateStaleReadContext(fixture, scope, second), ct);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Hold publication at an explicit commit boundary.
         fixture.Commits.WriteOverride = async (command, token) =>
         {
             entered.TrySetResult();
@@ -254,6 +256,8 @@ public sealed partial class SourceEditApplicationTests
             // Always release and join both calls before the fixture removes its files.
             release.TrySetResult();
             var pending = new List<Task> { sourceWrite };
+
+            // Join the artifact write if it started.
             if (artifactWrite is not null)
             {
                 pending.Add(artifactWrite);
@@ -280,6 +284,7 @@ public sealed partial class SourceEditApplicationTests
 
     private static ToolExecutionContext CreateStaleReadContext(EditFixture fixture, ToolOperationScope scope, RunId runId)
     {
+        // Bind observations to the shared operation and the requesting run.
         return new(ToolInvocationId.New(), fixture.SessionId, runId, new ToolInvocationContext
         {
             RepositoryPath = fixture.Repository,

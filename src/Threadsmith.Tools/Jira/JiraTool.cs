@@ -20,10 +20,13 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
         IPromptLoader prompts,
         TimeProvider? timeProvider = null)
     {
+        // Validate dependencies before constructing the tool definition.
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(prompts);
         JiraOptions.Validate(options);
+
+        // Bind dependencies and prepare the bounded account description.
         _client = client;
         _options = options;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -32,11 +35,14 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => $"{pair.Key} ({JiraAddress.ValidateSiteUrl(pair.Value.SiteUrl).IdnHost})");
         var providerDescription = string.Join(", ", providers);
+
+        // Reject account descriptions that exceed the shared limit.
         if (Encoding.UTF8.GetByteCount(providerDescription) > JiraOptions.MaximumProviderDescriptionBytes)
         {
             throw new InvalidOperationException("The Jira provider description exceeds its aggregate bound.");
         }
 
+        // Declare the read-only tool and its consent requirements.
         Definition = ToolDefinitionFactory.WithStringEnum(
             ToolDefinitionFactory.Create<JiraInput, JiraReadOutput>(
                 "jira",
@@ -70,6 +76,7 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
         ToolExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        // Resolve the account and retrieve its bounded issue description.
         var resolved = Resolve(input);
         var maximumOutputBytes = context.MaximumOutputBytes ?? Definition.MaximumOutputBytes;
         var issue = await _client.ReadIssueAsync(
@@ -78,6 +85,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             resolved.RequestedKey,
             Math.Min(_options.MaximumBodyBytes, maximumOutputBytes),
             cancellationToken);
+
+        // Build the issue result with retrieval and coverage metadata.
         var site = JiraAddress.ValidateSiteUrl(resolved.Provider.SiteUrl);
         var output = new JiraReadOutput
         {
@@ -95,6 +104,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             BodyComplete = issue.BodyComplete,
             Limitations = issue.Limitations,
         };
+
+        // Fit the result and report its final coverage in the activity detail.
         var bounded = BoundOutput(
             output,
             maximumOutputBytes);
@@ -122,6 +133,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
         ArgumentNullException.ThrowIfNull(context);
         var output = JsonSerializer.Deserialize<JiraReadOutput>(resultJson)
             ?? throw new InvalidOperationException("The sanitized Jira result could not be deserialized.");
+
+        // Apply the output limit again after sanitization.
         var bounded = BoundOutput(output, maximumOutputBytes);
         return new PostSanitizationToolOutput(
             JsonSerializer.Serialize(bounded.Output),
@@ -132,12 +145,16 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
     /// <summary>Validates the bounded Jira project-key and issue-number grammar.</summary>
     internal static bool IsValidIssueKey(string value)
     {
+        // Reject keys outside the supported length range.
         if (value.Length is < 3 or > 128)
         {
             return false;
         }
 
+        // Check the project prefix and positive issue number together.
         var separator = value.LastIndexOf('-');
+
+        // Reject malformed separators, project characters, or issue numbers.
         if (separator < 1 || separator == value.Length - 1
             || !char.IsAsciiLetter(value[0])
             || value[1..separator].Any(character =>
@@ -190,6 +207,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumOutputBytes);
+
+        // Return the original result when it fits the output limit.
         if (JsonSerializer.SerializeToUtf8Bytes(output).Length <= maximumOutputBytes)
         {
             return new OutputBoundaryResult(output, false);
@@ -205,6 +224,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             Body = string.Empty,
             Limitations = BoundLimitations(limitations),
         };
+
+        // Remove the summary when the metadata alone needs more space.
         if (JsonSerializer.SerializeToUtf8Bytes(bounded).Length > maximumOutputBytes)
         {
             limitations.Add("summary-truncated");
@@ -216,6 +237,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
         }
 
         var emptySize = JsonSerializer.SerializeToUtf8Bytes(bounded).Length;
+
+        // Reject limits that cannot hold the required metadata.
         if (emptySize > maximumOutputBytes)
         {
             throw new ToolExecutionException(
@@ -231,6 +254,8 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             Body = body,
             BodyComplete = !bodyTruncated && output.BodyComplete,
         };
+
+        // Shorten the body until its escaped JSON fits.
         while (body.Length > 0 && JsonSerializer.SerializeToUtf8Bytes(bounded).Length > maximumOutputBytes)
         {
             candidateBytes = candidateBytes * 3 / 4;
@@ -242,6 +267,7 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             };
         }
 
+        // Reject any result that still exceeds the final limit.
         if (JsonSerializer.SerializeToUtf8Bytes(bounded).Length > maximumOutputBytes)
         {
             throw new ToolExecutionException(
@@ -263,11 +289,14 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
     private JiraResolvedIssue Resolve(JiraInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        // Permit only the supported read operation.
         if (!string.Equals(input.Kind, "read", StringComparison.Ordinal))
         {
             throw new ToolArgumentValidationException("Jira kind must be the string \"read\".");
         }
 
+        // Require a bounded issue identifier before account selection.
         if (string.IsNullOrWhiteSpace(input.Issue) || input.Issue.Length > 2048)
         {
             throw new ToolArgumentValidationException("Provide a bounded Jira issue key or HTTPS /browse/{key} URL.");
@@ -281,12 +310,15 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
                 && (parsed.Host is null || MatchesBrowseHost(pair.Value, parsed.Host)))
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .ToArray();
+
+        // Reject issue identifiers with no configured account match.
         if (candidates.Length == 0)
         {
             throw new ToolArgumentValidationException(
                 "No enabled configured Jira account matches this issue. Configure a matching account or pass its provider ID.");
         }
 
+        // Require an explicit account when several accounts match.
         if (candidates.Length > 1)
         {
             var ids = string.Join(", ", candidates.Take(3).Select(pair => pair.Key));
@@ -301,11 +333,14 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
     private static (string Key, string? Host) ParseIssue(string issue)
     {
         var normalizedKey = issue.ToUpperInvariant();
+
+        // Accept a valid issue key without URL parsing.
         if (IsValidIssueKey(normalizedKey))
         {
             return (normalizedKey, null);
         }
 
+        // Reject unsafe URL forms before reading their route.
         if (!Uri.TryCreate(issue, UriKind.Absolute, out var uri)
             || uri.Scheme != Uri.UriSchemeHttps
             || !uri.IsDefaultPort
@@ -317,10 +352,13 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
             throw new ToolArgumentValidationException("Provide an HTTPS Jira /browse/{key} URL without credentials.");
         }
 
+        // Accept only the supported browse route after URL validation.
         var path = uri.AbsolutePath.EndsWith("/", StringComparison.Ordinal)
             ? uri.AbsolutePath[..^1]
             : uri.AbsolutePath;
         var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        // Reject routes that do not identify one valid issue.
         if (parts.Length != 2 || !parts[0].Equals("browse", StringComparison.Ordinal)
             || !IsValidIssueKey(parts[1].ToUpperInvariant()))
         {
@@ -333,6 +371,7 @@ public sealed class JiraTool : Tool<JiraInput, JiraReadOutput>, IPostSanitizatio
 
     private static bool MatchesBrowseHost(JiraProviderOptions provider, string host)
     {
+        // Match the primary site before checking configured aliases.
         if (JiraAddress.ValidateSiteUrl(provider.SiteUrl).IdnHost.Equals(host, StringComparison.OrdinalIgnoreCase))
         {
             return true;

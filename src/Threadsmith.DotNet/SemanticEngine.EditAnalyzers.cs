@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Threadsmith.Core;
 
-/// <summary>Selected document analyzer operations shared by experiments and automatic edit feedback.</summary>
+/// <content>Selected document analyzer operations shared by experiments and automatic edit feedback.</content>
 public sealed partial class SemanticEngine
 {
     /// <summary>Measures matching immutable document coverage through the production snapshot queue and lifetime owner.</summary>

@@ -85,14 +85,18 @@ public static class ContextUsageTests
     [Fact]
     public static void RequestDetailRetentionIsBoundedWithoutErasingUsageStatus()
     {
+        // Arrange more sessions than the detail retention limit.
         var usage = new SessionUsageProjection(maximumContextSnapshots: 2);
         var sessions = Enumerable.Range(0, 3).Select(_ => SessionId.New()).ToArray();
+
+        // Act by preparing one request per session.
         foreach (var session in sessions)
         {
             var run = RunId.New();
             usage.ObservePreparedRequest(session, new ModelRequestUsageId(run, "conversation", 0, Guid.NewGuid()), Request(run), 10000);
         }
 
+        // Assert that eviction removes detail but retains numeric status.
         Assert.Null(usage.GetRequestStatus(sessions[0])?.ContextUsage);
         Assert.NotNull(usage.GetRequestStatus(sessions[0])?.ContextTokens);
         Assert.All(sessions.Skip(1), session => Assert.NotNull(usage.GetRequestStatus(session)?.ContextUsage));
@@ -102,6 +106,7 @@ public static class ContextUsageTests
     [Fact]
     public static void EstimatesPreserveRepeatedOccurrencesAndAdditiveSourcesWithoutSerializingProvenance()
     {
+        // Arrange repeated message content with separate source ranges and tool sizes.
         var message = new ModelMessage
         {
             Role = ModelMessageRole.Developer,
@@ -114,8 +119,12 @@ public static class ContextUsageTests
             new ModelToolDefinition { Name = "small", Description = "small", ArgumentsJsonSchema = "{}" },
             new ModelToolDefinition { Name = "large", Description = new string('x', 1000), ArgumentsJsonSchema = "{}" },
         };
+
+        // Act with and without source attribution.
         var estimate = ModelWireEstimator.Estimate([message, message], tools, ToolTransportMode.Native, 1, 100);
         var plain = ModelWireEstimator.Estimate([message with { Sources = [] }, message with { Sources = [] }], tools, ToolTransportMode.Native, 1, 100);
+
+        // Assert unchanged estimates and additive component totals.
         Assert.Equal(plain.WireInputTokens, estimate.WireInputTokens);
         Assert.Equal(JsonSerializer.Serialize(message with { Sources = [] }), JsonSerializer.Serialize(message));
         Assert.Equal(estimate.WireInputTokens, estimate.Components.Sum(item => item.Tokens));
@@ -124,6 +133,8 @@ public static class ContextUsageTests
         Assert.All(messageComponents, item => Assert.Equal(item.Tokens, item.Children.Sum(child => child.Tokens)));
         Assert.All(estimate.Components.TakeWhile(item => item.Container != "Messages"), item => Assert.Equal("Native tools", item.Container));
         Assert.True(estimate.Components.Single(item => item.Label == "large").Tokens > estimate.Components.Single(item => item.Label == "small").Tokens);
+
+        // Check category totals and percentage formatting separately.
         var categories = ContextUsageFormatter.Categories(Snapshot(estimate));
         Assert.Equal(estimate.WireInputTokens, categories.Sum(item => item.Tokens));
         Assert.Equal(2, categories.Single(item => item.Category == "Appended prompts").Tokens);
@@ -138,6 +149,7 @@ public static class ContextUsageTests
     [InlineData(true)]
     public static async Task TypedAndGestureCommandsUseSameReadOnlySnapshotQuery(bool gesture)
     {
+        // Arrange a captured request and an assembler that permits inspection only.
         var usage = new SessionUsageProjection();
         var assembler = new InspectionOnlyAssembler();
         var dispatcher = new InspectionDispatcher(new ConversationContextApplication(assembler, usage));
@@ -162,14 +174,19 @@ public static class ContextUsageTests
         usage.ObservePreparedRequest(dispatcher.SessionId, identity with { RunId = child, InvocationId = Guid.NewGuid() }, Request(child), 8000);
         Assert.Same(submitted, usage.GetRequestStatus(dispatcher.SessionId)?.ContextUsage);
 
+        // Act through the shared interaction coordinator.
         var surface = new RecordingSurface(gesture);
         await using var events = new DomainEventStream();
         var coordinator = new InteractionCoordinator(new InteractionPresenter(dispatcher, new InMemoryProjectionStore()), events, surface, sessionUsage: usage);
         await coordinator.RunAsync(cancellationToken: TestContext.Current.CancellationToken).WaitAsync(TestContext.Current.CancellationToken);
+
+        // Assert that both entry points inspect the existing snapshot only.
         Assert.Same(submitted, Assert.Single(surface.Snapshots));
         Assert.Equal(1, dispatcher.Queries);
         Assert.Equal(run, Assert.Single(assembler.Reads));
         Assert.Equal(submitted.InputTokens, usage.GetRequestStatus(dispatcher.SessionId)?.ContextTokens);
+
+        // Restore counters without restoring transient request detail.
         usage.Restore(dispatcher.SessionId, new SessionDurableUsage(0, 0, false, false, false));
         Assert.Null(usage.GetRequestStatus(dispatcher.SessionId));
     }
@@ -178,6 +195,7 @@ public static class ContextUsageTests
     [Fact]
     public static void NativeModalHandlesLargeInventoryWithoutFullListRendering()
     {
+        // Arrange a large inventory with terminal controls in display labels.
         var components = Enumerable.Range(0, 1000)
             .Select(index => new ContextUsageComponent($"message:{index}", "Conversation", $"User {index} 中文 é\u001b[2J", "Messages", 10L + index))
             .Concat(Enumerable.Range(0, 200)
@@ -188,6 +206,8 @@ public static class ContextUsageTests
             WireInputTokens = (int)components.Sum(item => item.Tokens),
             Components = components,
         });
+
+        // Act through navigation and resize while recording allocations.
         var before = GC.GetAllocatedBytesForCurrentThread();
         var start = Stopwatch.GetTimestamp();
         var modal = new ContextUsageModal(snapshot, _ => CellStyle.Default, () => { }, () => { });
@@ -201,6 +221,8 @@ public static class ContextUsageTests
         var rendered = Read(buffer);
         Assert.Contains("tool:199 · 219 tokens", rendered, StringComparison.Ordinal);
         Assert.DoesNotContain('\u001b', rendered);
+
+        // Assert bounded rendering allocation after the final row remains visible.
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         TestContext.Current.TestOutputHelper?.WriteLine($"1,200 entries: {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms, {allocated:N0} allocated bytes.");
         Assert.True(allocated < 10_000_000, $"Unexpected full-inventory rendering allocation: {allocated:N0}");
@@ -212,17 +234,21 @@ public static class ContextUsageTests
     [InlineData(true)]
     public static async Task SynthesizedMouseRouteRequestsMapAndPreservesDraft(bool active)
     {
+        // Arrange an observed terminal with test-owned cancellation.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         using var backend = new ObservedBackend(120, 35);
         await using var surface = new TuiKitSurface(BuiltInThemes.Create()[0], timeout.Cancel, backend);
         await surface.RunAsync(
             async token =>
         {
+            // Arrange a draft in either composer or active-run input mode.
             var read = surface.ReadComposerAsync(new ComposerRequest("MAIN > "), token);
             await surface.PresentAsync(new PresentationBatch([]), token);
             backend.FeedInput("draft");
             _ = await backend.WaitForOutputAsync("draft", token);
             IActiveRunInputLease? lease = null;
+
+            // Transfer the submitted draft to active-run input when requested.
             if (active)
             {
                 backend.FeedInput("\r");
@@ -230,17 +256,22 @@ public static class ContextUsageTests
                 lease = surface.BeginActiveRunInput(new FakeTimeProvider());
             }
 
+            // Act by routing a deterministic double click through native input.
             var clicks = new ClickSynthesizer();
             _ = clicks.RegisterPress(MouseButton.Left, 117, 3, 0);
             var clickCount = clicks.RegisterPress(MouseButton.Left, 117, 3, 1);
             var application = (TuiApplication)typeof(TuiKitSurface).GetField("_app", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(surface)!;
             var route = typeof(TuiKitSurface).GetMethod("RouteMouse", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.CreateDelegate<Action<MouseEvent>>(surface);
             application.Post(() => route(new(MouseEventKind.Press, MouseButton.Left, 117, 3, KeyModifiers.None, clickCount)));
+
+            // Assert that the current input owner receives the map request.
             if (lease is not null)
             {
                 Assert.Equal(ActiveRunInputSignal.ContextMap, await lease.ReadAsync(token));
                 await lease.DisposeAsync();
             }
+
+            // Read the map request from the idle composer.
             else
             {
                 Assert.Equal(InteractionInputKind.ContextMap, (await read).Kind);
@@ -251,6 +282,8 @@ public static class ContextUsageTests
             await surface.PresentAsync(new PresentationBatch([new PresentationTextItem([new("execution still flows\n", PresentationTextRole.Default)])]), token);
             backend.FeedInput("\u001b[27u");
             await modal;
+
+            // Recover the unsubmitted draft for the idle composer.
             if (!active)
             {
                 var draft = surface.ReadComposerAsync(new ComposerRequest("MAIN > "), token);
@@ -270,6 +303,7 @@ public static class ContextUsageTests
 
     private static ContextUsageSnapshot Snapshot(ModelWireEstimate estimate)
     {
+        // Build presentation detail from the existing wire estimate.
         return new()
         {
             RunId = RunId.New(),
@@ -327,12 +361,14 @@ public static class ContextUsageTests
 
         public async Task<TResponse> DispatchAsync<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default)
         {
+            // Route inspection commands to the read-only application query.
             if (command is GetContextInspectionCommand query)
             {
                 Queries++;
                 return (TResponse)(object)(await _application.HandleAsync(query, cancellationToken))!;
             }
 
+            // Return the fixed session for the remaining setup command.
             Assert.IsType<CreateSessionCommand>(command);
             return (TResponse)(object)SessionId;
         }

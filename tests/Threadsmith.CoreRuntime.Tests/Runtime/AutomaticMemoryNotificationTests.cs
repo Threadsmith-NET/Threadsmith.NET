@@ -8,9 +8,11 @@ using TUIKit;
 using TUIKit.Testing;
 using Xunit;
 
+/// <summary>Tests when the terminal can present an automatic memory notification.</summary>
 [Collection("TUIKit terminal")]
 public static class AutomaticMemoryNotificationTests
 {
+    /// <summary>Checks that notifications appear only during idle input and are discarded when stale or blocked by a draft.</summary>
     [Fact]
     public static async Task Idle_output_is_local_and_stale_or_draft_notifications_are_discarded()
     {

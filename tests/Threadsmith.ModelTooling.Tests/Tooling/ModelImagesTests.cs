@@ -61,10 +61,12 @@ public sealed class ModelImagesTests
     [Fact]
     public void PressureEstimateUsesClaudeResizedPixelSchedule()
     {
+        // Arrange images that exercise each resize constraint.
         var small = CreateImage(750, 500);
         var large = CreateImage(4096, 4096);
         var panorama = CreateImage(8192, 32);
 
+        // Act and assert the resized pixel allowances.
         Assert.Equal(500, ModelImages.EstimatePressureTokens(small, "claude-sonnet-4-6"));
         Assert.InRange(ModelImages.EstimatePressureTokens(large, "claude-opus-5"), 1533, 1534);
         Assert.Equal(13, ModelImages.EstimatePressureTokens(panorama, "claude-haiku-4-5-20251001"));
@@ -74,11 +76,14 @@ public sealed class ModelImagesTests
     [Fact]
     public void PressureEstimateAcceptsProviderNamespacesAndIgnoresEncodedByteCount()
     {
+        // Arrange one image with a fixed pixel size.
         var image = CreateImage(1024, 1024);
 
+        // Act with namespaced and plain model IDs and different transport sizes.
         var result = ModelImages.EstimatePressureTokens(image, " OPENAI/GPT-5.2-CODEX ");
         var largerTransport = ModelImages.EstimatePressureTokens(image with { ByteLength = ImageArtifactLimits.MaximumBytes }, "gpt-5.2-codex");
 
+        // Assert that model identity and pixels determine the allowance.
         Assert.Equal(630, result);
         Assert.Equal(result, largerTransport);
         Assert.Equal(500, ModelImages.EstimatePressureTokens(CreateImage(750, 500), "anthropic/claude-sonnet-4.6"));
@@ -129,6 +134,7 @@ public sealed class ModelImagesTests
         Assert.Equal(estimate.WireInputTokens + 8192, estimate.TotalCapacityTokens);
     }
 
+    // Build pixel metadata without loading or encoding an image.
     private static ImageArtifact CreateImage(int width, int height)
         => new()
         {

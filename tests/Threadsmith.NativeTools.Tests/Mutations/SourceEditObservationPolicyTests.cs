@@ -31,6 +31,7 @@ public static class SourceEditObservationPolicyTests
             Assert.Contains("Read that file", rejected.Detail, StringComparison.Ordinal);
         }
 
+        // Verify that an observation or a parent request removes the child-only restriction.
         var observed = instructions.ToDictionary(instruction => instruction.RelativePath, _ => "current");
         Assert.Null(Check(baseline, instructions, observed));
         Assert.Null(Check(baseline, instructions, null, sharedChild: false));
@@ -127,6 +128,7 @@ public static class SourceEditObservationPolicyTests
         bool sharedChild = true,
         bool external = false)
     {
+        // Bind the batch to the requested observation policy.
         var command = new ApplySourceEditCommand(SessionId.New(), RunId.New(), baseline.WorkspaceId, Guid.NewGuid(), new()
         {
             Rationale = "Check the complete batch",
@@ -136,6 +138,8 @@ public static class SourceEditObservationPolicyTests
             RequireCurrentFileObservation = sharedChild,
             ObservedFileHashes = observed,
         };
+
+        // Normalize both move endpoints before the pre-staging check.
         var paths = operations
             .SelectMany(operation => operation is MoveFileMutationProposal move
                 ? new[] { move.RelativePath, move.DestinationRelativePath }

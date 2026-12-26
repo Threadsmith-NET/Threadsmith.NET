@@ -405,6 +405,8 @@ public sealed class CodeExploreStructuredEvidenceTests
 
         // Assert: reduction selects a small item, not only the first item in service order.
         Assert.Equal(source, Assert.Single(result.FileSections));
+
+        // Check the retained artifact and its coverage counts.
         if (artifactsRequested)
         {
             Assert.Equal(smallArtifact, Assert.Single(result.AssociatedArtifacts ?? []));
@@ -412,6 +414,8 @@ public sealed class CodeExploreStructuredEvidenceTests
             Assert.Equal(1, result.ArtifactCoverage?.ReturnedCount);
             Assert.Equal(1, result.ArtifactCoverage?.OmittedCount);
         }
+
+        // Check the retained relationship and its caller count.
         else
         {
             Assert.Equal(smallImpact, Assert.Single(result.BlastRadius!.Items));
@@ -446,7 +450,11 @@ public sealed class CodeExploreStructuredEvidenceTests
         // Act: fit a serialized projection, as at the post-sanitization boundary.
         var maximumBytes = forceTerminal ? 2_500 : 4_000;
         var result = CodeExploreTool.BoundResultToMaximumBytes(projected, maximumBytes, _prompts);
+
+        // Check the retained recovery target for the requested evidence kind.
         string? cursor;
+
+        // Build recovery from the omitted artifact identity.
         if (artifactsRequested)
         {
             Assert.Empty(result.AssociatedArtifacts ?? []);
@@ -459,6 +467,8 @@ public sealed class CodeExploreStructuredEvidenceTests
             Assert.Equal(artifact.OriginRange, target.OriginRange);
             cursor = CodeExploreContinuationCursor.CreateArtifact(target, null, null);
         }
+
+        // Build recovery from the omitted relationship identity.
         else
         {
             var blastRadius = Assert.IsType<CodeExploreBlastRadius>(result.BlastRadius);
@@ -474,6 +484,8 @@ public sealed class CodeExploreStructuredEvidenceTests
         Assert.NotNull(replay);
         Assert.Equal(artifactsRequested ? CodeExploreMode.Auto : CodeExploreMode.Impact, replay.Mode);
         Assert.Equal(_symbol.Id, Assert.Single(replay.SymbolIds));
+
+        // Check the artifact range and snapshot guards in the replay.
         if (artifactsRequested)
         {
             var anchor = Assert.Single(replay.AssociatedArtifactPathAnchors);
@@ -484,6 +496,7 @@ public sealed class CodeExploreStructuredEvidenceTests
             Assert.Equal(1, anchor.EndLine);
         }
 
+        // Require source retention outside terminal recovery.
         if (!forceTerminal)
         {
             Assert.Equal(projected.FileSections[0], Assert.Single(result.FileSections));
@@ -555,7 +568,11 @@ public sealed class CodeExploreStructuredEvidenceTests
         const int maximumBytes = 4_000;
         var result = CodeExploreTool.BoundResultToMaximumBytes(sanitized, maximumBytes, _prompts, options);
         var defaultResult = CodeExploreTool.BoundResultToMaximumBytes(sanitized, maximumBytes, _prompts);
+
+        // Compare recovery with active limits and default limits.
         string? cursor;
+
+        // Check artifact recovery under the configured cursor limit.
         if (artifactsRequested)
         {
             Assert.Empty(result.AssociatedArtifacts ?? []);
@@ -569,6 +586,8 @@ public sealed class CodeExploreStructuredEvidenceTests
             cursor = CodeExploreContinuationCursor.CreateArtifact(target, null, null, options);
             Assert.Empty(defaultResult.ArtifactCoverage?.ContinuationTargets ?? []);
         }
+
+        // Check relationship recovery under the configured cursor limit.
         else
         {
             Assert.Empty(result.BlastRadius!.Items);
@@ -585,6 +604,8 @@ public sealed class CodeExploreStructuredEvidenceTests
         Assert.False(CodeExploreContinuationCursor.TryCreateRequest(cursor, new CodeExploreLimits(), 1, out _));
         Assert.True(CodeExploreContinuationCursor.TryCreateRequest(cursor, new CodeExploreLimits(), 1, out var replay, options));
         Assert.Equal(artifactsRequested ? _symbol.Id : longIdentity, Assert.Single(replay!.SymbolIds));
+
+        // Check the artifact path retained by the replay.
         if (artifactsRequested)
         {
             Assert.Equal(artifact.FilePath, Assert.Single(replay.AssociatedArtifactPathAnchors).Path);
@@ -667,6 +688,7 @@ public sealed class CodeExploreStructuredEvidenceTests
 
     private static CodeExploreResult CreateResult()
     {
+        // Start with complete coverage and no selected evidence.
         return new(
             7,
             SemanticConfidenceLevel.FullSemantic,
@@ -679,6 +701,7 @@ public sealed class CodeExploreStructuredEvidenceTests
 
     private static CodeExploreFileSection CreateSourceSection()
     {
+        // Create oversized primary source with a stable snapshot identity.
         return new(
             "src/Worker.cs",
             "App",
@@ -699,6 +722,7 @@ public sealed class CodeExploreStructuredEvidenceTests
 
     private static CodeExploreAssociatedArtifact CreateArtifact()
     {
+        // Link oversized prompt content to its originating source symbol.
         return new(
             "Prompts/Worker.prompt",
             CodeExploreArtifactMediaKind.Prompt,
@@ -723,6 +747,7 @@ public sealed class CodeExploreStructuredEvidenceTests
 
     private static CodeExploreArtifactCoverage CreateArtifactCoverage(CodeExploreAssociatedArtifact artifact)
     {
+        // Account for one fully returned artifact before output fitting.
         return new(
             1,
             1,

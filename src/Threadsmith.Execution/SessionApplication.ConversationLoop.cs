@@ -19,6 +19,7 @@ public sealed partial class SessionApplication
         RunPhase phase,
         CancellationToken cancellationToken)
     {
+        // Bind run authority and retain one continuation state for all rounds.
         using var runPromptScope = _prompts.BeginModelScope(_sessionPreferences?.Capture().ProfileId ?? _defaultModelProfileId);
         var maximumModelRounds = _limits.MaxModelRounds;
         var correctiveTurns = new CorrectiveTurnState(Math.Max(0, _limits.MaxCorrectiveTurns));
@@ -34,6 +35,8 @@ public sealed partial class SessionApplication
 
         SourceEditFeedbackDelivery? deferredFeedback = null;
         SourceEditAnalysis? feedbackAwaitingReview = null;
+
+        // Run bounded model continuations under one shared loop state.
         for (var modelRound = 1; maximumModelRounds <= 0 || modelRound <= maximumModelRounds; modelRound++)
         {
             using var roundPromptScope = _prompts.BeginModelScope(_sessionPreferences?.Capture().ProfileId ?? _defaultModelProfileId);
@@ -46,9 +49,13 @@ public sealed partial class SessionApplication
                     runId,
                     _sessions.TryGetValue(registration.SessionId, out var session) && session.Goal is not null,
                     cancellationToken));
+
+            // Retain final edit feedback as explicit model-visible context.
             if (boundaryFeedback is { } feedbackDelivery)
             {
                 var feedback = feedbackDelivery.Analysis;
+
+                // Publish newly claimed feedback once at this boundary.
                 if (deferredFeedback is null)
                 {
                     await _events.PublishAsync(
@@ -100,11 +107,14 @@ public sealed partial class SessionApplication
                 boundarySteering,
                 cancellationToken);
             CheckRunWallClockBudget(registration);
+
+            // Refresh command policy only when tool invocation authority exists.
             if (invocationContext is not null)
             {
                 invocationContext = operationScope.RefreshCommandPolicy(invocationContext);
             }
 
+            // Dispatch the prepared round and release its visible tool snapshot.
             var round = await PrepareConversationRoundAsync(
                 runId,
                 registration,
@@ -128,12 +138,14 @@ public sealed partial class SessionApplication
             }
             finally
             {
+                // Release the exact visible tool snapshot after dispatch.
                 if (round.InvocationContext?.ModelVisibleToolSnapshotId is { } snapshotId)
                 {
                     _conversationToolSnapshots?.Release(snapshotId);
                 }
             }
 
+            // Acknowledge feedback only after the receiving work round succeeds.
             if (feedbackAwaitingReview is not null && outcome.AcceptedWorkReply)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -141,6 +153,7 @@ public sealed partial class SessionApplication
                 feedbackAwaitingReview = null;
             }
 
+            // Apply steering submitted while the model response was in progress.
             registration.ContinueUnfinishedGoal = false;
             var submittedSteering = outcome.PreToolSteering.Count > 0
                 ? outcome.PreToolSteering
@@ -148,11 +161,15 @@ public sealed partial class SessionApplication
                     registration.SessionId,
                     runId,
                     cancellationToken);
+
+            // Commit steering submitted while the response was in progress.
             if (submittedSteering.Count > 0)
             {
+                // Preserve visible text from a response that did not invoke tools.
                 if (!outcome.ToolInvoked
                     && !string.IsNullOrWhiteSpace(outcome.TextOutput))
                 {
+                    // Retain text only when no tool group already owns it.
                     if (!outcome.TextRetainedInToolGroup)
                     {
                         loopState.CommitStandaloneMessage(
@@ -169,6 +186,8 @@ public sealed partial class SessionApplication
                     modelRound,
                     submittedSteering,
                     cancellationToken);
+
+                // Reject steering continuation when the model-round limit is reached.
                 if (maximumModelRounds > 0 && modelRound == maximumModelRounds)
                 {
                     throw new InvalidOperationException(
@@ -178,19 +197,23 @@ public sealed partial class SessionApplication
                 continue;
             }
 
+            // Retain visible text when a goal revision cancels the prepared batch.
             if (outcome.GoalSupersededBeforeTools)
             {
+                // Stop if the superseding goal change removed the active goal.
                 if (!_sessions.TryGetValue(registration.SessionId, out var current) || current.Goal is null)
                 {
                     return;
                 }
 
+                // Pause the revised goal when no continuation round remains.
                 if (maximumModelRounds > 0 && modelRound == maximumModelRounds)
                 {
                     await ShowGoalResultAsync(round, "Goal paused: the model round limit was reached.", cancellationToken);
                     return;
                 }
 
+                // Retain visible text before continuing with the revised goal.
                 if (!outcome.TextRetainedInToolGroup && !string.IsNullOrWhiteSpace(outcome.TextOutput))
                 {
                     loopState.CommitStandaloneMessage(modelRound, CreateVisibleAssistantMessage(outcome.TextOutput), purgeAfterCorrection: false);
@@ -200,15 +223,21 @@ public sealed partial class SessionApplication
             }
 
             var activeGoal = registration.RoundGoal;
+
+            // Apply final-feedback and goal decisions to responses without tools.
             if (!outcome.ToolInvoked)
             {
                 // Reconcile edit feedback completed during this response before allowing a final exit.
                 var finalFeedbackDelivery = _sourceEdits is null ? null
                     : await _sourceEdits.WaitForFinalFeedbackDeliveryAsync(registration.SessionId, runId, activeGoal is not null, cancellationToken);
                 var finalFeedback = finalFeedbackDelivery?.Analysis;
+
+                // Reconcile newly completed edit feedback before accepting a final answer.
                 if (_sourceEdits is not null && finalFeedback is not null)
                 {
                     var needsReview = activeGoal is null || _sourceEdits.NeedsGoalFeedbackReview(registration.SessionId, finalFeedback);
+
+                    // Keep actionable goal feedback claimed through the receiving round.
                     if (activeGoal is not null && needsReview)
                     {
                         _sourceEdits.DeferFeedbackReview(registration.SessionId, runId, finalFeedback, keepClaim: true);
@@ -217,15 +246,21 @@ public sealed partial class SessionApplication
                     await _events.PublishAsync(
                         new DiagnosticObserved(registration.SessionId, DateTimeOffset.UtcNow, "AdvisorySemanticFeedback", SourceEditAnalysisProjection.CreateDisplaySummary(finalFeedback)) { EditAnalysis = finalFeedback },
                         cancellationToken);
+
+                    // Release informational feedback that does not require review.
                     if (!needsReview)
                     {
                         _sourceEdits.ReleaseFeedbackReview(registration.SessionId, runId, finalFeedback);
                     }
+
+                    // Continue when pending feedback can receive a further work round.
                     else if ((activeGoal is null || outcome.FinishReason == ModelFinishReason.Stop)
                         && (maximumModelRounds <= 0 || modelRound < maximumModelRounds))
                     {
                         // Evidence completed during this response must reach the model before it finishes.
                         deferredFeedback = finalFeedbackDelivery;
+
+                        // Retain visible text before delivering new feedback in another round.
                         if (!outcome.TextRetainedInToolGroup && !string.IsNullOrWhiteSpace(outcome.TextOutput))
                         {
                             loopState.CommitStandaloneMessage(
@@ -236,12 +271,16 @@ public sealed partial class SessionApplication
 
                         continue;
                     }
+
+                    // Pause goal completion when new diagnostics cannot receive another round.
                     else if (activeGoal is not null)
                     {
                         _sourceEdits.DeferFeedbackReview(registration.SessionId, runId, finalFeedback);
                         await ShowGoalResultAsync(round, "Goal paused: new edit diagnostics need review before the goal can finish.", cancellationToken);
                         return;
                     }
+
+                    // End ordinary response handling without hiding another run's review obligation.
                     else
                     {
                         // A receiving run without its own edit has no journal outcome to report this failure.
@@ -255,6 +294,7 @@ public sealed partial class SessionApplication
                     }
                 }
 
+                // Pause while another run owns the outstanding goal feedback review.
                 if (activeGoal is not null && _sourceEdits?.IsGoalFeedbackClaimedByAnotherRun(registration.SessionId, runId) == true)
                 {
                     await ShowGoalResultAsync(round, "Goal paused: another run is reviewing new edit diagnostics.", cancellationToken);
@@ -265,12 +305,14 @@ public sealed partial class SessionApplication
                 if (activeGoal is null
                     && _sessions.TryGetValue(registration.SessionId, out var updated) && updated.Goal is not null)
                 {
+                    // Pause a newly active goal if no model round remains.
                     if (maximumModelRounds > 0 && modelRound == maximumModelRounds)
                     {
                         await ShowGoalResultAsync(round, "Goal paused: the model round limit was reached.", cancellationToken);
                         return;
                     }
 
+                    // Retain visible text before continuing a newly active goal.
                     if (!outcome.TextRetainedInToolGroup && !string.IsNullOrWhiteSpace(outcome.TextOutput))
                     {
                         loopState.CommitStandaloneMessage(modelRound, CreateVisibleAssistantMessage(outcome.TextOutput), purgeAfterCorrection: false);
@@ -279,8 +321,10 @@ public sealed partial class SessionApplication
                     continue;
                 }
 
+                // Continue unfinished goals through the shared goal assessment path.
                 if (activeGoal is not null && await ContinueGoalAsync(outcome, loopState, activeGoal, cancellationToken))
                 {
+                    // Pause continued goal work when no model round remains.
                     if (maximumModelRounds > 0 && modelRound >= maximumModelRounds)
                     {
                         await ShowGoalResultAsync(round, "Goal paused: the model round limit was reached.", cancellationToken);
@@ -300,6 +344,7 @@ public sealed partial class SessionApplication
                 return;
             }
 
+            // Stop tool continuation when the configured model-round limit is reached.
             if (maximumModelRounds > 0 && modelRound == maximumModelRounds)
             {
                 throw new InvalidOperationException(
@@ -367,19 +412,26 @@ public sealed partial class SessionApplication
         IReadOnlyList<RunSteeringMessage> messages,
         CancellationToken cancellationToken)
     {
+        // Retain clarifications before refreshing context and archiving steering.
         foreach (var message in messages)
         {
+            // Retain clarifications only within automatic-memory input bounds.
             if (registration.AutomaticMemory.Clarifications.Count < 16 && message.Text.Length <= 2048)
             {
                 registration.AutomaticMemory.Clarifications.Add(message.Text);
             }
+
+            // Mark automatic memory ineligible when clarification bounds are exceeded.
             else
             {
                 registration.AutomaticMemory.Rejected = true;
             }
 
+            // Advance memory intent and invalidate context when policy requires it.
             registration.MemoryCurrentInstruction = message.Text;
             registration.MemoryIntent.Advance();
+
+            // Refresh context when replay or concept policy requires new recall.
             if (!loopState.TransientState.HasResponses || registration.UsesConceptDiscovery
                 || registration.MemoryOptions?.SituationalConceptFilterMode == SituationalConceptFilterMode.Enforce)
             {
@@ -401,6 +453,7 @@ public sealed partial class SessionApplication
 
     private ModelMessage CreateRunSteeringMessage(RunSteeringMessage message)
     {
+        // Keep submitted steering and its sequence as explicit user context.
         return new ModelMessage
         {
             Role = ModelMessageRole.User,
@@ -436,11 +489,13 @@ public sealed partial class SessionApplication
         RunRegistration registration,
         CancellationToken cancellationToken)
     {
+        // Tool authority needs a configured context factory.
         if (_toolContextFactory is null)
         {
             return null;
         }
 
+        // Attach receipt and question coordination to the captured workspace authority.
         var invocationContext = await _toolContextFactory(registration.SessionId, cancellationToken);
         registration.ReceiptWorkspaceId = invocationContext?.WorkspaceId;
         registration.ReceiptRepositoryIdentity = invocationContext is null ? null : RepositoryIdentity.Create(invocationContext.RepositoryPath);
@@ -456,6 +511,7 @@ public sealed partial class SessionApplication
         ConversationLoopState loopState,
         CancellationToken cancellationToken)
     {
+        // Retry unresolved concept context once before checking repository revisions.
         if (loopState.FrozenContext?.MemoryConceptResolutionPending == true && registration.ConceptResolutionRetries < 1)
         {
             registration.ConceptResolutionRetries++;
@@ -464,9 +520,13 @@ public sealed partial class SessionApplication
 
         // Refresh the same context for either partition; avoid a history lookup when recall is off.
         (long? Ordinary, long? Automatic) revisions = default;
+
+        // Check revisions only when repository and memory service are available.
         if (_repositoryMemories is not null && invocation is not null)
         {
             var identity = RepositoryIdentity.Create(invocation.RepositoryPath);
+
+            // Reset repository-bound memory intent when repository identity changes.
             if (registration.MemoryRepositoryIdentity != identity)
             {
                 registration.MemoryConcepts.Clear();
@@ -479,18 +539,23 @@ public sealed partial class SessionApplication
             }
 
             var options = _repositoryMemoryOptions?.Capture(identity) ?? new RepositoryMemoryOptions();
+
+            // Invalidate frozen recall when effective memory options change.
             if (registration.MemoryOptions != options)
             {
                 registration.MemoryOptions = options;
                 loopState.InvalidateFrozenContext();
             }
 
+            // Read memory revisions only when recall is enabled.
             if (enabled)
             {
                 try
                 {
                     revisions.Ordinary = await _repositoryMemories.GetRevisionAsync(identity, cancellationToken)
                         ?? (await _repositoryMemories.GetSnapshotAsync(identity, cancellationToken)).Revision;
+
+                    // Read automatic-memory revision only when recall is enabled.
                     if (options.AutomaticMemory is { Enabled: true, Recall.MaximumResults: > 0 })
                     {
                         revisions.Automatic = await _repositoryMemories.GetAutomaticRevisionAsync(identity, cancellationToken);
@@ -507,6 +572,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Rebuild context when enabled recall or either memory partition changes.
         if (registration.MemoryRevisions != revisions || registration.MemoriesEnabled != enabled)
         {
             loopState.InvalidateFrozenContext();
@@ -526,6 +592,7 @@ public sealed partial class SessionApplication
         ConversationLoopState loopState,
         CancellationToken cancellationToken)
     {
+        // Capture tool availability and memory policy under the initial profile.
         var initialProfileId = _sessionPreferences?.Capture().ProfileId ?? _defaultModelProfileId;
         using var promptScope = _prompts.BeginModelScope(initialProfileId);
         var conversationTools = ConversationToolAvailability.CreateSnapshot(
@@ -548,6 +615,8 @@ public sealed partial class SessionApplication
             .SelectMany(message => message.Content)
             .Where(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image && part.Image is not null)
             .Select(part => part.Image!).ToArray();
+
+        // Check retained user images together with continuation images.
         if (loopState.RetainedContext?.Messages is { } frozenMessages && continuationImages.Length > 0
             && frozenMessages.Any(message => message.SectionId == "recent-user"
                 && message.Content.Any(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image)))
@@ -555,6 +624,8 @@ public sealed partial class SessionApplication
             var images = frozenMessages.SelectMany(message => message.Content)
                 .Where(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image && part.Image is not null)
                 .Select(part => part.Image!).Concat(continuationImages).ToArray();
+
+            // Reselect historical images when aggregate image limits are exceeded.
             if (images.Length > ImageArtifactLimits.MaximumCount
                 || images.Sum(image => (long)image.ByteLength) > ImageArtifactLimits.MaximumRequestBytes)
             {
@@ -565,6 +636,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Assemble current context only when no reusable frozen context remains.
         if (_contextAssembler is not null && context is null)
         {
             inventory = new(conversationDefinitions, workspaceAvailable);
@@ -606,15 +678,19 @@ public sealed partial class SessionApplication
             loopState.FrozenContext = context;
         }
 
+        // Refresh goal context under the profile that will receive the request.
         var resolvedProfileId = context?.ModelResolution?.ProfileId ?? modelPreference?.ProfileId ?? _defaultModelProfileId;
         using var resolvedPromptScope = _prompts.BeginModelScope(resolvedProfileId);
         var live = _sessions.GetValueOrDefault(registration.SessionId);
         var activeGoal = live?.Goal is not null ? live : null;
 
         var goalChanged = activeGoal?.GoalRevision != registration.RoundGoal?.GoalRevision;
+
+        // Refresh goal controls when revision, continuation, or prompt profile changes.
         if (goalChanged || registration.ContinueUnfinishedGoal
             || (loopState.GoalPromptProfileId != resolvedProfileId && (activeGoal is not null || loopState.GoalContextRound == modelRound)))
         {
+            // Reset unfinished-goal continuation when a new goal revision arrives.
             if (goalChanged)
             {
                 registration.ContinueUnfinishedGoal = false;
@@ -626,11 +702,14 @@ public sealed partial class SessionApplication
         }
 
         registration.RoundGoal = activeGoal;
+
+        // Rebuild tool inventory when the resolved profile changed.
         if (inventory is null || initialProfileId != resolvedProfileId)
         {
             inventory = new(conversationDefinitions, workspaceAvailable);
         }
 
+        // Assess compaction with the selected budget and required recovery tools.
         invocationContext = AttachModelBudgetToInvocationContext(
             invocationContext,
             context?.ModelResolution);
@@ -682,6 +761,7 @@ public sealed partial class SessionApplication
             throw;
         }
 
+        // Report deterministic emergency reduction in the request inspection.
         if (requestEnvelope.EmergencyReductionApplied)
         {
             await UpdateFallbackInspectionAsync(
@@ -694,6 +774,8 @@ public sealed partial class SessionApplication
         }
 
         receiptReferences = ReceiptEvidenceAuthorization.Select(requestEnvelope.Messages, registration.SessionId, invocationContext?.RepositoryPath);
+
+        // Remove recovery tools when no retained receipt requires them.
         if (receiptReferences.Count == 0 && loopState.ActiveTurnEvidenceReferences.Count == 0
             && modelTools.Any(tool => tool.Name == ActiveTurnEvidenceTool.ToolId))
         {
@@ -703,6 +785,7 @@ public sealed partial class SessionApplication
             // Removing a schema does not restore historical grants in this dispatched request.
         }
 
+        // Require visible source support for every active-turn receipt.
         if (loopState.ActiveTurnEvidenceReferences.Count > 0
             && (invocationContext is null
                 || !ActiveTurnSourceProjector.ValidateFinalRequest(
@@ -720,6 +803,8 @@ public sealed partial class SessionApplication
             invocationContext,
             requestEnvelope.Messages,
             loopState.HistoryRewriteGeneration);
+
+        // Bind evidence grants only when invocation authority exists.
         if (invocationContext is not null)
         {
             invocationContext = invocationContext with
@@ -729,6 +814,7 @@ public sealed partial class SessionApplication
             };
         }
 
+        // Publish the source frontier retained by the final request.
         if (_contextAssembler is not null && invocationContext?.VisibleSourceFrontier is { } frontier)
         {
             await _contextAssembler.UpdateVisibleSourceFrontierInspectionAsync(
@@ -760,6 +846,8 @@ public sealed partial class SessionApplication
         modelRequest = modelRequest with { TransientState = loopState.TransientState };
         modelRequest = ModelRequestPreparation.Prepare(_model, modelRequest);
         CaptureAutomaticMemoryModel(registration, modelRequest, context?.ModelResolution);
+
+        // Reject prepared replay that still exceeds the selected input budget.
         if (loopState.TransientState.HasResponses && context is not null
             && modelRequest.WireEstimate?.WireInputTokens > context.Inspection.TokenBudget)
         {
@@ -768,6 +856,8 @@ public sealed partial class SessionApplication
 
         modelRequest = _sessionUsage?.ObservePreparedRequest(registration.SessionId, usageRequestId, modelRequest, context?.ModelResolution?.ContextWindow) ?? modelRequest;
         loopState.RequiresChronologicalCorrections = modelRequest.Preparation?.RequiresInitialInstructionPrefix == true;
+
+        // Capture model, sensitivity, and visible tool authority for dispatch.
         if (invocationContext is not null)
         {
             invocationContext = invocationContext with
@@ -814,7 +904,10 @@ public sealed partial class SessionApplication
             ContextAssemblyResult context,
             CancellationToken cancellationToken)
     {
+        // Keep the existing selection when resolution did not require fallback.
         var requestedProfileId = modelPreference?.ProfileId ?? _defaultModelProfileId;
+
+        // Keep selection unchanged when no fallback transition is required.
         if (requestedProfileId is not { } requestedProfile
             || context.ModelResolution is not { } resolution
             || resolution.ProfileId == requestedProfile)
@@ -822,6 +915,7 @@ public sealed partial class SessionApplication
             return (modelPreference, context);
         }
 
+        // Require shared active-model state to follow the resolved fallback.
         if (_selectActiveModel is null)
         {
             throw new InvalidOperationException(
@@ -829,6 +923,8 @@ public sealed partial class SessionApplication
         }
 
         var selection = await _selectActiveModel(resolution.ProfileId, cancellationToken);
+
+        // Reject a fallback transition that selected a different profile.
         if (selection.Selection.Profile.Id != resolution.ProfileId)
         {
             throw new InvalidOperationException(
@@ -838,12 +934,15 @@ public sealed partial class SessionApplication
         var updatedPreference = _sessionPreferences?.Capture()
             ?? throw new InvalidOperationException(
                 "The active-model fallback transition did not expose shared session state.");
+
+        // Require shared session preference to match the resolved fallback.
         if (updatedPreference.ProfileId != resolution.ProfileId)
         {
             throw new InvalidOperationException(
                 "The shared active-model state does not match the resolved request fallback.");
         }
 
+        // Report the transition and whether selection was retained durably.
         var persistenceDiagnostic = selection.Persisted
             ? null
             : _sanitizer.Sanitize(
@@ -868,6 +967,8 @@ public sealed partial class SessionApplication
             .AssembleAsync(
                 assemblyRequest with { DefaultModelProfileId = updatedPreference.ProfileId },
                 cancellationToken);
+
+        // Require fallback selection to remain stable after context reassembly.
         if (refreshed.ModelResolution?.ProfileId != resolution.ProfileId)
         {
             throw new InvalidOperationException(
@@ -884,6 +985,7 @@ public sealed partial class SessionApplication
         CorrectiveTurnState correctiveTurns,
         CancellationToken cancellationToken)
     {
+        // Begin one atomic group for this response and its tool results.
         loopState.BeginCurrentGroup(round.ModelRequest.ToolContinuationRound);
 
         // Hold a possible final answer while this run owns edit feedback that can still change.
@@ -917,6 +1019,8 @@ public sealed partial class SessionApplication
                 await InvokeBeforeModelRequestHookAsync(modelHookBoundary, cancellationToken);
                 var previousContext = loopState.FrozenContext;
                 await RefreshMemoryContextAsync(round.Registration, round.InvocationContext, round.Registration.MemoriesEnabled, loopState, cancellationToken);
+
+                // Dispatch only when refreshed memory and goal authority remain current.
                 if (ReferenceEquals(previousContext, loopState.FrozenContext) && IsPreparedGoalCurrent(round))
                 {
                     break;
@@ -924,6 +1028,8 @@ public sealed partial class SessionApplication
 
                 await InvokeAfterModelRequestHookAsync(modelHookBoundary, false, false);
                 modelHookBoundary = null;
+
+                // Release replaced snapshots before preparing another request.
                 if (round.InvocationContext?.ModelVisibleToolSnapshotId is { } superseded && superseded != originalToolSnapshot)
                 {
                     _conversationToolSnapshots?.Release(superseded);
@@ -940,6 +1046,7 @@ public sealed partial class SessionApplication
                     cancellationToken);
             }
 
+            // Account for the provider request and retain interrupted visible output.
             CheckRunWallClockBudget(round.Registration);
             var requestStopwatch = Stopwatch.StartNew();
             try
@@ -960,6 +1067,7 @@ public sealed partial class SessionApplication
                             var streamExhausted = false;
                             try
                             {
+                                // Process streamed chunks through shared memory dispatch.
                                 await foreach (var chunk in RepositoryMemoryDispatch.StreamAsync(_model, round.ModelRequest, _repositoryMemories, _contextAssembler, _logger, output.Token))
                                 {
                                     await ProcessModelChunkAsync(
@@ -992,6 +1100,8 @@ public sealed partial class SessionApplication
                                     ? cancellationToken : cleanup.Token;
                                 await output.FlushAsync(drainToken);
                                 var reasoning = streamState.DisplayReasoning.Complete();
+
+                                // Publish the final sanitized reasoning fragment when present.
                                 if (reasoning.Length > 0)
                                 {
                                     await _events.PublishAsync(
@@ -1000,6 +1110,8 @@ public sealed partial class SessionApplication
                                 }
 
                                 await streamState.AppendDisplayAsync(output, streamState.DisplayText.Complete(), drainToken);
+
+                                // Mark goal answers incomplete when the provider reaches its output limit.
                                 if (streamExhausted && round.Registration.RoundGoal is not null && streamState.FinishReason == ModelFinishReason.Length && streamState.HasAcceptedOutput && streamState.PendingToolCalls.Count == 0 && streamState.GeneratedImages.Count == 0)
                                 {
                                     const string marker = "\n[Incomplete: the provider reached its output limit.]";
@@ -1011,6 +1123,8 @@ public sealed partial class SessionApplication
                                 var interrupted = !streamExhausted || cancellationToken.IsCancellationRequested;
                                 var continues = streamState.PendingToolCalls.Count > 0
                                     || (streamState.GeneratedImages.Count > 0 && streamState.ImageContinuationRequested);
+
+                                // Publish the deferred prefix for interrupted or continuing replies.
                                 if ((interrupted || continues) && streamState.DeferredDisplay is { } visible)
                                 {
                                     await output.AppendAsync(visible.ToString(), drainToken);
@@ -1035,6 +1149,7 @@ public sealed partial class SessionApplication
                 }
                 catch (MalformedInvocationException exception) when (round.Registration.RoundGoal is null || exception.Diagnostic.Kind != MalformedInvocationFailureKind.TruncatedArguments)
                 {
+                    // Rethrow malformed responses when correction allowance is exhausted.
                     if (!TryAppendDeveloperCorrection(
                         round,
                         loopState,
@@ -1068,6 +1183,7 @@ public sealed partial class SessionApplication
                 round.Registration.ModelRequestWallClockAccrued += requestElapsed;
             }
 
+            // Allow a completed answer at the time boundary, but no further work.
             if (modelWallClockBudget?.IsExhausted == true
                 && (modelWallClockBudget.ExhaustedDimensions != BudgetExhaustionDimension.WallClock
                     || streamState.PendingToolCalls.Count > 0
@@ -1084,6 +1200,7 @@ public sealed partial class SessionApplication
                 throw new InvalidOperationException("Goal paused: unconfirmed tool batch; no actions were dispatched.");
             }
 
+            // Validate signed tool calls before accepting the response batch.
             if (streamState.HasResponseEnvelope && !streamState.CorrectiveTurnRequested)
             {
                 await ValidateReplayToolBatchAsync(
@@ -1095,6 +1212,7 @@ public sealed partial class SessionApplication
                     cancellationToken);
             }
 
+            // Recheck steering and goal state before tool dispatch.
             if (!streamState.CorrectiveTurnRequested && streamState.PendingToolCalls.Count > 0)
             {
                 preToolSteering = await _steering.PauseParentAtBoundaryAsync(
@@ -1104,6 +1222,7 @@ public sealed partial class SessionApplication
                 goalSupersededBeforeTools = !IsPreparedGoalCurrent(round);
             }
 
+            // Execute only a current batch with no outstanding corrective turn.
             if (preToolSteering.Count == 0
                 && !goalSupersededBeforeTools
                 && !streamState.CorrectiveTurnRequested
@@ -1117,10 +1236,14 @@ public sealed partial class SessionApplication
             {
                 streamState.ToolInvoked = streamState.ToolInvoked || _contextAssembler is not null;
             }
+
+            // Cancel prepared work superseded by steering or a goal revision.
             else if (preToolSteering.Count > 0 || goalSupersededBeforeTools)
             {
+                // Preserve signed call correlation even when execution is cancelled.
                 if (streamState.HasResponseEnvelope)
                 {
+                    // Preserve one cancelled result for every signed call.
                     foreach (var call in streamState.PendingToolCalls.OrderBy(item => item.Ordinal))
                     {
                         loopState.AddCurrentToolResult(CreateToolResultMessage(
@@ -1133,12 +1256,15 @@ public sealed partial class SessionApplication
                             isError: true));
                     }
                 }
+
+                // Discard unsigned pending work after steering or a goal change.
                 else
                 {
                     loopState.AbortCurrentGroup();
                 }
             }
 
+            // Request repair when the response supplied no usable output.
             if (!streamState.CorrectiveTurnRequested
                 && !streamState.HasAcceptedOutput)
             {
@@ -1151,6 +1277,7 @@ public sealed partial class SessionApplication
                     cancellationToken);
             }
 
+            // Seal replay and commit the complete group before continuing.
             if (streamState.HasResponseEnvelope)
             {
                 loopState.SealCurrentReplayRound(round.ModelRequest.ToolContinuationRound);
@@ -1164,6 +1291,7 @@ public sealed partial class SessionApplication
             // Publish confirmed generated images, releasing newly stored artifacts if archival fails.
             if (!streamState.CorrectiveTurnRequested && streamState.GeneratedImages.Count > 0)
             {
+                // Reject image publication without successful provider completion.
                 if (!streamState.ImageCompletionConfirmed)
                 {
                     throw new MalformedModelOutputException("Generated images require a successful complete response.");
@@ -1174,6 +1302,7 @@ public sealed partial class SessionApplication
                 string metadata;
                 try
                 {
+                    // Store each confirmed image through the artifact owner.
                     foreach (var generated in streamState.GeneratedImages)
                     {
                         await using var imageStream = new MemoryStream(generated.Bytes.ToArray(), writable: false);
@@ -1185,6 +1314,7 @@ public sealed partial class SessionApplication
                 }
                 catch
                 {
+                    // Release newly stored images if publication fails.
                     foreach (var artifact in published)
                     {
                         await artifacts.ReleaseImageAsync(artifact.Id, round.Registration.SessionId, CancellationToken.None);
@@ -1203,11 +1333,13 @@ public sealed partial class SessionApplication
                 streamState.ToolInvoked |= streamState.ImageContinuationRequested;
             }
 
+            // Retire old correction groups after an ordinary response succeeds.
             if (!streamState.CurrentGroupPurgeAfterCorrection && !loopState.TransientState.HasResponses)
             {
                 loopState.PurgeCorrectionGroups();
             }
 
+            // Reset corrective accounting after a valid tool response.
             if (!streamState.CorrectiveTurnRequested
                 && streamState.PendingToolCalls.Count > 0)
             {
@@ -1218,11 +1350,13 @@ public sealed partial class SessionApplication
         }
         finally
         {
+            // Release any replacement tool snapshot retained by this round.
             if (round.InvocationContext?.ModelVisibleToolSnapshotId is { } refreshed && refreshed != originalToolSnapshot)
             {
                 _conversationToolSnapshots?.Release(refreshed);
             }
 
+            // Complete the matching model hook after response handling.
             if (modelHookBoundary is not null)
             {
                 await InvokeAfterModelRequestHookAsync(
@@ -1231,12 +1365,14 @@ public sealed partial class SessionApplication
                     streamState.ReportedUsage is not null);
             }
 
+            // Record absent usage for provider calls that started.
             if (streamState.BudgetUsage.HasStarted && streamState.ReportedUsage is null)
             {
                 _sessionUsage?.ObserveMissing(round.Registration.SessionId, round.UsageRequestId);
             }
         }
 
+        // Return the dispatched round and response state used by goal handling.
         return new ConversationRoundOutcome(
             round,
             streamState.TextOutput.ToString(),
@@ -1262,6 +1398,7 @@ public sealed partial class SessionApplication
         ModelOutputCoalescer output,
         CancellationToken cancellationToken)
     {
+        // Keep provider status boundaries ordered with visible output.
         if (chunk.ProviderBusy)
         {
             await output.FlushAsync(cancellationToken);
@@ -1270,27 +1407,35 @@ public sealed partial class SessionApplication
                 cancellationToken);
         }
 
+        // Flush text before reasoning, usage, replay, or structured boundaries.
         if (chunk.Reasoning is not null || chunk.Output is not null || chunk.Usage is not null
             || chunk.ResponseEnvelope is not null || chunk.FinishReason is not null)
         {
             await output.FlushAsync(cancellationToken);
         }
 
+        // Accept usage and replay even when a corrective turn is pending.
         ProcessUsageChunk(chunk, round, streamState);
+
+        // Accept signed replay state independently of visible output.
         if (chunk.ResponseEnvelope is { } envelope)
         {
             loopState.TransientState.Accept(round.ModelRequest, envelope);
             streamState.HasResponseEnvelope = true;
         }
 
+        // Ignore further answer content while corrective repair is pending.
         if (streamState.CorrectiveTurnRequested)
         {
             return;
         }
 
+        // Publish sanitized reasoning within the aggregate retention bound.
         if (chunk.Reasoning is not null)
         {
             loopState.AddRetainedOutputCharacters(chunk.Reasoning.Length);
+
+            // Publish sanitized reasoning without exposing raw fragments.
             foreach (var safe in streamState.DisplayReasoning.Append(chunk.Reasoning))
             {
                 await _events.PublishAsync(
@@ -1299,6 +1444,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Retain provider completion status for tools and image publication.
         if (chunk.FinishReason is { } finishReason)
         {
             streamState.FinishReason = finishReason;
@@ -1306,9 +1452,12 @@ public sealed partial class SessionApplication
             streamState.ImageContinuationRequested = finishReason == ModelFinishReason.ToolCalls;
         }
 
+        // Validate image size and identity before retaining generated bytes.
         if (chunk.GeneratedImage is { } generated)
         {
             var previous = streamState.GeneratedImages.FirstOrDefault(image => image.ResponseItemId == generated.ResponseItemId);
+
+            // Reject invalid image identities and excessive byte or count totals.
             if (generated.Bytes.Length is <= 0 or > ImageArtifactLimits.MaximumBytes
                 || string.IsNullOrWhiteSpace(generated.ResponseItemId) || generated.ResponseItemId.Length > 256
                 || (previous is null && (streamState.GeneratedImages.Count >= ImageArtifactLimits.MaximumCount
@@ -1317,33 +1466,40 @@ public sealed partial class SessionApplication
                 throw new MalformedModelOutputException("Generated image output exceeds host bounds.");
             }
 
+            // Reject changed bytes for an existing generated image identity.
             if (previous?.Bytes.Span.SequenceEqual(generated.Bytes.Span) == false)
             {
                 throw new MalformedModelOutputException("Generated image identity changed within a response.");
             }
 
+            // Retain each generated image identity once.
             if (previous is null)
             {
                 streamState.GeneratedImages.Add(generated with { Bytes = generated.Bytes.ToArray() });
             }
         }
 
+        // Retain assistant text and publish only sanitized display fragments.
         if (chunk.Text is not null)
         {
             loopState.AddRetainedOutputCharacters(chunk.Text.Length);
             streamState.TextOutput.Append(chunk.Text);
             loopState.AddCurrentAssistantText(chunk.Text);
+
+            // Publish only sanitized text fragments in provider order.
             foreach (var safe in streamState.DisplayText.Append(chunk.Text))
             {
                 await streamState.AppendDisplayAsync(output, safe, cancellationToken);
             }
         }
 
+        // Flush visible text before structured output or completion handling.
         if (chunk.Output is not null || chunk.FinishReason is not null)
         {
             await output.FlushAsync(cancellationToken);
         }
 
+        // Route tool requests through ordinary validation and batch handling.
         if (chunk.Output is ToolRequestModelOutput tool)
         {
             await ProcessToolRequestAsync(
@@ -1362,17 +1518,21 @@ public sealed partial class SessionApplication
         ConversationRound round,
         ModelRoundStreamState streamState)
     {
+        // Ignore chunks without usage while retaining the last reported total.
         if (chunk.Usage is null)
         {
             return;
         }
 
+        // Publish usage and enforce the budget from the same reported values.
         streamState.ReportedUsage = chunk.Usage;
         _sessionUsage?.Observe(
             round.Registration.SessionId,
             round.UsageRequestId,
             chunk.Usage);
         var usage = streamState.BudgetUsage.Accrue(round.Registration.Budget, chunk.Usage);
+
+        // Stop streaming when reported usage exhausts the execution budget.
         if (usage.IsExhausted)
         {
             throw new BudgetExceededException(
@@ -1389,9 +1549,12 @@ public sealed partial class SessionApplication
         CorrectiveTurnState correctiveTurns,
         CancellationToken cancellationToken)
     {
+        // Charge retained tool output before correlating or validating the call.
         cancellationToken.ThrowIfCancellationRequested();
         loopState.AddRetainedOutputCharacters(tool.ToolName.Length + tool.ArgumentsJson.Length);
         loopState.IncrementRetainedToolCalls();
+
+        // Retain signed calls for complete-batch validation.
         if (streamState.HasResponseEnvelope)
         {
             // Correlate the complete native batch before validating or executing any call.
@@ -1399,12 +1562,14 @@ public sealed partial class SessionApplication
             return;
         }
 
+        // Unsigned malformed calls use the bounded developer-correction path.
         try
         {
             ModelOutputValidator.ValidateInvocation(tool);
         }
         catch (MalformedInvocationException exception)
         {
+            // Rethrow malformed output when no corrective turn remains.
             if (!TryAppendDeveloperCorrection(
                 round,
                 loopState,
@@ -1438,7 +1603,10 @@ public sealed partial class SessionApplication
         CorrectiveTurnState correctiveTurns,
         CancellationToken cancellationToken)
     {
+        // Validate the replay-bound batch before dispatching any tool.
         MalformedInvocationDiagnostic? diagnostic = null;
+
+        // Validate every signed call before dispatching the batch.
         foreach (var call in streamState.PendingToolCalls)
         {
             try
@@ -1457,6 +1625,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Preserve correlated results while requesting repair of the rejected batch.
         if (diagnostic is not null)
         {
             await AppendToolBatchCorrectionOrThrowAsync(
@@ -1476,8 +1645,11 @@ public sealed partial class SessionApplication
         ConversationLoopState loopState,
         ModelRoundStreamState streamState)
     {
+        // Bind host call identity to the provider replay ordinal when present.
         var ordinal = streamState.ToolCallOrdinal;
         var toolCallId = CreateNextToolCallId(round.ModelRound, streamState);
+
+        // Bind host identities to signed provider call ordinals when present.
         if (streamState.HasResponseEnvelope)
         {
             loopState.TransientState.BindToolCall(
@@ -1486,6 +1658,7 @@ public sealed partial class SessionApplication
                 toolCallId);
         }
 
+        // Retain the assistant call and pending dispatch in the same order.
         loopState.AddCurrentToolCall(CreateToolCallMessage(
             toolCallId,
             tool.ToolName,
@@ -1506,11 +1679,13 @@ public sealed partial class SessionApplication
         CorrectiveTurnState correctiveTurns,
         CancellationToken cancellationToken)
     {
+        // Admit only a nonempty batch that satisfies conversation policy.
         if (streamState.PendingToolCalls.Count == 0)
         {
             return false;
         }
 
+        // Correct conversation-policy failures before pipeline preflight.
         if (TryCreateConversationPreflightFailure(
             round,
             loopState,
@@ -1527,6 +1702,7 @@ public sealed partial class SessionApplication
                 cancellationToken);
         }
 
+        // Report unavailable execution authority before dispatching any tools.
         if (_toolPipeline is null || round.InvocationContext is null)
         {
             var diagnostic = CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -1545,6 +1721,7 @@ public sealed partial class SessionApplication
                 cancellationToken);
         }
 
+        // Attach nested-script accounting and the remaining model input budget.
         var invocationContext = round.InvocationContext with
         {
             ScriptCaller = new ScriptCaller(
@@ -1553,6 +1730,8 @@ public sealed partial class SessionApplication
                 Accepted: id => loopState.SemanticToolAttempted |= SemanticFirstSearchPolicy.IsSemanticInspectionTool(id),
                 ReadSources: result => ToolEvidenceAdmission.GetScriptReadSources(result, round.InvocationContext.RepositoryPath)),
         };
+
+        // Expose remaining input capacity from the prepared request estimate.
         if (invocationContext.ModelContextWindowTokens is { } contextWindow
             && round.ModelRequest.WireEstimate is { } wireEstimate)
         {
@@ -1584,6 +1763,8 @@ public sealed partial class SessionApplication
                 }))
             .ToArray();
         var preflight = _toolPipeline.PreflightBatch(requests);
+
+        // Turn failed pipeline preflight into a bounded batch correction.
         if (!preflight.Succeeded)
         {
             var diagnostic = CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -1603,6 +1784,8 @@ public sealed partial class SessionApplication
         }
 
         var preparation = preflight.Preparation;
+
+        // Reject successful preflight without an executable preparation.
         if (preparation is null)
         {
             var diagnostic = CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -1621,21 +1804,27 @@ public sealed partial class SessionApplication
                 cancellationToken);
         }
 
+        // Record accepted calls only after complete pipeline preflight succeeds.
         var registrationByOrdinal = streamState.PendingToolCalls
             .Select(call => round.ToolRegistrations
                 .Single(item => item.Tool.Definition.Id.Equals(call.ToolName, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
+
+        // Record calls only after the complete batch passes preflight.
         for (var ordinal = 0; ordinal < streamState.PendingToolCalls.Count; ordinal++)
         {
             var call = streamState.PendingToolCalls[ordinal];
             var definition = ToolRuntimePolicy.ApplyCeiling(registrationByOrdinal[ordinal].Tool, round.InvocationContext?.SecurityPolicy).Definition;
             loopState.InvokedToolCalls.TryAdd(definition, call.ArgumentsJson);
+
+            // Record accepted semantic inspection for later search policy checks.
             if (SemanticFirstSearchPolicy.IsSemanticInspectionTool(call.ToolName))
             {
                 loopState.SemanticToolAttempted = true;
             }
         }
 
+        // Execute the batch with user interaction excluded from run timing.
         var intentEpoch = round.Registration.MemoryIntent.Epoch;
         var intentRepository = round.Registration.MemoryRepositoryIdentity;
         using var interaction = new UserInteractionScope(
@@ -1654,12 +1843,16 @@ public sealed partial class SessionApplication
             .SelectMany(message => message.Content)
             .Where(part => part.IsModelVisible && part.Kind == ModelContentPartKind.Image && part.Image is not null)
             .Select(part => part.Image).OfType<ImageArtifact>().ToList();
+
+        // Retain results in request order with image and evidence admission.
         foreach (var batchResult in batchResults.OrderBy(item => item.Ordinal))
         {
             var completedCall = streamState.PendingToolCalls[batchResult.Ordinal];
             var completedDefinition = registrationByOrdinal[batchResult.Ordinal].Tool.Definition;
             loopState.InvokedToolCalls.ObserveResult(completedDefinition, completedCall.ArgumentsJson, batchResult.Result);
             var result = ToolEvidenceAdmission.AdmitImages(batchResult.Result, reservedImages);
+
+            // Resume suspended questions through the existing tool pipeline.
             if (result.Suspension is not null)
             {
                 var questions = _userQuestions ?? throw new InvalidOperationException("Question coordination is unavailable.");
@@ -1672,12 +1865,16 @@ public sealed partial class SessionApplication
                     cancellationToken);
             }
 
+            // Process memory hints only when concept support is active.
             if (round.Registration.UsesMemoryConcepts)
             {
+                // Admit intent hints only for the current repository and epoch.
                 if (intentRepository == round.Registration.MemoryRepositoryIdentity
                     && round.Registration.MemoryIntent.Observe(intentEpoch, round.ModelRound, result.ToolInvocationId, result.Succeeded, result.Concepts))
                 {
                     _logger.LogDebug("Memory intent v1 received a batch with {Count} admitted hints for run {RunId}, epoch {Epoch}, round {Round}, succeeded {Succeeded}, mode {Mode}.", result.Concepts.Count, round.RunId, intentEpoch, round.ModelRound, result.Succeeded, round.Registration.MemoryOptions?.SituationalConceptFilterMode);
+
+                    // Refresh context when enforced concept filtering changes recall.
                     if (round.Registration.MemoryOptions?.SituationalConceptFilterMode == SituationalConceptFilterMode.Enforce)
                     {
                         loopState.InvalidateFrozenContext();
@@ -1688,17 +1885,21 @@ public sealed partial class SessionApplication
                 // search, change a frozen query, or rewrite provider continuation by itself.
                 foreach (var concept in round.Registration.UsesConceptDiscovery ? result.Concepts : [])
                 {
+                    // Skip concepts already retained for this turn.
                     if (round.Registration.MemoryConcepts.Contains(concept))
                     {
                         continue;
                     }
 
+                    // Admit new concepts only within the per-turn limit.
                     if (round.Registration.MemoryConcepts.Count < Threadsmith.Core.MemoryConcepts.MaximumPerTurn)
                     {
                         round.Registration.MemoryConcepts.Add(concept);
                         round.Registration.ConceptResolutionRetries = 0;
                         loopState.InvalidateFrozenContext();
                     }
+
+                    // Report concept overflow once per turn.
                     else if (!round.Registration.ConceptOverflowReported)
                     {
                         round.Registration.ConceptOverflowReported = true;
@@ -1707,6 +1908,7 @@ public sealed partial class SessionApplication
                 }
             }
 
+            // Retain delivered content, file reads, and evidence provenance together.
             var structuredContent = result.ResultJson;
             var content = result.ModelResultContent
                 ?? structuredContent
@@ -1716,12 +1918,16 @@ public sealed partial class SessionApplication
                 batchResult.CorrelationId,
                 ActiveTurnSourceKind.ToolInvocation,
                 result.ToolInvocationId.Value.ToString("D"));
+
+            // Attach all delivered provenance to the current tool exchange.
             foreach (var source in result.Sources)
             {
                 loopState.AddCurrentSource(
                     batchResult.CorrelationId,
                     ActiveTurnSourceKind.ToolProvenance,
                     JsonSerializer.Serialize(source));
+
+                // Record successful file reads as active-turn source evidence.
                 if (result.Succeeded
                     && string.Equals(source.Kind, "file", StringComparison.OrdinalIgnoreCase)
                     && !string.IsNullOrWhiteSpace(source.Identifier))
@@ -1730,10 +1936,13 @@ public sealed partial class SessionApplication
                 }
             }
 
+            // Store delivered evidence and retain its host-owned identity.
             if (_evidenceStore is not null)
             {
                 var evidenceId = await ToolEvidenceAdmission.AdmitEvidenceAsync(
                     _evidenceStore, round.Registration.SessionId, round.RunId, invocationContext.RepositoryPath, result, content, cancellationToken);
+
+                // Capture receipt checks when the receipt evidence owner is configured.
                 if (_receiptEvidenceStore is not null)
                 {
                     round.Registration.ReceiptChecks.CaptureEvidence(result, evidenceId, invocationContext.RepositoryPath, content);
@@ -1745,6 +1954,7 @@ public sealed partial class SessionApplication
                     evidenceId.Value.ToString("D"));
             }
 
+            // Assess interruption outcomes before continuing an active goal.
             if (round.Registration.RoundGoal is not null)
             {
                 var failure = result.ActionFailure != default ? result.ActionFailure : result.ErrorClassification;
@@ -1768,12 +1978,15 @@ public sealed partial class SessionApplication
                 round.ModelRequest.ToolContinuationRound,
                 !result.Succeeded,
                 result.Images));
+
+            // Retire consumed questions after retaining their tool result.
             if (batchResult.Result.Suspension is { } consumedQuestion && _userQuestions is not null)
             {
                 await _userQuestions.ConsumeAsync(consumedQuestion, cancellationToken);
             }
         }
 
+        // Stop the goal when a tool outcome requires explicit inspection.
         if (pauseReason is not null)
         {
             throw new InvalidOperationException(pauseReason);
@@ -1788,6 +2001,7 @@ public sealed partial class SessionApplication
         IReadOnlyList<PendingModelToolCall> pendingCalls,
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out MalformedInvocationDiagnostic? diagnostic)
     {
+        // Check tool availability, ordering, and duplicates without changing history.
         diagnostic = null;
         var availableToolIds = round.ModelTools
             .Select(tool => tool.Name)
@@ -1795,8 +2009,11 @@ public sealed partial class SessionApplication
         var semanticToolAttempted = loopState.SemanticToolAttempted;
         var sourceEditRequested = false;
         var observedToolCalls = new ToolCallHistory(loopState.InvokedToolCalls);
+
+        // Reject the first policy failure in request order.
         foreach (var call in pendingCalls.OrderBy(item => item.Ordinal))
         {
+            // Reject tools absent from the dispatched tool surface.
             if (!availableToolIds.Contains(call.ToolName))
             {
                 diagnostic = CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -1808,6 +2025,7 @@ public sealed partial class SessionApplication
                 return true;
             }
 
+            // Require semantic inspection before restricted text search.
             if (SemanticFirstSearchPolicy.TryCreateCorrection(
                 new ToolRequestModelOutput(call.ToolName, call.ArgumentsJson),
                 round.InvocationContext,
@@ -1827,6 +2045,8 @@ public sealed partial class SessionApplication
 
             var registration = round.ToolRegistrations.Single(item => item.Tool.Definition.Id.Equals(call.ToolName, StringComparison.OrdinalIgnoreCase));
             var definition = ToolRuntimePolicy.ApplyCeiling(registration.Tool, round.InvocationContext?.SecurityPolicy).Definition;
+
+            // Require edit feedback before code execution in a later batch.
             if (sourceEditRequested && (definition.SideEffect == ToolSideEffect.ExecutesCode
                 || definition.Category is ToolCategory.ProcessExecution or ToolCategory.CodeExecution))
             {
@@ -1840,6 +2060,8 @@ public sealed partial class SessionApplication
             }
 
             sourceEditRequested |= call.ToolName.Equals("edit_source", StringComparison.OrdinalIgnoreCase);
+
+            // Reject duplicate calls before accepting the batch.
             if (!observedToolCalls.TryAdd(definition, call.ArgumentsJson, out var rejection))
             {
                 diagnostic = CorrectiveMessageFactory.CreateToolBatchDiagnostic(
@@ -1851,6 +2073,7 @@ public sealed partial class SessionApplication
                 return true;
             }
 
+            // Record semantic inspection for later calls in the same batch.
             if (SemanticFirstSearchPolicy.IsSemanticInspectionTool(call.ToolName))
             {
                 semanticToolAttempted = true;
@@ -1869,11 +2092,14 @@ public sealed partial class SessionApplication
         MalformedInvocationDiagnostic diagnostic,
         CancellationToken cancellationToken)
     {
+        // Reserve one correction and give each pending call a rejected result.
         var attemptNumber = correctiveTurns.BeginAttemptOrThrow(diagnostic, round.ModelRound, maximumModelRounds);
         var failureSummary = RequireCorrectiveMessages().CreateToolBatchFailureSummary(
             diagnostic.ToolOrdinal,
             diagnostic.ToolName,
             diagnostic.SafeMessage);
+
+        // Correlate one rejected result with each pending assistant call.
         foreach (var call in streamState.PendingToolCalls.OrderBy(item => item.Ordinal))
         {
             var isFailingCall = diagnostic.ToolOrdinal is null || diagnostic.ToolOrdinal == call.Ordinal;
@@ -1887,6 +2113,7 @@ public sealed partial class SessionApplication
             { ModelRound = round.ModelRequest.ToolContinuationRound });
         }
 
+        // Report the batch failure through ordinary correction activity.
         streamState.MarkCorrectiveTurnRequested();
         await PublishModelCorrectionAttemptedAsync(
             round,
@@ -1906,13 +2133,17 @@ public sealed partial class SessionApplication
         int maximumModelRounds,
         CancellationToken cancellationToken)
     {
+        // Empty replies consume the same bounded corrective-turn allowance.
         const string safeReason = "The model response did not include assistant text or a tool request.";
+
+        // Stop empty-response repair when no corrective round remains.
         if (!TryBeginCorrectiveTurn(correctiveTurns, round.ModelRound, maximumModelRounds, out var attemptNumber))
         {
             throw new MalformedModelOutputException(
                 "The model response remained empty after the corrective-turn budget was exhausted.");
         }
 
+        // Replace the empty group with repair instructions for the next round.
         loopState.AbortCurrentGroup();
         streamState.MarkCorrectiveTurnRequested();
         loopState.CommitStandaloneMessage(
@@ -1939,6 +2170,7 @@ public sealed partial class SessionApplication
         string safeReason,
         CancellationToken cancellationToken)
     {
+        // Sanitize and bound the reason before publishing correction activity.
         ArgumentException.ThrowIfNullOrWhiteSpace(safeReason);
         var sanitized = _sanitizer.Sanitize(safeReason);
         var boundedReason = string.IsNullOrWhiteSpace(sanitized)
@@ -1965,11 +2197,13 @@ public sealed partial class SessionApplication
         MalformedInvocationDiagnostic diagnostic,
         out int attemptNumber)
     {
+        // Leave the response unchanged when no corrective turn remains.
         if (!TryBeginCorrectiveTurn(correctiveTurns, round.ModelRound, maximumModelRounds, out attemptNumber))
         {
             return false;
         }
 
+        // Retain repair instructions instead of the rejected response group.
         loopState.AbortCurrentGroup();
         streamState.MarkCorrectiveTurnRequested();
         loopState.CommitStandaloneMessage(
@@ -1988,6 +2222,7 @@ public sealed partial class SessionApplication
         int maximumModelRounds,
         out int attemptNumber)
     {
+        // A correction must leave room for another model round.
         if (maximumModelRounds > 0 && modelRound >= maximumModelRounds)
         {
             attemptNumber = 0;
@@ -2018,6 +2253,7 @@ public sealed partial class SessionApplication
         SessionModelPreferenceSnapshot? modelPreference,
         ModelProfileId? defaultModelProfileId)
     {
+        // Bind context assembly to the active repository and session preferences.
         var repositoryPath = invocationContext?.RepositoryPath ?? Directory.GetCurrentDirectory();
 
         return new ContextAssemblyRequest
@@ -2062,11 +2298,13 @@ public sealed partial class SessionApplication
         bool includeReasoningText,
         CancellationToken cancellationToken)
     {
+        // Compaction needs a complete request layout and selected input budget.
         if (context?.Layout is not { } layout)
         {
             return;
         }
 
+        // Capture pressure, candidate profile, and replay state for one assessment.
         loopState.IncrementAssessmentSequence();
         var outputReserve = _activeTurnCompactionPolicy.ResolveOutputReserve(
             context.ModelResolution?.EffectiveRequestOutputTokenReserve);
@@ -2086,14 +2324,19 @@ public sealed partial class SessionApplication
         ModelStreamRequest? replayOriginalRequest = null;
         var activeTurnRecoveryDefinition = inventory.RecoveryDefinition;
         var hasReceipts = activeTurnRecoveryDefinition is not null && ReceiptEvidenceAuthorization.Select(context.Messages, registration.SessionId, invocationContext?.RepositoryPath).Count > 0;
+
         ModelStreamRequest PrepareRequest(ModelVisibleContinuation continuation, bool applyCapacityFallback = true)
         {
+            // Keep evidence recovery available when the continuation retains receipts.
             var recoveryRequired = continuation.EvidenceReferences.Count > 0 || hasReceipts;
+
+            // Require the recovery tool whenever retained receipts depend on it.
             if (recoveryRequired && activeTurnRecoveryDefinition is null)
             {
                 throw new InvalidOperationException("Active-turn receipts require the historical evidence recovery tool.");
             }
 
+            // Build the complete envelope used by ordinary request admission.
             var effectiveTools = inventory.Select(recoveryRequired);
             var messages = continuation.Messages.ToList();
             var envelope = applyCapacityFallback
@@ -2127,11 +2370,15 @@ public sealed partial class SessionApplication
                 loopState.HistoryRewriteGeneration,
                 containsSensitiveData,
                 includeReasoningText);
+
+            // Validate rewritten replay on an isolated projection before activation.
             if (replayOriginalRequest is not null && !ReferenceEquals(continuation, visible) && loopState.TransientState.HasResponses)
             {
                 request = request with { HistoryRewriteGeneration = loopState.HistoryRewriteGeneration + 1 };
                 using var projection = loopState.TransientState.CreateHistoryRewrite(replayOriginalRequest, request);
                 var prepared = ModelRequestPreparation.Prepare(_model, request with { TransientState = projection });
+
+                // Reject rebuilt private replay that still exceeds context capacity.
                 if (applyCapacityFallback && prepared.WireEstimate is { } estimate
                     && (estimate.WireInputTokens > maximumInputTokens
                         || (context.ModelResolution is { } resolution && estimate.TotalCapacityTokens > resolution.ContextWindow)))
@@ -2161,6 +2408,7 @@ public sealed partial class SessionApplication
             // admission estimate here so optional compaction can still be assessed first.
         }
 
+        // Separate hard admission pressure from optional context-reduction economics.
         var ordinaryAdmission = ModelRequestAdmissionEstimator.Estimate(
             preparedOrdinaryAdmissionRequest);
         var ordinaryAdmissionStatus = registration.Budget.Check(
@@ -2202,11 +2450,13 @@ public sealed partial class SessionApplication
             ActiveTurnCompactionInspectionStatus status,
             int? afterInputTokens)
         {
+            // Complete each admitted activity at most once.
             if (!compactionActivityActive || compactionActivityProfileId is not { } activityProfileId)
             {
                 return;
             }
 
+            // Report token counts from the outcome that actually became active.
             compactionActivityActive = false;
             long? durationMilliseconds = compactionActivityDuration is { } duration
                 && duration >= TimeSpan.Zero
@@ -2231,11 +2481,13 @@ public sealed partial class SessionApplication
 
         async Task StartActivityAsync(ModelProfileId activityProfileId)
         {
+            // Reuse existing activity instead of publishing duplicate starts.
             if (compactionActivityActive)
             {
                 return;
             }
 
+            // Pair failed start publication with a completion event.
             compactionActivityProfileId = activityProfileId;
             compactionActivityActive = true;
             try
@@ -2296,8 +2548,10 @@ public sealed partial class SessionApplication
             long? compactedFrom = null,
             long? compactedThrough = null)
         {
+            // Publish assessment details and always finish its visible activity.
             try
             {
+                // Skip inspection publication when no assembler owns its state.
                 if (_contextAssembler is null)
                 {
                     return;
@@ -2373,6 +2627,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Respect disabled compaction before attempting any reduction.
         if (!_activeTurnCompactionPolicy.Enabled)
         {
             await RecordAsync(
@@ -2381,7 +2636,10 @@ public sealed partial class SessionApplication
             return;
         }
 
+        // Prefer exact source reduction when it can avoid a summarizer call.
         var underPressure = pressure.UnderPressure;
+
+        // Scan exact source only when recovery, pressure, and scan history permit it.
         if (!hasRetentionPressure && activeTurnRecoveryDefinition is not null
             && invocationContext is not null
             && (underPressure || (loopState.LastGroupSequence >= loopState.NextProactiveSourceScan && loopState.HasPendingSourceEvidence))
@@ -2411,6 +2669,8 @@ public sealed partial class SessionApplication
                 invocationContext.WorkspaceId,
                 loopState.HistoryRewriteGeneration,
                 cancellationToken);
+
+            // Measure only a new nonempty source projection.
             if (deterministicProjection is not null
                 && !string.Equals(
                     deterministicProjection.Identity,
@@ -2433,14 +2693,18 @@ public sealed partial class SessionApplication
                 var savings = beforeEstimate.WireInputTokens - projectedEstimate.WireInputTokens;
                 var resolvesContextPressure = projectedEstimate.WireInputTokens <= pressureInputBudget
                     && (!hasContextPressure || PressureTokens(preparedProjectedRequest, projectedEstimate) < pressureTargetTokens);
+
+                // Retain useful exact reduction for a later summary attempt.
                 if (savings > 0)
                 {
                     sourceProjectionForSummary = deterministicProjection;
                     sourceProjectionTools = projectedTools;
                 }
 
+                // Activate exact reduction only when capacity and budget both permit it.
                 if (savings > 0 && resolvesContextPressure && !projectedAdmissionStatus.IsExhausted)
                 {
+                    // Publish projection activity under the ordinary profile when available.
                     if (ordinaryProfileId is { } activityProfileId)
                     {
                         await StartActivityAsync(activityProfileId);
@@ -2449,6 +2713,8 @@ public sealed partial class SessionApplication
                     using var replayProjection = loopState.TransientState.HasResponses
                         ? loopState.TransientState.CreateHistoryRewrite(preparedOrdinaryRequest, preparedProjectedRequest) : null;
                     _ = loopState.ActivateSourceProjection(deterministicProjection);
+
+                    // Adopt the validated replay rewrite after projection activation.
                     if (replayProjection is not null)
                     {
                         loopState.TransientState.AdoptHistoryRewrite(replayProjection);
@@ -2473,6 +2739,7 @@ public sealed partial class SessionApplication
             loopState.NextProactiveSourceScan = loopState.LastGroupSequence + loopState.RawGroupCount;
         }
 
+        // Avoid summary work when current capacity is sufficient.
         if (!underPressure)
         {
             await RecordAsync(
@@ -2481,6 +2748,7 @@ public sealed partial class SessionApplication
             return;
         }
 
+        // Report disabled summary work when no compactor is configured.
         if (_activeTurnCompactor is null)
         {
             await RecordAsync(
@@ -2489,6 +2757,7 @@ public sealed partial class SessionApplication
             return;
         }
 
+        // Respect failure backoff when compaction is optional.
         if (!pressure.IsRequired && loopState.ConsumeBackoffRound())
         {
             await RecordAsync(
@@ -2497,10 +2766,13 @@ public sealed partial class SessionApplication
             return;
         }
 
+        // Select only complete delivered groups with enough content to summarize.
         var eligiblePrefix = ActiveTurnCompactionCutSelector.SelectEligiblePrefix(
             loopState.Groups,
             _activeTurnCompactionPolicy,
             effectiveRetentionTargetTokens);
+
+        // Report when no delivered prefix or selected profile can support a summary.
         if (eligiblePrefix.Count == 0 || context.ModelResolution is not { } ordinaryProfile)
         {
             var noEligiblePrefixRationale = hasBudgetPressure
@@ -2512,6 +2784,7 @@ public sealed partial class SessionApplication
             return;
         }
 
+        // Avoid summary requests whose eligible content cannot meet minimum savings.
         if (!pressure.CanSummarize(eligiblePrefix, modelId))
         {
             await RecordAsync(
@@ -2520,10 +2793,13 @@ public sealed partial class SessionApplication
             return;
         }
 
+        // Cache continuation admission by the exact compacted group count.
         var profileId = ordinaryProfile.ProfileId;
         var continuationAdmissions = new Dictionary<int, ActiveTurnContinuationAdmission>();
+
         ActiveTurnContinuationAdmission ResolveContinuationAdmission(int compactedGroupCount)
         {
+            // Measure each prefix once through shared request preparation.
             if (!continuationAdmissions.TryGetValue(compactedGroupCount, out var admission))
             {
                 admission = EstimatePostSummaryAdmission(
@@ -2539,15 +2815,20 @@ public sealed partial class SessionApplication
             return admission;
         }
 
+        // Project source reductions separately for each eligible summary prefix.
         var taskContext = ActiveTurnTaskContextProjector.Project(
             registration.Task,
             _activeTurnCompactionPolicy);
         var projectedEligiblePrefixes = new Dictionary<
             int,
             IReadOnlyList<ActiveTurnContinuationGroup>>();
+
+        // Build prefix-specific source views only when projection authority exists.
         if (sourceProjectionForSummary is not null && invocationContext is not null)
         {
             var summaryProjector = new ActiveTurnSourceProjector(new SanitizedCodeExplorePrompts(RequirePrompts(), _sanitizer));
+
+            // Prepare an exact source projection for each eligible prefix length.
             for (var groupCount = 1; groupCount <= eligiblePrefix.Count; groupCount++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2558,6 +2839,8 @@ public sealed partial class SessionApplication
                     invocationContext.WorkspaceId,
                     loopState.HistoryRewriteGeneration,
                     cancellationToken);
+
+                // Leave prefixes unchanged when no exact reduction is available.
                 if (prefixProjection is null)
                 {
                     continue;
@@ -2573,6 +2856,7 @@ public sealed partial class SessionApplication
             }
         }
 
+        // Bind summary work to frozen context and selected model constraints.
         var request = new ActiveTurnCompactionRequest
         {
             RunId = runId,
@@ -2605,6 +2889,7 @@ public sealed partial class SessionApplication
             PressureTargetTokens = pressureTargetTokens,
         };
 
+        // Admit summary and continuation costs together before provider execution.
         attemptObserver = new ActiveTurnCompactionAttemptObserver(
             this,
             registration,
@@ -2643,13 +2928,17 @@ public sealed partial class SessionApplication
             throw;
         }
 
+        // Validate summary coverage and rebuilt admission before changing history.
         try
         {
+            // Inspect coverage and admission only for completed summary candidates.
             if (result.Outcome == ActiveTurnCompactionOutcome.Completed
                 && result.Summary is { } summary)
             {
                 var priorGroupCount = request.PriorSummary?.CoveredGroupSequences.Count ?? 0;
                 var compactedGroupCount = summary.CoveredGroupSequences.Count - priorGroupCount;
+
+                // Require summary coverage of an exact nonempty eligible prefix.
                 if (compactedGroupCount is < 1 || compactedGroupCount > eligiblePrefix.Count)
                 {
                     throw new InvalidOperationException(
@@ -2670,6 +2959,8 @@ public sealed partial class SessionApplication
                         preview.Messages,
                         outputReserve);
                 var savings = beforeEstimate.WireInputTokens - canonicalAfterEstimate.WireInputTokens;
+
+                // Continue only when the candidate meets pressure and savings targets.
                 if (pressure.Accepts(savings, PressureTokens(canonicalAfterRequest, canonicalAfterEstimate)))
                 {
                     ModelStreamRequest preparedAfterRequest;
@@ -2685,6 +2976,8 @@ public sealed partial class SessionApplication
                             ActiveTurnCompactionInspectionStatus.CapacityExceeded,
                             "The validated summary cannot produce a capacity-admissible rebuilt request.",
                             afterInputTokens: canonicalAfterEstimate.WireInputTokens);
+
+                        // Stop when the original request also has no available budget.
                         if (hasBudgetPressure)
                         {
                             throw new BudgetExceededException(
@@ -2701,6 +2994,8 @@ public sealed partial class SessionApplication
                     var afterAdmission = ModelRequestAdmissionEstimator.Estimate(preparedAfterRequest);
                     var afterAdmissionStatus = registration.Budget.Check(
                         ModelRequestAdmissionEstimator.ToBudgetDimensions(afterAdmission));
+
+                    // Reject rebuilt requests that exceed the remaining execution budget.
                     if (afterAdmissionStatus.IsExhausted)
                     {
                         finalAdmissionStatus = afterAdmissionStatus;
@@ -2744,6 +3039,8 @@ public sealed partial class SessionApplication
                         compactedPrefix,
                         checkpoint,
                         sourceProjectionForSummary);
+
+                    // Adopt validated private replay only after summary activation.
                     if (replayProjection is not null)
                     {
                         loopState.TransientState.AdoptHistoryRewrite(replayProjection);
@@ -2774,6 +3071,7 @@ public sealed partial class SessionApplication
                 return;
             }
 
+            // Retain original history and record backoff for rejected candidates.
             loopState.StartFailureBackoff(_activeTurnCompactionPolicy.FailureBackoffRounds);
             var status = result.Outcome switch
             {
@@ -2794,6 +3092,8 @@ public sealed partial class SessionApplication
                 result.Outcome,
                 result.ProviderCalls);
             await RecordAsync(status, result.Rationale);
+
+            // Stop when neither ordinary nor compacted work fits the budget.
             if (result.Outcome == ActiveTurnCompactionOutcome.AdmissionRejected
                 && hasBudgetPressure)
             {
@@ -2826,6 +3126,7 @@ public sealed partial class SessionApplication
         string rationale,
         CancellationToken cancellationToken)
     {
+        // Update fallback details only when an assessment inspection exists.
         if (_contextAssembler?.GetInspection(runId)?.ActiveTurnCompaction is not { } activeTurn)
         {
             return;
@@ -2850,6 +3151,7 @@ public sealed partial class SessionApplication
         IReadOnlyList<ModelMessage> continuationMessages,
         int outputReserveTokens)
     {
+        // Include frozen framing, tools, and continuation in one capacity estimate.
         return ModelWireEstimator.Estimate(
             [.. context.Messages ?? [], .. continuationMessages],
             modelTools,
@@ -2867,6 +3169,7 @@ public sealed partial class SessionApplication
         ActiveTurnSourceProjection? sourceProjection,
         Func<ModelVisibleContinuation, ModelStreamRequest> prepareRequest)
     {
+        // Bound admission with the maximum rendered summary for this exact prefix.
         ArgumentOutOfRangeException.ThrowIfLessThan(compactedGroupCount, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(compactedGroupCount, eligiblePrefix.Count);
         var maximumSummary = new string('x', _activeTurnCompactionPolicy.MaximumRenderedSummaryCharacters);
@@ -2883,6 +3186,8 @@ public sealed partial class SessionApplication
             },
             compactedGroupCount,
             sourceProjection);
+
+        // Treat preparation capacity failure as an inadmissible continuation.
         ModelStreamRequest preparedRequest;
         try
         {
@@ -2921,6 +3226,7 @@ public sealed partial class SessionApplication
         int? firstNeverDeliveredMessageIndex,
         bool preserveReplay = false)
     {
+        // Combine frozen context and continuation before measuring the final envelope.
         IReadOnlyList<ModelMessage> requestMessages =
         [
             .. context?.Messages ?? [],
@@ -2929,6 +3235,7 @@ public sealed partial class SessionApplication
         var wireEstimate = context?.WireEstimate;
         var emergencyReductionApplied = false;
 
+        // Reduce compatible history only; private replay requires a validated rewrite.
         if (context?.Layout is { } requestLayout)
         {
             emergencyReductionApplied = !preserveReplay && BoundContinuationMessages(
@@ -2949,6 +3256,8 @@ public sealed partial class SessionApplication
                 requestLayout.StablePrefixMessageCount,
                 context.ModelResolution?.EffectiveRequestOutputTokenReserve ?? 0,
                 context.ProviderInstructions);
+
+            // Require an explicit history rewrite when private replay exceeds capacity.
             if (preserveReplay && wireEstimate.WireInputTokens > context.Inspection.TokenBudget)
             {
                 throw new BudgetExceededException("The retained continuation exceeds the selected input budget; a validated history rewrite is required.");
@@ -2966,11 +3275,13 @@ public sealed partial class SessionApplication
         IReadOnlyList<ModelMessage> requestMessages,
         long historyRewriteGeneration)
     {
+        // Source authority needs an existing tool context.
         if (invocationContext is null)
         {
             return null;
         }
 
+        // Derive authority only from source that remains model-visible.
         var frontier = ModelVisibleSourceFrontierBuilder.Build(
             requestMessages,
             invocationContext.RepositoryPath,
@@ -2984,11 +3295,13 @@ public sealed partial class SessionApplication
         ToolInvocationContext? invocationContext,
         ModelResolution? modelResolution)
     {
+        // Leave context unchanged until a model budget is available.
         if (invocationContext is null || modelResolution is null)
         {
             return invocationContext;
         }
 
+        // Reserve output capacity before advertising the effective input budget.
         var effectiveInputTokens = Math.Max(
             1,
             modelResolution.ContextWindow - modelResolution.EffectiveRequestOutputTokenReserve);
@@ -3014,10 +3327,13 @@ public sealed partial class SessionApplication
         bool continuationContainsSensitiveData,
         bool includeReasoningText)
     {
+        // Sensitivity includes frozen context and retained continuation content.
         var constraints = (context?.ModelConstraints ?? new ModelSelectionConstraints()) with
         {
             ContainsSensitiveData = context?.ModelConstraints.ContainsSensitiveData == true || continuationContainsSensitiveData,
         };
+
+        // Bind dispatch and admission metadata to the same selected request.
         return new ModelStreamRequest
         {
             RunId = runId,
@@ -3187,6 +3503,7 @@ public sealed partial class SessionApplication
             IActiveTurnCompactionCandidateAttempt candidateAttempt,
             CancellationToken cancellationToken = default)
         {
+            // Admit summary and worst-case continuation against the same remaining budget.
             ArgumentNullException.ThrowIfNull(candidateAttempt);
             cancellationToken.ThrowIfCancellationRequested();
             var admissionEstimate = candidateAttempt.AdmissionEstimate;
@@ -3204,6 +3521,8 @@ public sealed partial class SessionApplication
             LastSummaryAdmission = admissionEstimate;
             LastSummaryPreparedInputTokens = candidateAttempt.PreparedRequest?.WireEstimate?.WireInputTokens;
             AttemptCount = attempt;
+
+            // Reject candidates whose continuation cannot fit capacity or budget.
             if (!continuationAdmission.FitsContextCapacity
                 || status.IsExhausted)
             {
@@ -3214,6 +3533,7 @@ public sealed partial class SessionApplication
 
             async Task<bool> InvokeAsync()
             {
+                // Attach usage observation before the admitted provider call.
                 if (_owner._sessionUsage is { } sessionUsage
                     && candidateAttempt.PreparedRequest is { } preparedRequest)
                 {
@@ -3230,6 +3550,7 @@ public sealed partial class SessionApplication
                     candidateAttempt.SetSubmissionObserver(observedRequest.SubmissionObserver);
                 }
 
+                // Run the ordinary request hook after usage submission is bound.
                 await BeforeProviderCallAsync(
                     request,
                     attempt,
@@ -3248,6 +3569,7 @@ public sealed partial class SessionApplication
             TimeSpan duration,
             CancellationToken cancellationToken = default)
         {
+            // Settle request hooks even when usage accounting must run after failure.
             try
             {
                 await _owner.InvokeAfterModelRequestHookAsync(
@@ -3262,12 +3584,16 @@ public sealed partial class SessionApplication
                     "active-turn-compaction",
                     _modelRound - 1,
                     invocationId);
+
+                // Record absent compaction usage without an invented estimate.
                 if (usage is null)
                 {
                     _owner._sessionUsage?.ObserveMissing(
                         _registration.SessionId,
                         usageRequestId);
                 }
+
+                // Record reported compaction usage through the shared projection.
                 else
                 {
                     _owner._sessionUsage?.Observe(
@@ -3276,6 +3602,7 @@ public sealed partial class SessionApplication
                         usage);
                 }
 
+                // Charge actual usage and duration before permitting another request.
                 var budgetUsage = _registration.Budget.Accrue(new BudgetDimensions(
                     ModelRequestAdmissionEstimator.SaturatingTokenTotal(
                         usage?.InputTokens ?? 0,
@@ -3285,6 +3612,8 @@ public sealed partial class SessionApplication
                     usage?.BudgetCost ?? 0));
                 LastActualBudgetStatus = budgetUsage;
                 _registration.ModelRequestWallClockAccrued += duration;
+
+                // Stop further requests when compaction exhausts the budget.
                 if (budgetUsage.IsExhausted
                     && outcome != ActiveTurnCompactionAttemptOutcome.Cancelled)
                 {
@@ -3306,6 +3635,7 @@ public sealed partial class SessionApplication
             int attempt,
             Guid invocationId)
         {
+            // Preserve candidate workload and repository identity at the hook boundary.
             var workloadClass = request.CandidateProfile is null
                 ? WorkloadClass.General
                 : WorkloadClass.Summary;
@@ -3392,10 +3722,13 @@ public sealed partial class SessionApplication
 
         public void InvalidateFrozenContext()
         {
+            // Retain delivered authority when private replay still depends on it.
             if (TransientState.HasResponses)
             {
                 _contextBeforeRefresh ??= FrozenContext;
             }
+
+            // Track the rewrite when invalidating context without private replay.
             else if (FrozenContext is not null)
             {
                 HistoryRewriteGeneration++;
@@ -3406,10 +3739,13 @@ public sealed partial class SessionApplication
 
         public ContextAssemblyResult RefreshContext(ContextAssemblyResult refreshed, int modelRound)
         {
+            // Compare refreshed recall with delivered context before replacing metadata.
             var previous = _contextBeforeRefresh;
             _contextBeforeRefresh = null;
             var memoryMessages = refreshed.Messages?.Where(message => message.SectionId == "repository-memory").ToArray() ?? [];
             var memoryText = string.Join("\n", memoryMessages.Select(message => message.GetModelVisibleContent()));
+
+            // Accept refreshed recall directly when no private replay depends on it.
             if (previous is null || !TransientState.HasResponses)
             {
                 _memoryContextText = memoryText;
@@ -3419,6 +3755,8 @@ public sealed partial class SessionApplication
             // Repository/provider authority changes require a new turn.
             var oldInstructions = Instructions(previous);
             var newInstructions = Instructions(refreshed);
+
+            // Reject refreshed context that changes continuation authority.
             if (!oldInstructions.SequenceEqual(newInstructions)
                 || previous.InstructionBundleDigest != refreshed.InstructionBundleDigest
                 || previous.ProviderInstructions != refreshed.ProviderInstructions
@@ -3523,11 +3861,13 @@ public sealed partial class SessionApplication
 
         public void ReleaseCompletedReplay()
         {
+            // Skip replay retirement when no private response history remains.
             if (!TransientState.HasResponses)
             {
                 return;
             }
 
+            // Remove replay round bindings before clearing private state.
             for (var index = 0; index < _groups.Count; index++)
             {
                 _groups[index] = _groups[index] with
@@ -3547,9 +3887,12 @@ public sealed partial class SessionApplication
             ActiveTurnCompactionCheckpoint checkpoint,
             ActiveTurnSourceProjection? sourceProjection = null)
         {
+            // Require the exact oldest complete prefix and its matching checkpoint.
             ArgumentNullException.ThrowIfNull(summary);
             ArgumentNullException.ThrowIfNull(compactedPrefix);
             ArgumentNullException.ThrowIfNull(checkpoint);
+
+            // Accept only a nonempty oldest prefix of retained groups.
             if (compactedPrefix.Count == 0
                 || compactedPrefix.Count > _groups.Count
                 || !_groups.Take(compactedPrefix.Count).SequenceEqual(compactedPrefix))
@@ -3558,6 +3901,7 @@ public sealed partial class SessionApplication
                     "Only the exact oldest complete active-turn prefix can be activated.");
             }
 
+            // Require the checkpoint to match this exact history rewrite.
             if (checkpoint.HistoryRewriteGeneration != HistoryRewriteGeneration + 1
                 || checkpoint.SummaryVersion != summary.Version
                 || !string.Equals(
@@ -3569,6 +3913,7 @@ public sealed partial class SessionApplication
                     "The active-turn checkpoint does not match the atomic history rewrite.");
             }
 
+            // Preserve evidence and live goal controls before removing compacted groups.
             var effectiveSourceProjection = sourceProjection ?? _sourceProjection;
             _summarizedEvidenceIds.UnionWith(GetEvidenceIds(compactedPrefix));
             var throughSequence = compactedPrefix[^1].Sequence;
@@ -3591,7 +3936,10 @@ public sealed partial class SessionApplication
 
         public void AddCurrentToolCall(ModelMessage message)
         {
+            // Reject malformed or duplicate assistant call identities.
             ArgumentNullException.ThrowIfNull(message);
+
+            // Require a unique assistant tool-call identity.
             if (message.Role != ModelMessageRole.Assistant
                 || string.IsNullOrWhiteSpace(message.ToolCallId)
                 || _currentCalls.Any(call => string.Equals(
@@ -3603,6 +3951,7 @@ public sealed partial class SessionApplication
                     "An active-turn group contains an invalid or duplicate assistant tool call.");
             }
 
+            // Keep text and calls in their original assistant output order.
             FlushCurrentAssistantText();
             _currentCalls.Add(message);
             _currentAssistantMessages.Add(message);
@@ -3615,7 +3964,10 @@ public sealed partial class SessionApplication
 
         public void AddCurrentToolResult(ModelMessage message)
         {
+            // Retain at most one tool result for each host call identity.
             ArgumentNullException.ThrowIfNull(message);
+
+            // Reject invalid roles, missing identities, and duplicate results.
             if (message.Role != ModelMessageRole.Tool
                 || string.IsNullOrWhiteSpace(message.ToolCallId)
                 || !_currentResults.TryAdd(message.ToolCallId, message))
@@ -3632,6 +3984,8 @@ public sealed partial class SessionApplication
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(toolCallId);
             ArgumentException.ThrowIfNullOrWhiteSpace(id);
+
+            // Retain source references only while group capacity remains.
             if (_pendingSources.Count < _maximumSourcesPerGroup)
             {
                 _pendingSources.Add(new PendingActiveTurnSource(toolCallId, kind, id));
@@ -3641,6 +3995,8 @@ public sealed partial class SessionApplication
         public void AddCurrentFileRead(string path)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+            // Retain unique file reads within the per-group source limit.
             if (_pendingFilesRead.Count < _maximumSourcesPerGroup
                 && !_pendingFilesRead.Contains(path, StringComparer.Ordinal))
             {
@@ -3668,6 +4024,7 @@ public sealed partial class SessionApplication
 
         public void BeginCurrentGroup(int modelRound)
         {
+            // Prevent a new response from inheriting an incomplete prior group.
             if (_currentCalls.Count > 0
                 || _currentAssistantMessages.Count > 0
                 || _currentAssistantText.Length > 0
@@ -3684,8 +4041,10 @@ public sealed partial class SessionApplication
 
         public bool CommitCurrentGroup(int modelRound, bool purgeAfterCorrection = false)
         {
+            // Text-only replies must not leave orphaned result or provenance state.
             if (_currentCalls.Count == 0)
             {
+                // Reject result or provenance state without assistant calls.
                 if (_currentResults.Count > 0
                     || _pendingSources.Count > 0
                     || _pendingFilesRead.Count > 0)
@@ -3700,6 +4059,7 @@ public sealed partial class SessionApplication
                 return false;
             }
 
+            // Reject exchanges with unmatched call or result counts.
             if (_currentCalls.Count != _currentResults.Count)
             {
                 throw new MalformedModelOutputException(
@@ -3708,10 +4068,14 @@ public sealed partial class SessionApplication
 
             // Correlate every result in call order before constructing and retaining the complete group.
             var results = new ModelMessage[_currentCalls.Count];
+
+            // Correlate results in assistant call order.
             for (var index = 0; index < _currentCalls.Count; index++)
             {
                 var call = _currentCalls[index];
                 var toolCallId = call.ToolCallId ?? throw new UnreachableException();
+
+                // Require each result to match the assistant call identity and tool.
                 if (!_currentResults.TryGetValue(toolCallId, out var result)
                     || !string.Equals(call.ToolName, result.ToolName, StringComparison.Ordinal))
                 {
@@ -3722,6 +4086,7 @@ public sealed partial class SessionApplication
                 results[index] = result;
             }
 
+            // Bind provenance and result references to one stable group sequence.
             var sequence = _nextGroupSequence++;
             var sources = new List<ActiveTurnSourceReference>
             {
@@ -3765,6 +4130,8 @@ public sealed partial class SessionApplication
                     invocationId,
                     evidenceId);
             }).ToArray();
+
+            // Retain the complete exchange with measured size and delivery status.
             FlushCurrentAssistantText();
             ModelMessage[] messages = purgeAfterCorrection
                 ? [.. _currentAssistantMessages.SelectMany(message => message.ToolCallId is { } callId
@@ -3789,11 +4156,14 @@ public sealed partial class SessionApplication
                 Sensitivity = ConversationSensitivity.Sensitive,
                 WasDeliveredVerbatim = false,
             });
+
+            // Mark corrective exchanges for removal after delivery.
             if (purgeAfterCorrection)
             {
                 _purgeableGroupSequences.Add(sequence);
             }
 
+            // Request source projection only for newly retained read evidence.
             if (_groups.Count > 1 && !HasPendingSourceEvidence)
             {
                 HasPendingSourceEvidence = results.Any(result => result.IsError != true
@@ -3807,6 +4177,7 @@ public sealed partial class SessionApplication
 
         public void SealCurrentReplayRound(int modelRound)
         {
+            // Private replay requires a complete tool group before sealing.
             if (_currentCalls.Count == 0)
             {
                 throw new ModelProviderException("Private model response did not produce a complete tool group.");
@@ -3823,6 +4194,7 @@ public sealed partial class SessionApplication
 
         public void RetireGoalMessages(bool goalChanged)
         {
+            // A new goal revision retires summarized and retained live controls.
             if (goalChanged)
             {
                 // Goal controls describe live state, not historical instructions. Remove them
@@ -3832,6 +4204,7 @@ public sealed partial class SessionApplication
                 _goalTransitions.Clear();
                 _groups.RemoveAll(group =>
                 {
+                    // Keep historical groups that are not live goal controls.
                     if (!group.ExcludeMessagesFromSummary)
                     {
                         return false;
@@ -3840,12 +4213,17 @@ public sealed partial class SessionApplication
                     rewritesDeliveredHistory |= group.WasDeliveredVerbatim;
                     return true;
                 });
+
+                // Advance rewrite state only when delivered controls were removed.
                 if (rewritesDeliveredHistory)
                 {
+                    // Retire private replay before changing delivered goal controls.
                     if (TransientState.HasResponses)
                     {
                         ReleaseCompletedReplay();
                     }
+
+                    // Invalidate projection state when no private replay remains.
                     else
                     {
                         _sourceProjection = null;
@@ -3859,6 +4237,7 @@ public sealed partial class SessionApplication
             // A before-model hook can retire the prepared profile before dispatch.
             for (var index = _groups.Count - 1; index >= 0 && !_groups[index].WasDeliveredVerbatim; index--)
             {
+                // Remove undelivered controls bound to the superseded profile.
                 if (_groups[index].Messages is [{ SectionId: _goalContextSection or _goalClearedSection }])
                 {
                     var sequence = _groups[index].Sequence;
@@ -3875,7 +4254,10 @@ public sealed partial class SessionApplication
             IReadOnlyList<ActiveTurnSourceReference>? sources = null,
             ConversationSensitivity sensitivity = ConversationSensitivity.Sensitive)
         {
+            // Standalone context must not split an in-progress tool exchange.
             ArgumentNullException.ThrowIfNull(message);
+
+            // Reject standalone messages during an unfinished tool exchange.
             if (_currentCalls.Count > 0
                 || _currentResults.Count > 0
                 || _pendingSources.Count > 0
@@ -3885,6 +4267,7 @@ public sealed partial class SessionApplication
                     "The current active-turn group must be empty before a standalone message is committed.");
             }
 
+            // Retain the standalone message with its own group identity and size.
             var sequence = _nextGroupSequence++;
             var messages = new[] { message };
             var isLiveGoalMessage = message.SectionId is _goalSection or _goalContextSection or _goalClearedSection;
@@ -3914,11 +4297,14 @@ public sealed partial class SessionApplication
                 Sensitivity = sensitivity,
                 WasDeliveredVerbatim = false,
             });
+
+            // Track live goal messages separately from historical evidence.
             if (isLiveGoalMessage)
             {
                 _goalTransitions.Add((sequence, message));
             }
 
+            // Mark standalone corrections for later removal.
             if (purgeAfterCorrection)
             {
                 _purgeableGroupSequences.Add(sequence);
@@ -3927,6 +4313,7 @@ public sealed partial class SessionApplication
 
         public bool ConsumeBackoffRound()
         {
+            // Skip backoff consumption when no rounds remain.
             if (BackoffRoundsRemaining == 0)
             {
                 return false;
@@ -3950,7 +4337,10 @@ public sealed partial class SessionApplication
         public ModelVisibleContinuation CreateModelVisibleContinuation(
             ActiveTurnSourceProjection? projection)
         {
+            // Place summary and live goal controls before retained groups.
             var messages = new List<ModelMessage>();
+
+            // Put the active summary and covered goal controls before raw groups.
             if (CompactionSummary is { } summary)
             {
                 messages.Add(ActiveTurnSummaryFormatter.CreateMessage(
@@ -3960,9 +4350,13 @@ public sealed partial class SessionApplication
                 messages.AddRange(_summarizedGoalMessages);
             }
 
+            // Keep undelivered groups identifiable for capacity fallback protection.
             int? firstNeverDeliveredMessageIndex = null;
+
+            // Append retained groups in their original order.
             foreach (var group in _groups)
             {
+                // Mark the first never-delivered message boundary.
                 if (!group.WasDeliveredVerbatim && firstNeverDeliveredMessageIndex is null)
                 {
                     firstNeverDeliveredMessageIndex = messages.Count;
@@ -3972,6 +4366,7 @@ public sealed partial class SessionApplication
                     ?? group.Messages);
             }
 
+            // Grant recovery only for evidence represented by retained groups.
             var retainedSequences = _groups.Select(group => group.Sequence).ToHashSet();
             var references = projection?.EvidenceReferences
                 .Where(reference => reference.GroupSequence is { } sequence
@@ -3989,6 +4384,7 @@ public sealed partial class SessionApplication
             int compactedGroupCount,
             ActiveTurnSourceProjection? sourceProjection = null)
         {
+            // Preview replacement without changing active summary or group state.
             ArgumentNullException.ThrowIfNull(summary);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(compactedGroupCount);
             var messages = new List<ModelMessage>
@@ -4000,9 +4396,13 @@ public sealed partial class SessionApplication
             };
             messages.AddRange(GoalMessagesThrough(_groups[compactedGroupCount - 1].Sequence));
 
+            // Preserve delivery boundaries and projected messages after the selected prefix.
             int? firstNeverDeliveredMessageIndex = null;
+
+            // Append only groups after the preview's compacted prefix.
             foreach (var group in _groups.Skip(compactedGroupCount))
             {
+                // Record the first group that still needs provider delivery.
                 if (!group.WasDeliveredVerbatim && firstNeverDeliveredMessageIndex is null)
                 {
                     firstNeverDeliveredMessageIndex = messages.Count;
@@ -4012,6 +4412,7 @@ public sealed partial class SessionApplication
                     ?? group.Messages);
             }
 
+            // Align recovery references with the preview's retained groups.
             var retainedSequences = _groups.Skip(compactedGroupCount)
                 .Select(group => group.Sequence)
                 .ToHashSet();
@@ -4041,12 +4442,16 @@ public sealed partial class SessionApplication
 
         public bool ActivateSourceProjection(ActiveTurnSourceProjection projection)
         {
+            // Identical projections do not require a history rewrite.
             ArgumentNullException.ThrowIfNull(projection);
+
+            // Avoid rewriting history for an unchanged projection.
             if (string.Equals(_sourceProjection?.Identity, projection.Identity, StringComparison.Ordinal))
             {
                 return false;
             }
 
+            // Invalidate replay when a new projection changes active history.
             _sourceProjection = projection;
             TransientState.Clear();
             HistoryRewriteGeneration++;
@@ -4055,12 +4460,16 @@ public sealed partial class SessionApplication
 
         public bool BeginSourceProjectionAttempt(string identity)
         {
+            // Skip repeated scans of the same source and admission state.
             ArgumentException.ThrowIfNullOrWhiteSpace(identity);
+
+            // Skip projection scans already attempted for this exact input.
             if (string.Equals(_sourceProjectionAttemptIdentity, identity, StringComparison.Ordinal))
             {
                 return false;
             }
 
+            // Mark scan input as observed before beginning projection work.
             HasPendingSourceEvidence = false;
             _sourceProjectionAttemptIdentity = identity;
             return true;
@@ -4069,6 +4478,8 @@ public sealed partial class SessionApplication
         public void IncrementRetainedToolCalls()
         {
             _retainedToolCalls++;
+
+            // Reject retained call counts above the host limit.
             if (_maximumRetainedToolCalls > 0 && _retainedToolCalls > _maximumRetainedToolCalls)
             {
                 throw new MalformedModelOutputException(
@@ -4078,13 +4489,16 @@ public sealed partial class SessionApplication
 
         public void MarkGroupsDelivered(long throughSequence)
         {
+            // Mark only groups included in the dispatched request as delivered.
             for (var index = 0; index < _groups.Count; index++)
             {
+                // Stop before groups outside the dispatched request.
                 if (_groups[index].Sequence > throughSequence)
                 {
                     break;
                 }
 
+                // Update only groups not already marked as delivered.
                 if (!_groups[index].WasDeliveredVerbatim)
                 {
                     _groups[index] = _groups[index] with { WasDeliveredVerbatim = true };
@@ -4094,13 +4508,17 @@ public sealed partial class SessionApplication
 
         public void PurgeCorrectionGroups()
         {
+            // Avoid a history rewrite when no correction groups remain.
             if (_purgeableGroupSequences.Count == 0)
             {
                 return;
             }
 
+            // Invalidate projection only when correction removal changes history.
             var removed = _groups.RemoveAll(group => _purgeableGroupSequences.Contains(group.Sequence));
             _purgeableGroupSequences.Clear();
+
+            // Invalidate projection only when correction removal changed history.
             if (removed > 0)
             {
                 _sourceProjection = null;
@@ -4116,15 +4534,20 @@ public sealed partial class SessionApplication
 
         private IReadOnlyList<ModelMessage> GoalMessagesThrough(long throughSequence)
         {
+            // Reuse prior controls when no newer goal transition is covered.
             if (_goalTransitions.Count == 0 || _goalTransitions[0].Sequence > throughSequence)
             {
                 return _summarizedGoalMessages;
             }
 
+            // Retain the latest covered objective or clear state and its instructions.
             ModelMessage? objectiveOrClear = null;
             ModelMessage? instructions = null;
+
+            // Process prior controls and newer covered transitions in order.
             foreach (var message in _summarizedGoalMessages.Concat(_goalTransitions.TakeWhile(transition => transition.Sequence <= throughSequence).Select(transition => transition.Message)))
             {
+                // Apply each covered goal transition by its section role.
                 switch (message.SectionId)
                 {
                     case _goalSection:
@@ -4143,6 +4566,7 @@ public sealed partial class SessionApplication
                 }
             }
 
+            // Return no goal controls when no objective or clear state survives.
             if (objectiveOrClear is null)
             {
                 return [];
@@ -4153,6 +4577,7 @@ public sealed partial class SessionApplication
 
         private void FlushCurrentAssistantText()
         {
+            // Leave empty assistant text out of retained history.
             if (_currentAssistantText.Length == 0)
             {
                 return;
@@ -4164,18 +4589,23 @@ public sealed partial class SessionApplication
 
         private static IEnumerable<EvidenceId> GetEvidenceIds(IEnumerable<ActiveTurnContinuationGroup> groups)
         {
+            // Include direct result identities and retained source provenance.
             foreach (var group in groups)
             {
+                // Collect direct result evidence identities.
                 foreach (var result in group.Results)
                 {
+                    // Yield result evidence when a stored identity is present.
                     if (result.EvidenceId is { } id)
                     {
                         yield return id;
                     }
                 }
 
+                // Collect evidence identities from retained provenance.
                 foreach (var source in group.Sources)
                 {
+                    // Yield valid evidence identities from source references.
                     if (source.Kind == ActiveTurnSourceKind.Evidence && Guid.TryParse(source.Id, out var id))
                     {
                         yield return new EvidenceId(id);
@@ -4260,8 +4690,10 @@ public sealed partial class SessionApplication
 
         private static bool HasNonWhiteSpaceText(StringBuilder text)
         {
+            // Check for visible output without allocating a string copy.
             for (var index = 0; index < text.Length; index++)
             {
+                // Stop at the first visible character.
                 if (!char.IsWhiteSpace(text[index]))
                 {
                     return true;

@@ -103,6 +103,7 @@ internal static class SemanticLoadMetrics
         int workspaceFailures,
         long workingSetBytes)
     {
+        // Use the same low-cardinality dimensions for all terminal load measurements.
         var tags = new TagList
         {
             { "mode", mode },
@@ -110,6 +111,8 @@ internal static class SemanticLoadMetrics
             { "outcome", outcome },
             { "confidence", confidence.ToString() },
         };
+
+        // Record lifecycle, resource, and project coverage measurements.
         Loads.Add(1, tags);
         TotalDuration.Record(totalDuration.TotalMilliseconds, tags);
         EvaluationDuration.Record(evaluationDuration.TotalMilliseconds, tags);
@@ -126,7 +129,10 @@ internal static class SemanticLoadMetrics
 
     private static TagList AddProjectKind(TagList commonTags, string kind)
     {
+        // Copy common dimensions so the project kind does not alter other measurements.
         TagList projectTags = default;
+
+        // Retain each shared dimension in the project measurement.
         foreach (var tag in commonTags)
         {
             projectTags.Add(tag);

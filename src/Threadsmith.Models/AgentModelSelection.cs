@@ -48,8 +48,11 @@ public sealed class AgentModelSelector
         AgentRoleModelPolicy? roleModels = null,
         IModelProviderInstructionResolver? trustedProviderInstructionResolver = null)
     {
+        // Validate required selection services.
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(selection);
+
+        // Retain selection services and create the trusted catalog policy.
         _catalog = catalog;
         _selection = selection;
         _providerInstructionResolver = providerInstructionResolver;
@@ -62,6 +65,8 @@ public sealed class AgentModelSelector
     public AgentModelSelection Select(AgentAssignment assignment, bool? requireToolCalls = null)
     {
         ArgumentNullException.ThrowIfNull(assignment);
+
+        // Use frozen provenance or derive the initial preference from the assignment.
         var preference = assignment.Policy.ModelSelection ?? CreatePreference(assignment);
         var request = CreateRequest(
             assignment.Role,
@@ -76,24 +81,32 @@ public sealed class AgentModelSelector
     public void ValidatePackageCompatibility(AgentAssignment assignment)
     {
         ArgumentNullException.ThrowIfNull(assignment);
+
+        // Skip package-specific requirements when no package is attached.
         if (assignment.Package is not { } package)
         {
             return;
         }
 
+        // Read the package host-contract range.
         var requirements = package.Requirements;
+
+        // Reject packages outside the supported host version range.
         if (SemanticVersionComparer.Instance.Compare(SkillRequirementSet.HostContractVersion, requirements.MinimumHostVersion) < 0
             || SemanticVersionComparer.Instance.Compare(SkillRequirementSet.HostContractVersion, requirements.MaximumHostVersion) > 0)
         {
             throw new InvalidOperationException("Agent package host version is incompatible.");
         }
 
+        // Resolve the assigned profile and parse package workload requirements.
         var selected = Select(assignment);
         var catalog = selected.UsesTrustedCatalog ? _roleModels.TrustedCatalog : _catalog;
         var profile = catalog.Get(selected.ProfileId);
         var model = requirements.Model;
         var workloads = model.Workloads.Select(item => Enum.TryParse<WorkloadClass>(item, true, out var workload)
             && Enum.IsDefined(workload) ? workload : throw new InvalidOperationException("Unsupported agent workload requirement.")).ToArray();
+
+        // Require the assigned route to satisfy every package constraint.
         if (profile.ContextWindow < model.MinimumContextWindow
             || (model.RequiresToolCalls && !profile.Capabilities.ToolCalls)
             || (model.RequiresStructuredOutput && !profile.Capabilities.StructuredOutput)
@@ -131,6 +144,8 @@ public sealed class AgentModelSelector
         bool inheritTrustedModelCatalog = false)
     {
         ArgumentNullException.ThrowIfNull(assignment);
+
+        // Preserve existing provenance after rechecking package compatibility.
         if (assignment.Policy.ModelSelection is not null)
         {
             ValidatePackageCompatibility(assignment);
@@ -173,21 +188,27 @@ public sealed class AgentModelSelector
     {
         ArgumentNullException.ThrowIfNull(assignment);
         ArgumentNullException.ThrowIfNull(request);
+
+        // Reject requests that do not belong to the frozen child assignment.
         if (request.RunId != assignment.ChildRunId)
         {
             throw new InvalidOperationException("Child model request does not belong to the frozen assignment.");
         }
 
+        // Stop expired assignments before model admission.
         if (assignment.Deadline <= DateTimeOffset.UtcNow)
         {
             throw new InvalidOperationException("Child model request deadline has expired.");
         }
 
+        // Require frozen provenance and complete wire-capacity evidence.
         var preference = assignment.Policy.ModelSelection ?? Select(assignment).Provenance
             ?? throw new InvalidOperationException("Child model selection provenance is missing.");
         var estimate = request.WireEstimate
             ?? throw new InvalidOperationException("Child model request requires a complete wire-capacity estimate.");
         var wireTokens = estimate.TotalCapacityTokens;
+
+        // Reject invalid capacity values before comparing candidate profiles.
         if (estimate.WireInputTokens < 0 || estimate.OutputReserveTokens < 0
             || (!useProfileOutputReserve && wireTokens > int.MaxValue)
             || request.MaximumOutputTokens is <= 0)
@@ -239,6 +260,7 @@ public sealed class AgentModelSelector
         ConversationSensitivity sensitivity,
         bool requireToolCalls = true)
     {
+        // Translate the role and resource budget into model requirements.
         ArgumentNullException.ThrowIfNull(budget);
         var request = CreateRequest(
             role,
@@ -246,6 +268,8 @@ public sealed class AgentModelSelector
             sensitivity,
             requireToolCalls,
             preferredProfileId: null);
+
+        // Evaluate compatibility against the catalog authorized for this role.
         var catalog = _roleModels.Get(role) is null ? _catalog : _roleModels.TrustedCatalog;
         return catalog.Profiles.Any(profile =>
             ModelCapabilityNegotiator.Negotiate(profile, request).IsCompatible);
@@ -258,6 +282,7 @@ public sealed class AgentModelSelector
         bool requireToolCalls,
         ModelProfileId? preferredProfileId)
     {
+        // Construct the role's capabilities, resource constraints, and preferred identity.
         return new ModelSelectionRequest
         {
             WorkloadClass = GetWorkload(role),
@@ -280,6 +305,7 @@ public sealed class AgentModelSelector
 
     private static WorkloadClass GetWorkload(AgentRole role)
     {
+        // Map the frozen role to its host-owned workload class.
         return role switch
         {
             AgentRole.Explorer => WorkloadClass.General,
@@ -316,22 +342,29 @@ public sealed class AgentModelSelector
         bool inheritModelPreference = true,
         bool inheritTrustedModelCatalog = false)
     {
+        // Read role configuration before applying model-preference precedence.
         var route = _roleModels.Get(role);
         var source = AgentModelSelectionSource.Default;
         ModelProfileId? profileId = null;
         string? reasoning = null;
+
+        // Give an explicit application pin the highest priority.
         if (applicationProfileId is { } pin)
         {
             source = AgentModelSelectionSource.ApplicationPin;
             profileId = pin;
             reasoning = applicationReasoningLevel?.ToString();
         }
+
+        // Use trusted role configuration when no application pin is present.
         else if (route is not null)
         {
             source = AgentModelSelectionSource.RoleConfiguration;
             profileId = route.ProfileId;
             reasoning = route.ReasoningLevel.ToString();
         }
+
+        // Inherit the parent route only when policy permits it.
         else if (inheritModelPreference && inheritedProfileId != default)
         {
             source = AgentModelSelectionSource.Inherited;
@@ -344,11 +377,14 @@ public sealed class AgentModelSelector
             || (source == AgentModelSelectionSource.Inherited && inheritTrustedModelCatalog);
         var catalog = trusted ? _roleModels.TrustedCatalog : _catalog;
         var profile = catalog.Profiles.FirstOrDefault(item => item.Id == profileId);
+
+        // Reject explicit pins that are absent from the permitted catalog.
         if (applicationProfileId is not null && profile is null)
         {
             throw new InvalidOperationException("Application child model pin refers to a missing or disabled profile.");
         }
 
+        // Capture provider and reasoning metadata without inventing a missing profile.
         var providerId = profile is null ? null : _roleModels.GetProviderId(profile, trusted);
         var parsedReasoning = profile is null ? ReasoningLevel.None : ParseReasoning(reasoning, profile);
         return new AgentModelProvenance
@@ -371,14 +407,18 @@ public sealed class AgentModelSelector
         int? maximumOutputTokens = null,
         int? wireInputTokens = null)
     {
+        // Require valid frozen selection authority.
         if (!Enum.IsDefined(preference.Source)
             || (preference.Source == AgentModelSelectionSource.RoleConfiguration && !preference.UsesTrustedCatalog))
         {
             throw new InvalidOperationException("Frozen child model selection authority is invalid.");
         }
 
+        // Select the permitted catalog and locate the frozen route.
         var catalog = preference.UsesTrustedCatalog ? _roleModels.TrustedCatalog : _catalog;
         var preferred = catalog.Profiles.FirstOrDefault(item => item.Id == preference.EffectiveProfileId);
+
+        // Reject provider-binding changes to the frozen profile.
         if (preferred is not null && !string.IsNullOrEmpty(preference.EffectiveProviderId)
             && !string.Equals(
                 _roleModels.GetProviderId(preferred, preference.UsesTrustedCatalog),
@@ -393,6 +433,8 @@ public sealed class AgentModelSelector
             (preference.EffectiveProfileId == default || profile.Id == preference.EffectiveProfileId)
             && (maximumOutputTokens is null || profile.MaximumOutputTokens >= maximumOutputTokens)
             && NegotiateRequest(profile, request, wireInputTokens, preference.UsesTrustedCatalog).IsCompatible).ToArray();
+
+        // Stop when the assigned model cannot satisfy the complete request.
         if (candidates.Length == 0)
         {
             throw new InvalidOperationException(
@@ -401,11 +443,14 @@ public sealed class AgentModelSelector
                     : string.Join("; ", NegotiateRequest(preferred, request, wireInputTokens, preference.UsesTrustedCatalog).RejectionReasons)));
         }
 
+        // Resolve within the compatible candidates without enabling automatic failover.
         var policy = candidates.Length != catalog.Profiles.Count
             ? new DefaultModelSelectionPolicy(new ConfiguredModelCatalog(candidates, enforceHttps: false))
             : preference.UsesTrustedCatalog ? _trustedSelection : _selection;
         var selected = policy.Resolve(request);
         var profile = catalog.Get(selected.ProfileId);
+
+        // Recheck the selected route against actual input and output requirements.
         if (!NegotiateRequest(profile, request, wireInputTokens, preference.UsesTrustedCatalog).IsCompatible
             || (maximumOutputTokens is { } outputTokens && outputTokens > profile.MaximumOutputTokens))
         {
@@ -448,16 +493,20 @@ public sealed class AgentModelSelector
         int? wireInputTokens,
         bool usesTrustedCatalog)
     {
+        // Recalculate capacity with candidate-owned instructions and output reserve.
         if (wireInputTokens is { } inputTokens)
         {
             var instructions = ResolveProviderInstructions(profile.Id, usesTrustedCatalog);
             var capacity = (long)inputTokens + GetProviderInstructionContribution(instructions)
                 + profile.EffectiveRequestOutputTokenReserve;
+
+            // Reject capacities outside the supported integer range.
             if (capacity > int.MaxValue)
             {
                 return new ModelCapabilityNegotiationResult(false, ["complete request capacity exceeds supported limits"]);
             }
 
+            // Raise the minimum context requirement without changing other constraints.
             request = request with
             {
                 Constraints = request.Constraints with
@@ -472,14 +521,18 @@ public sealed class AgentModelSelector
 
     private ModelProviderInstructions? ResolveProviderInstructions(ModelProfileId profileId, bool usesTrustedCatalog)
     {
+        // Resolve instructions through the catalog authority of the selected profile.
         return (usesTrustedCatalog ? _trustedProviderInstructionResolver : _providerInstructionResolver)?.Resolve(profileId);
     }
 
     private static int GetProfileNeutralInputTokens(ModelStreamRequest request, ModelWireEstimate estimate)
     {
+        // Isolate the original provider-instruction contribution.
         var providerEstimate = ModelWireEstimator.Estimate(
             [], default, 0, 0, request.ProviderInstructions);
         var contribution = GetProviderInstructionContribution(request.ProviderInstructions);
+
+        // Reject estimates that cannot safely remove the provider-owned contribution.
         if (estimate.ProviderInstructionTokens != providerEstimate.ProviderInstructionTokens
             || estimate.WireInputTokens < contribution)
         {
@@ -491,6 +544,7 @@ public sealed class AgentModelSelector
 
     private static int GetProviderInstructionContribution(ModelProviderInstructions? instructions)
     {
+        // An absent instruction block contributes no capacity.
         if (instructions is null)
         {
             return 0;
@@ -503,11 +557,14 @@ public sealed class AgentModelSelector
 
     private static ReasoningLevel ParseReasoning(string? configured, ModelProfile profile)
     {
+        // Use the profile default unless a valid reasoning override is supplied.
         var reasoning = string.IsNullOrWhiteSpace(configured)
             ? profile.DefaultReasoningLevel
             : ReasoningLevel.TryParse(configured, out var parsed)
                 ? parsed
                 : throw new InvalidDataException("Child reasoning level is invalid.");
+
+        // Require the selected model to support the resolved reasoning level.
         if (!profile.SupportsReasoningLevel(reasoning))
         {
             throw new InvalidOperationException("Selected child model does not support the requested reasoning level.");

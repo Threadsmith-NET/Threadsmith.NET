@@ -215,12 +215,19 @@ public sealed class ModelProviderRegistry
     /// <summary>Initializes a new instance of the <see cref="ModelProviderRegistry"/> class.</summary>
     public ModelProviderRegistry(IEnumerable<IModelProviderRegistration> registrations)
     {
+        // Validate the registration collection before building the allowlist.
         ArgumentNullException.ThrowIfNull(registrations);
+
+        // Prepare a case-insensitive discriminator index.
         var configured = new Dictionary<string, IModelProviderRegistration>(StringComparer.OrdinalIgnoreCase);
+
+        // Admit each compiled provider registration once.
         foreach (var registration in registrations)
         {
             ArgumentNullException.ThrowIfNull(registration);
             ArgumentException.ThrowIfNullOrWhiteSpace(registration.TypeDiscriminator);
+
+            // Require concrete configuration types from the provider contracts.
             if (!typeof(ModelProviderConfiguration).IsAssignableFrom(registration.ProviderConfigurationType)
                 || registration.ProviderConfigurationType.IsAbstract
                 || !typeof(ModelConfiguration).IsAssignableFrom(registration.ModelConfigurationType)
@@ -231,6 +238,7 @@ public sealed class ModelProviderRegistry
                     nameof(registrations));
             }
 
+            // Reject duplicate discriminators before publishing the registry.
             if (!configured.TryAdd(registration.TypeDiscriminator, registration))
             {
                 throw new ArgumentException(
@@ -239,6 +247,7 @@ public sealed class ModelProviderRegistry
             }
         }
 
+        // Publish only the fully validated registration index.
         _registrations = configured;
     }
 
@@ -249,6 +258,8 @@ public sealed class ModelProviderRegistry
     public IModelProviderRegistration Get(string discriminator)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(discriminator);
+
+        // Resolve only allowlisted provider discriminators.
         return _registrations.TryGetValue(discriminator, out var registration)
             ? registration
             : throw new InvalidOperationException($"Unknown model provider type '{discriminator}'.");
@@ -257,9 +268,11 @@ public sealed class ModelProviderRegistry
     /// <summary>Builds serializer options containing only explicitly registered derived types.</summary>
     public JsonSerializerOptions CreateSerializerOptions()
     {
+        // Configure polymorphism from the compiled registration allowlist.
         var resolver = new DefaultJsonTypeInfoResolver();
         resolver.Modifiers.Add(typeInfo =>
         {
+            // Register concrete provider descriptor types.
             if (typeInfo.Type == typeof(ModelProviderConfiguration))
             {
                 typeInfo.PolymorphismOptions = new JsonPolymorphismOptions
@@ -268,12 +281,16 @@ public sealed class ModelProviderRegistry
                     IgnoreUnrecognizedTypeDiscriminators = false,
                     UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization,
                 };
+
+                // Add only compiled provider types to the serializer.
                 foreach (var registration in _registrations.Values)
                 {
                     typeInfo.PolymorphismOptions.DerivedTypes.Add(
                         new JsonDerivedType(registration.ProviderConfigurationType, registration.TypeDiscriminator));
                 }
             }
+
+            // Register concrete model descriptor types separately.
             else if (typeInfo.Type == typeof(ModelConfiguration))
             {
                 typeInfo.PolymorphismOptions = new JsonPolymorphismOptions
@@ -282,6 +299,8 @@ public sealed class ModelProviderRegistry
                     IgnoreUnrecognizedTypeDiscriminators = false,
                     UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization,
                 };
+
+                // Add only compiled model types to the serializer.
                 foreach (var registration in _registrations.Values)
                 {
                     typeInfo.PolymorphismOptions.DerivedTypes.Add(
@@ -335,6 +354,8 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(registry);
+
+        // Reject unsupported catalog contracts before creating model bindings.
         if (configuration.SchemaVersion != 1)
         {
             throw new InvalidOperationException(
@@ -344,15 +365,20 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
         // Validate registered providers and bind each enabled projected model to its factory.
         var definitions = new Dictionary<ModelProfileId, ConfiguredModelDefinition>();
         var providerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Validate each provider and collect its enabled models.
         foreach (var provider in configuration.Providers)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(provider.Id);
             ArgumentException.ThrowIfNullOrWhiteSpace(provider.Name);
+
+            // Require unique provider identities in the effective catalog.
             if (!providerIds.Add(provider.Id))
             {
                 throw new InvalidOperationException($"Duplicate model provider id '{provider.Id}'.");
             }
 
+            // Bind the descriptor runtime type to its compiled registration.
             var discriminator = provider.GetType() == typeof(ModelProviderConfiguration)
                 ? throw new InvalidOperationException($"Provider '{provider.Id}' has no registered type.")
                 : registry.Registrations.Values
@@ -360,11 +386,14 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
                     ?? throw new InvalidOperationException($"Provider '{provider.Id}' has an unregistered type.");
             var registration = registry.Get(discriminator);
             registration.Validate(provider);
+
+            // Keep disabled providers out of model selection.
             if (!provider.Enabled)
             {
                 continue;
             }
 
+            // Project enabled models and attach provider-owned instruction assets.
             var profiles = registration.CreateProfiles(provider)
                 .Select(profile => profile with
                 {
@@ -374,14 +403,18 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
             var models = provider.Models
                 .Where(model => model.Enabled)
                 .ToDictionary(model => model.Id);
+
+            // Check each projected profile before adding its factory binding.
             foreach (var profile in profiles)
             {
+                // Require a matching enabled model for every projected profile.
                 if (!models.TryGetValue(profile.Id, out var model))
                 {
                     throw new InvalidOperationException(
                         $"Provider '{provider.Id}' projected an unknown or disabled model '{profile.Id.Value:D}'.");
                 }
 
+                // Reject duplicate profile identities across providers.
                 if (!definitions.TryAdd(profile.Id, new ConfiguredModelDefinition
                 {
                     Profile = profile with { ProviderName = provider.Name },
@@ -402,20 +435,26 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
         ModelCatalog = new ConfiguredModelCatalog(definitions.Values.Select(item => item.Profile), enforceHttps);
         _definitions = definitions;
         DefaultModelId = configuration.DefaultModelId;
+
+        // Verify an explicit default against the published binding map.
         if (DefaultModelId is { } defaultModelId)
         {
+            // Reject missing or disabled default models.
             if (!_definitions.TryGetValue(defaultModelId, out var defaultDefinition))
             {
                 throw new InvalidOperationException(
                     $"Default model '{defaultModelId.Value:D}' is missing or disabled.");
             }
 
+            // Require provider and model defaults to identify the same route.
             if (configuration.DefaultProviderId is { } defaultProviderId
                 && !string.Equals(defaultProviderId, defaultDefinition.ProviderId, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("The configured default provider and model do not match.");
             }
         }
+
+        // A provider default cannot select a model on its own.
         else if (!string.IsNullOrWhiteSpace(configuration.DefaultProviderId))
         {
             throw new InvalidOperationException("A default provider requires a default model id.");
@@ -437,6 +476,7 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
     /// <summary>Gets the compiled binding for a selected profile.</summary>
     public ConfiguredModelDefinition Get(ModelProfileId profileId)
     {
+        // Return only enabled profiles captured in this catalog.
         return _definitions.TryGetValue(profileId, out var definition)
             ? definition
             : throw new KeyNotFoundException($"Model profile '{profileId.Value:D}' is not configured.");
@@ -446,6 +486,8 @@ public sealed class EffectiveModelProviderCatalog : IModelRequestPreparationReso
     public ModelStreamRequest Prepare(ModelStreamRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // Leave unresolved requests unchanged for the normal selection path.
         if (request.ResolvedProfileId is not { } profileId)
         {
             return request;
@@ -480,15 +522,20 @@ public sealed record ModelHttpTransportOptions
     public static ModelHttpTransportOptions Load(IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+
+        // Read pooled connection settings and the handler deadline.
         var pooledLifetimeSeconds = ReadPositive(configuration, "model:http:pooledConnectionLifetimeSeconds", 900);
         var pooledIdleSeconds = ReadPositive(configuration, "model:http:pooledConnectionIdleTimeoutSeconds", 120);
         const int maximumConnectTimeoutSeconds = int.MaxValue / 1000;
         var connectTimeoutSeconds = configuration.GetValue("model:http:connectTimeoutSeconds", 30);
+
+        // Keep the deadline within the HTTP handler range while permitting zero.
         if (connectTimeoutSeconds is < 0 or > maximumConnectTimeoutSeconds)
         {
             throw new InvalidOperationException($"Configuration 'model:http:connectTimeoutSeconds' must be between 0 and {maximumConnectTimeoutSeconds} seconds (the HTTP handler's 32-bit millisecond limit); zero disables the timeout.");
         }
 
+        // Materialize validated transport values for the shared client.
         var maxConnectionsPerServer = ReadPositive(configuration, "model:http:maxConnectionsPerServer", 16);
         return new ModelHttpTransportOptions
         {
@@ -505,6 +552,8 @@ public sealed record ModelHttpTransportOptions
         int defaultValue)
     {
         var value = configuration.GetValue(key, defaultValue);
+
+        // Reject nonpositive values for settings without a disabled state.
         if (value <= 0)
         {
             throw new InvalidOperationException(
@@ -559,12 +608,15 @@ public static class ModelProviderConfigurationLoader
         ArgumentException.ThrowIfNullOrWhiteSpace(userCatalogPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryCatalogPath);
         ArgumentNullException.ThrowIfNull(registry);
+
+        // Require normalized absolute paths before descriptor loading.
         if (!Path.IsPathFullyQualified(userCatalogPath)
             || !Path.IsPathFullyQualified(repositoryCatalogPath))
         {
             throw new ArgumentException("Model provider catalog paths must be normalized absolute paths.");
         }
 
+        // Load inert descriptors before creating the selectable catalog.
         var configuration = LoadDescriptor(
             userCatalogPath,
             repositoryCatalogPath,
@@ -601,12 +653,15 @@ public static class ModelProviderConfigurationLoader
         ArgumentException.ThrowIfNullOrWhiteSpace(userCatalogPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryCatalogPath);
         ArgumentNullException.ThrowIfNull(registry);
+
+        // Require normalized absolute paths before reading either layer.
         if (!Path.IsPathFullyQualified(userCatalogPath)
             || !Path.IsPathFullyQualified(repositoryCatalogPath))
         {
             throw new ArgumentException("Model provider catalog paths must be normalized absolute paths.");
         }
 
+        // Validate resource limits and read only the requested existing layers.
         limits ??= new ModelProviderCatalogLimits();
         limits.Validate();
         ArgumentNullException.ThrowIfNull(files);
@@ -630,11 +685,14 @@ public static class ModelProviderConfigurationLoader
                 : MergeObjects(user, repository, "$", limits, registry);
         ValidateTree(effective, limits, "effective");
 
+        // Deserialize only after the merged tree passes safety checks.
         try
         {
             return effective.Deserialize<ModelProviderCatalogConfiguration>(registry.CreateSerializerOptions())
                 ?? throw new InvalidOperationException("The effective model provider catalog is empty.");
         }
+
+        // Translate serializer failures without exposing catalog payloads.
         catch (JsonException exception)
         {
             throw new InvalidOperationException(
@@ -662,6 +720,8 @@ public static class ModelProviderConfigurationLoader
         ArgumentNullException.ThrowIfNull(trusted);
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryCatalogPath);
+
+        // Confine override loading to an explicit absolute catalog path.
         if (!Path.IsPathFullyQualified(repositoryCatalogPath))
         {
             throw new ArgumentException("Repository catalog path must be absolute.", nameof(repositoryCatalogPath));
@@ -670,11 +730,14 @@ public static class ModelProviderConfigurationLoader
         limits ??= new ModelProviderCatalogLimits();
         limits.Validate();
         ArgumentNullException.ThrowIfNull(files);
+
+        // Preserve trusted definitions when no repository override exists.
         if (!files.Exists(repositoryCatalogPath))
         {
             return trusted;
         }
 
+        // Serialize trusted definitions as inert data before merging overrides.
         var options = registry.CreateSerializerOptions();
         options.IgnoreReadOnlyProperties = true;
         var inherited = JsonSerializer.SerializeToNode(trusted, options)?.AsObject()
@@ -682,11 +745,15 @@ public static class ModelProviderConfigurationLoader
         var overrides = ParseLayer(files, repositoryCatalogPath, limits, "repository");
         var effective = MergeObjects(inherited, overrides, "$", limits, registry);
         ValidateTree(effective, limits, "effective");
+
+        // Deserialize the validated merged override through the same allowlist.
         try
         {
             return effective.Deserialize<ModelProviderCatalogConfiguration>(options)
                 ?? throw new InvalidOperationException("The repository catalog is empty.");
         }
+
+        // Report invalid overrides at the catalog boundary.
         catch (JsonException exception)
         {
             throw new InvalidOperationException("The repository model override is invalid.", exception);
@@ -705,6 +772,8 @@ public static class ModelProviderConfigurationLoader
         ArgumentNullException.ThrowIfNull(registry);
         limits ??= new();
         limits.Validate();
+
+        // Recheck hydrated provider and model counts before publishing selection state.
         if (configuration.Providers.Count > limits.MaximumProviders
             || configuration.Providers.Any(provider => provider.Models.Count > limits.MaximumModelsPerProvider)
             || configuration.Providers.Sum(provider => (long)provider.Models.Count) > limits.MaximumModels)
@@ -712,6 +781,7 @@ public static class ModelProviderConfigurationLoader
             throw new InvalidOperationException("The hydrated provider catalog exceeds model resource limits.");
         }
 
+        // Publish the validated catalog and emit size-only diagnostics.
         var catalog = new EffectiveModelProviderCatalog(configuration, registry, enforceHttps);
         var disabledProviders = configuration.Providers.Count(provider => !provider.Enabled);
         var disabledModels = configuration.Providers.Sum(provider => provider.Models.Count(model => !model.Enabled));
@@ -729,12 +799,14 @@ public static class ModelProviderConfigurationLoader
         ModelProviderCatalogLimits limits,
         string layerName)
     {
+        // Bound allocation before reading untrusted catalog bytes.
         if (files.GetLength(path) > limits.MaximumFileBytes)
         {
             throw new InvalidOperationException(
                 $"The {layerName} model provider catalog exceeds the configured byte limit.");
         }
 
+        // Parse inert JSON and validate its complete tree.
         var bytes = files.ReadAllBytes(path);
         try
         {
@@ -747,6 +819,8 @@ public static class ModelProviderConfigurationLoader
             ValidateTree(root, limits, layerName);
             return root;
         }
+
+        // Translate malformed JSON at the owning catalog layer.
         catch (JsonException exception)
         {
             throw new InvalidOperationException(
@@ -757,37 +831,49 @@ public static class ModelProviderConfigurationLoader
 
     private static void ValidateTree(JsonObject root, ModelProviderCatalogLimits limits, string layerName)
     {
+        // Prepare an explicit bounded-depth walk over inert JSON nodes.
         var pending = new Stack<(JsonNode Node, int Depth, string Path)>();
         pending.Push((root, 1, "$"));
+
+        // Validate every reachable node before catalog deserialization.
         while (pending.Count > 0)
         {
             (var node, var depth, var path) = pending.Pop();
+
+            // Reject nesting beyond the configured parser envelope.
             if (depth > limits.MaximumDepth)
             {
                 throw new InvalidOperationException($"The {layerName} catalog exceeds the nesting limit at '{path}'.");
             }
 
+            // Validate object size, property identities, and credential policy.
             if (node is JsonObject item)
             {
+                // Limit settings per object before examining its properties.
                 if (item.Count > limits.MaximumPropertiesPerObject)
                 {
                     throw new InvalidOperationException($"The {layerName} catalog has too many settings at '{path}'.");
                 }
 
                 var propertyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                // Check each property and queue its nonnull value.
                 foreach ((var name, var value) in item)
                 {
+                    // Reject duplicate property names under case-insensitive catalog rules.
                     if (!propertyNames.Add(name))
                     {
                         throw new InvalidOperationException(
                             $"The {layerName} catalog contains duplicate property '{name}' at '{path}'.");
                     }
 
+                    // Bound property-name storage.
                     if (name.Length > limits.MaximumStringLength)
                     {
                         throw new InvalidOperationException($"The {layerName} catalog contains an excessive property name.");
                     }
 
+                    // Distinguish allowed secret references from inline credentials.
                     var isSecretReference = string.Equals(
                         name,
                         "secretKeyReference",
@@ -799,28 +885,37 @@ public static class ModelProviderConfigurationLoader
                         || name.EndsWith("Password", StringComparison.OrdinalIgnoreCase)
                         || name.EndsWith("Secret", StringComparison.OrdinalIgnoreCase)
                         || name.EndsWith("Token", StringComparison.OrdinalIgnoreCase);
+
+                    // Reject inline credentials without resolving any secret.
                     if (!isSecretReference && isCredentialName)
                     {
                         throw new InvalidOperationException(
                             $"Inline credential setting '{name}' is not permitted in the {layerName} catalog.");
                     }
 
+                    // Visit only populated property values.
                     if (value is not null)
                     {
                         pending.Push((value, depth + 1, path + "." + name));
                     }
                 }
             }
+
+            // Visit array members in the same depth envelope.
             else if (node is JsonArray array)
             {
+                // Queue each populated array member with its diagnostic path.
                 for (var index = 0; index < array.Count; index++)
                 {
+                    // Skip null members during the safety walk.
                     if (array[index] is { } child)
                     {
                         pending.Push((child, depth + 1, $"{path}[{index}]"));
                     }
                 }
             }
+
+            // Bound text values independently of object property names.
             else if (node is JsonValue value
                 && value.TryGetValue<string>(out var text)
                 && text is not null
@@ -832,6 +927,8 @@ public static class ModelProviderConfigurationLoader
 
         // Check catalog identities and aggregate counts after the generic JSON safety walk.
         var providers = GetArray(root, "providers") ?? [];
+
+        // Reject excess providers before checking their models.
         if (providers.Count > limits.MaximumProviders)
         {
             throw new InvalidOperationException($"The {layerName} catalog exceeds the provider-count limit.");
@@ -840,17 +937,23 @@ public static class ModelProviderConfigurationLoader
         var providerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var modelIds = new HashSet<Guid>();
         var modelCount = 0;
+
+        // Validate provider identities and aggregate model counts.
         foreach (var providerNode in providers)
         {
             var provider = providerNode as JsonObject
                 ?? throw new InvalidOperationException($"The {layerName} catalog contains a non-object provider.");
             var providerId = GetRequiredString(provider, "id", layerName + " provider");
+
+            // Reject duplicate provider identities in this layer.
             if (!providerIds.Add(providerId))
             {
                 throw new InvalidOperationException($"Duplicate provider id '{providerId}' in the {layerName} catalog.");
             }
 
             var models = GetArray(provider, "models") ?? [];
+
+            // Enforce the per-provider model allowance.
             if (models.Count > limits.MaximumModelsPerProvider)
             {
                 throw new InvalidOperationException(
@@ -858,18 +961,23 @@ public static class ModelProviderConfigurationLoader
             }
 
             modelCount += models.Count;
+
+            // Validate every model identity before accepting the layer.
             foreach (var modelNode in models)
             {
                 var model = modelNode as JsonObject
                     ?? throw new InvalidOperationException(
                         $"Provider '{providerId}' contains a non-object model in the {layerName} catalog.");
                 var modelIdText = GetRequiredString(model, "id", layerName + " model");
+
+                // Require stable GUID model identities.
                 if (!Guid.TryParse(modelIdText, out var modelId))
                 {
                     throw new InvalidOperationException(
                         $"Model id '{modelIdText}' in the {layerName} catalog is not a GUID.");
                 }
 
+                // Reject duplicate model identities across this layer.
                 if (!modelIds.Add(modelId))
                 {
                     throw new InvalidOperationException(
@@ -878,6 +986,7 @@ public static class ModelProviderConfigurationLoader
             }
         }
 
+        // Enforce the aggregate model allowance after all providers are counted.
         if (modelCount > limits.MaximumModels)
         {
             throw new InvalidOperationException($"The {layerName} catalog exceeds the aggregate model-count limit.");
@@ -891,17 +1000,24 @@ public static class ModelProviderConfigurationLoader
         ModelProviderCatalogLimits limits,
         ModelProviderRegistry registry)
     {
+        // Clone inherited data so merging cannot mutate the trusted source.
         var result = inherited.DeepClone().AsObject();
+
+        // Apply each override using case-insensitive catalog property identities.
         foreach ((var overrideName, var overrideValue) in overrides)
         {
             var existing = result
                 .FirstOrDefault(item => string.Equals(item.Key, overrideName, StringComparison.OrdinalIgnoreCase));
             var resultName = existing.Key ?? overrideName;
             var inheritedValue = existing.Key is null ? null : existing.Value;
+
+            // Merge nested objects without losing inherited settings.
             if (overrideValue is JsonObject overrideObject && inheritedValue is JsonObject inheritedObject)
             {
                 result[resultName] = MergeObjects(inheritedObject, overrideObject, path + "." + overrideName, limits, registry);
             }
+
+            // Merge provider and model arrays by stable identity.
             else if (overrideValue is JsonArray overrideArray
                 && inheritedValue is JsonArray inheritedArray
                 && (string.Equals(overrideName, "providers", StringComparison.OrdinalIgnoreCase)
@@ -914,6 +1030,8 @@ public static class ModelProviderConfigurationLoader
                     limits,
                     registry);
             }
+
+            // Replace scalar values and arrays without keyed catalog semantics.
             else
             {
                 result[resultName] = overrideValue?.DeepClone();
@@ -930,8 +1048,11 @@ public static class ModelProviderConfigurationLoader
         ModelProviderCatalogLimits limits,
         ModelProviderRegistry registry)
     {
+        // Clone entries and prepare their stable identity index.
         var result = new JsonArray([.. inherited.Select(item => item?.DeepClone())]);
         var positions = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        // Index inherited entries before processing repository overrides.
         for (var index = 0; index < result.Count; index++)
         {
             var item = result[index] as JsonObject
@@ -945,6 +1066,8 @@ public static class ModelProviderConfigurationLoader
             var overrideItem = overrideNode as JsonObject
                 ?? throw new InvalidOperationException($"Catalog override at '{path}' must be an object.");
             var id = GetRequiredString(overrideItem, "id", path);
+
+            // Require an explicit type before adding a new catalog entry.
             if (!positions.TryGetValue(id, out var position))
             {
                 GetRequiredString(overrideItem, "type", path + "['" + id + "']");
@@ -953,10 +1076,13 @@ public static class ModelProviderConfigurationLoader
                 continue;
             }
 
+            // Read the inherited type before applying entry-specific restrictions.
             var inheritedItem = result[position]?.AsObject()
                 ?? throw new InvalidOperationException($"Inherited catalog entry '{id}' is invalid.");
             var inheritedType = GetRequiredString(inheritedItem, "type", path + "['" + id + "']");
             var overrideType = GetString(overrideItem, "type");
+
+            // Prevent overrides from changing the compiled descriptor type.
             if (overrideType is not null
                 && !string.Equals(inheritedType, overrideType, StringComparison.OrdinalIgnoreCase))
             {
@@ -964,13 +1090,18 @@ public static class ModelProviderConfigurationLoader
                     $"Catalog override for '{id}' cannot change type '{inheritedType}' to '{overrideType}'.");
             }
 
+            // Protect provider protocol settings on inherited model entries.
             if (path.EndsWith(".models", StringComparison.OrdinalIgnoreCase))
             {
+                // Compare each provider-declared protected setting.
                 foreach (var name in registry.Get(inheritedType).RepositoryProtectedModelProperties)
                 {
+                    // Check only settings explicitly supplied by this override.
                     if (TryGetPropertyValue(overrideItem, name, out var replacement))
                     {
                         _ = TryGetPropertyValue(inheritedItem, name, out var original);
+
+                        // Reject any changed protected protocol value.
                         if (!JsonNode.DeepEquals(original, replacement))
                         {
                             throw new InvalidOperationException($"Repository catalog cannot change inherited provider protocol setting '{name}'.");
@@ -979,6 +1110,7 @@ public static class ModelProviderConfigurationLoader
                 }
             }
 
+            // Keep inherited reasoning compatibility authority unchanged.
             if (path.EndsWith(".models", StringComparison.OrdinalIgnoreCase)
                 && TryGetPropertyValue(overrideItem, "reasoningCompatibility", out var overrideReasoningNode))
             {
@@ -988,22 +1120,28 @@ public static class ModelProviderConfigurationLoader
                     out var inheritedReasoningNode);
                 var inheritedReasoning = inheritedReasoningNode as JsonObject;
                 var overrideReasoning = overrideReasoningNode as JsonObject;
+
+                // Prevent repository layers from adding or removing compatibility metadata.
                 if ((inheritedReasoning is null) != (overrideReasoning is null))
                 {
                     throw new InvalidOperationException(
                         $"Repository catalog cannot add or remove reasoning compatibility for inherited model '{id}'.");
                 }
 
+                // Merge directly when neither layer has a compatibility object.
                 if (inheritedReasoning is null || overrideReasoning is null)
                 {
                     result[position] = MergeObjects(inheritedItem, overrideItem, path + "['" + id + "']", limits, registry);
                     continue;
                 }
 
+                // Compare compatibility version and mode independently of other model policy.
                 var inheritedVersion = GetInt32(inheritedReasoning, "schemaVersion");
                 var overrideVersion = GetInt32(overrideReasoning, "schemaVersion");
                 var inheritedMode = GetString(inheritedReasoning, "mode");
                 var overrideMode = GetString(overrideReasoning, "mode");
+
+                // Reject changes to the inherited compatibility protocol.
                 if ((overrideVersion is not null && overrideVersion != inheritedVersion)
                     || (overrideMode is not null
                         && !string.Equals(inheritedMode, overrideMode, StringComparison.OrdinalIgnoreCase)))
@@ -1017,6 +1155,7 @@ public static class ModelProviderConfigurationLoader
             if (string.Equals(path, "$.providers", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(GetString(inheritedItem, "secretKeyReference")))
             {
+                // Allow only repository-mutable provider properties to change.
                 foreach ((var name, var value) in overrideItem)
                 {
                     var isRepositoryMutableProperty = string.Equals(name, "id", StringComparison.OrdinalIgnoreCase)
@@ -1030,6 +1169,8 @@ public static class ModelProviderConfigurationLoader
                             name,
                             StringComparison.OrdinalIgnoreCase))
                         .Value;
+
+                    // Reject changed connection and authentication values.
                     if (!isRepositoryMutableProperty && !JsonNode.DeepEquals(inheritedValue, value))
                     {
                         throw new InvalidOperationException(
@@ -1039,6 +1180,7 @@ public static class ModelProviderConfigurationLoader
                 }
             }
 
+            // Apply the validated override without changing the inherited entry.
             result[position] = MergeObjects(inheritedItem, overrideItem, path + "['" + id + "']", limits, registry);
         }
 
@@ -1047,8 +1189,10 @@ public static class ModelProviderConfigurationLoader
 
     private static bool TryGetPropertyValue(JsonObject item, string name, out JsonNode? value)
     {
+        // Resolve property names using the catalog case-insensitive policy.
         foreach ((var propertyName, var propertyValue) in item)
         {
+            // Return the first exact catalog identity match.
             if (string.Equals(propertyName, name, StringComparison.OrdinalIgnoreCase))
             {
                 value = propertyValue;
@@ -1065,6 +1209,8 @@ public static class ModelProviderConfigurationLoader
         var node = item
             .FirstOrDefault(property => string.Equals(property.Key, name, StringComparison.OrdinalIgnoreCase))
             .Value;
+
+        // Return only integer values and leave other node kinds absent.
         return node is JsonValue value && value.TryGetValue<int>(out var number)
             ? number
             : null;
@@ -1080,6 +1226,7 @@ public static class ModelProviderConfigurationLoader
 
     private static string GetRequiredString(JsonObject item, string name, string location)
     {
+        // Require a populated string for catalog identity fields.
         return GetString(item, name) is { Length: > 0 } value
             ? value
             : throw new InvalidOperationException($"Catalog entry at '{location}' is missing required '{name}'.");
@@ -1090,6 +1237,8 @@ public static class ModelProviderConfigurationLoader
         var node = item
             .FirstOrDefault(property => string.Equals(property.Key, name, StringComparison.OrdinalIgnoreCase))
             .Value;
+
+        // Return only string values and leave other node kinds absent.
         return node is JsonValue value && value.TryGetValue<string>(out var text)
             ? text
             : null;
@@ -1105,6 +1254,8 @@ public static class ModelProviderConfigurationLoader
             JsonSerializerOptions options)
         {
             var value = reader.GetString();
+
+            // Reject model identities that are not GUID strings.
             return Guid.TryParse(value, out var id)
                 ? new ModelProfileId(id)
                 : throw new JsonException("Model id must be a GUID.");

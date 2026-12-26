@@ -39,8 +39,11 @@ public static partial class Plan80ActiveTurnContinuationTests
     [Fact]
     public static async Task Replay_envelopes_bind_duplicate_parent_tools_by_ordinal_and_clear_on_success()
     {
+        // Arrange isolated storage for the parent replay sequence.
         var root = Path.Combine(Path.GetTempPath(), $"threadsmith-plan104-main-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
+
+        // Exercise parent replay while retaining ownership of fixture storage.
         try
         {
             await using var events = new DomainEventStream();
@@ -58,6 +61,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 budget,
                 timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
             var profile = CreateProfile();
+
+            // Compose the parent session with the selected profile and scripted signed rounds.
             var model = new ReplayTwoRoundProvider();
             var application = new SessionApplication(
                 events,
@@ -103,6 +108,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             Assert.NotNull(transientState);
             Assert.Empty(transientState.Responses);
         }
+
+        // Remove the isolated parent replay fixture.
         finally
         {
             Directory.Delete(root, recursive: true);
@@ -113,8 +120,11 @@ public static partial class Plan80ActiveTurnContinuationTests
     [Fact]
     public static async Task Managed_compaction_hook_denial_blocks_candidate_provider()
     {
+        // Arrange a managed hook that blocks summary dispatch.
         var root = Path.Combine(Path.GetTempPath(), $"threadsmith-plan80-hook-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
+
+        // Exercise managed-hook denial through the ordinary parent loop.
         try
         {
             await using var events = new DomainEventStream();
@@ -139,6 +149,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 new ConfiguredModelCatalog([profile]),
                 new InMemoryModelPreferenceSnapshotProvider());
             var assembler = CreateAssembler(events, evidence, resolver, sanitizer);
+
+            // Configure pressure so the managed hook observes a summary attempt.
             var model = new ToolsThenTextProvider();
             var policy = new ActiveTurnCompactionPolicy
             {
@@ -149,11 +161,14 @@ public static partial class Plan80ActiveTurnContinuationTests
                 MinimumSavingsTokens = 1,
                 RetainedRecentTokens = 64,
             };
+
+            // Observe compaction lifecycle separately from provider execution.
             var candidateProvider = new RequestCandidateProvider();
             var activityEvents = new List<IDomainEvent>();
             await using var activitySubscription = events.Subscribe(
                 (domainEvent, _) =>
                 {
+                    // Retain only compaction lifecycle events for the assertion.
                     if (domainEvent is ActiveTurnCompactionStarted or ActiveTurnCompactionCompleted)
                     {
                         activityEvents.Add(domainEvent);
@@ -166,6 +181,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 new ActiveTurnCompactionValidator(policy, sanitizer, TestPromptLoader.Instance),
                 policy,
                 TestPromptLoader.Instance);
+
+            // Compose ordinary session execution with the denying hook.
             var hooks = new RecordingHookCoordinator { BlockActiveTurnCompaction = true };
             var application = new SessionApplication(
                 events,
@@ -195,6 +212,7 @@ public static partial class Plan80ActiveTurnContinuationTests
             var runId = await dispatcher.DispatchAsync(
                 new SubmitRequestCommand(sessionId, "Inspect the repository thoroughly."));
 
+            // Act and assert hook denial before candidate provider I/O.
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 dispatcher.DispatchAsync(new WaitForRunCommand(runId)));
 
@@ -206,6 +224,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 domainEvent => Assert.Equal(
                     ActiveTurnCompactionInspectionStatus.ProviderFailure,
                     Assert.IsType<ActiveTurnCompactionCompleted>(domainEvent).Status));
+
+            // Verify the exact denied boundary and its stage metadata.
             var candidateHookInvocations = hooks.Invocations
                 .Where(invocation => string.Equals(
                     invocation.Payload?["stage"],
@@ -215,6 +235,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             var denied = Assert.Single(candidateHookInvocations);
             Assert.Equal(HookPoint.BeforeModelRequest, denied.Point);
         }
+
+        // Remove the isolated managed-hook fixture.
         finally
         {
             Directory.Delete(root, recursive: true);
@@ -225,8 +247,11 @@ public static partial class Plan80ActiveTurnContinuationTests
     [Fact]
     public static async Task Summary_without_two_call_headroom_is_not_dispatched()
     {
+        // Arrange a budget that rejects combined summary and continuation admission.
         var root = Path.Combine(Path.GetTempPath(), $"threadsmith-plan113-admission-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
+
+        // Exercise summary admission with the rejecting operation budget.
         try
         {
             await using var events = new DomainEventStream();
@@ -255,6 +280,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                     new ConfiguredModelCatalog([profile]),
                     new InMemoryModelPreferenceSnapshotProvider()),
                 sanitizer);
+
+            // Make summary pressure eligible while combined call admission stays denied.
             var model = new ToolsThenTextProvider { ToolRounds = 2 };
             var policy = new ActiveTurnCompactionPolicy
             {
@@ -294,11 +321,15 @@ public static partial class Plan80ActiveTurnContinuationTests
                 correctiveMessages: new CorrectiveMessageFactory(TestPromptLoader.Instance),
                 prompts: TestPromptLoader.Instance);
             var dispatcher = new CommandDispatcher([application]);
+
+            // Act through the parent loop until the summary admission check.
             var sessionId = await dispatcher.DispatchAsync(new CreateSessionCommand("plan-113-admission"));
             var runId = await dispatcher.DispatchAsync(
                 new SubmitRequestCommand(sessionId, "Inspect the repository thoroughly."));
 
             Assert.True(await dispatcher.DispatchAsync(new WaitForRunCommand(runId)));
+
+            // Assert that raw continuation stays active without summary I/O.
             Assert.Equal(3, model.Requests.Count);
             Assert.Empty(candidateProvider.Requests);
             Assert.Contains(
@@ -311,6 +342,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 ActiveTurnCompactionInspectionStatus.BudgetAdmissionRejected,
                 assembler.GetInspection(runId)?.ActiveTurnCompaction?.Status);
         }
+
+        // Remove the isolated combined-admission fixture.
         finally
         {
             Directory.Delete(root, recursive: true);
@@ -324,6 +357,7 @@ public static partial class Plan80ActiveTurnContinuationTests
     [InlineData(0, true)]
     public static async Task Summary_continuation_headroom_uses_delivered_result_capacity_fallback(int additionalPromptCharacters, bool replaceGoal)
     {
+        // Arrange the requested prompt size and isolated continuation fixture.
         var ct = TestContext.Current.CancellationToken;
         var prompts = TestPromptLoader.Instance.WithPrompt(
             PromptFileNames.SystemRepositoryInspection,
@@ -331,6 +365,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 + new string('p', additionalPromptCharacters));
         var root = Path.Combine(Path.GetTempPath(), $"threadsmith-plan113-fallback-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
+
+        // Exercise continuation capacity fallback within isolated storage.
         try
         {
             await using var events = new DomainEventStream();
@@ -389,6 +425,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                     new InMemoryModelPreferenceSnapshotProvider()),
                 sanitizer,
                 prompts);
+
+            // Configure three delivered rounds before the optional live goal replacement.
             var model = new ToolsThenTextProvider
             {
                 ToolRounds = 3,
@@ -402,6 +440,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 MaximumRenderedSummaryCharacters = 256,
                 MinimumSavingsTokens = 1,
                 RetainedRecentTokens = 800,
+
                 // A goal-only prefix cannot save tokens; reassess once a tool group is eligible.
                 FailureBackoffRounds = replaceGoal ? 0 : 2,
             };
@@ -433,15 +472,20 @@ public static partial class Plan80ActiveTurnContinuationTests
                 activeTurnCompactionPolicy: policy,
                 correctiveMessages: new CorrectiveMessageFactory(prompts),
                 prompts: prompts);
+
+            // Attach the optional goal replacement at the compacted-request boundary.
             var dispatcher = new CommandDispatcher([application]);
             var sessionId = await dispatcher.DispatchAsync(new CreateSessionCommand("plan-113-fallback"), ct);
             const string original = "Check the original fixture";
             const string replacement = "Check the replacement fixture";
+
+            // Install the original goal and the optional replacement callback.
             if (replaceGoal)
             {
                 await dispatcher.DispatchAsync(new SessionGoalCommand(sessionId, SessionGoalAction.Set, original), ct);
                 model.BeforeReplyAsync = async (request, token) =>
                 {
+                    // Replace the goal when the compacted request reaches the provider.
                     if (model.Requests.Count == 4)
                     {
                         var inspection = assembler.GetInspection(request.RunId)?.ActiveTurnCompaction;
@@ -452,12 +496,17 @@ public static partial class Plan80ActiveTurnContinuationTests
                 };
             }
 
+            // Act through ordinary continuation and capacity fallback.
             var runId = await dispatcher.DispatchAsync(
                 new SubmitRequestCommand(sessionId, "Inspect the repository thoroughly."), ct);
 
             Assert.True(await dispatcher.DispatchAsync(new WaitForRunCommand(runId), ct));
+
+            // Assert successful compaction and the requested final goal state.
             Assert.NotEmpty(candidateProvider.Requests);
             Assert.Equal(replaceGoal ? 5 : 4, model.Requests.Count);
+
+            // Verify the replacement goal and stop before the unchanged-goal checks.
             if (replaceGoal)
             {
                 var final = model.Requests[^1];
@@ -467,6 +516,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 return;
             }
 
+            // Check delivered-result reduction when the goal is unchanged.
             Assert.Equal(
                 ActiveTurnCompactionInspectionStatus.EmergencyReduction,
                 assembler.GetInspection(runId)?.ActiveTurnCompaction?.Status);
@@ -481,6 +531,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                         "\"isTruncated\":true",
                         StringComparison.Ordinal));
         }
+
+        // Remove the isolated capacity-fallback fixture.
         finally
         {
             Directory.Delete(root, recursive: true);
@@ -491,8 +543,11 @@ public static partial class Plan80ActiveTurnContinuationTests
     [Fact]
     public static async Task Admission_baseline_replays_actual_pipeline_model_results()
     {
+        // Arrange native-validation and opaque-result boundaries in isolated storage.
         var root = Path.Combine(Path.GetTempPath(), $"threadsmith-plan113-baseline-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
+
+        // Exercise actual pipeline result projections in isolated storage.
         try
         {
             Directory.CreateDirectory(Path.Combine(root, "src"));
@@ -545,6 +600,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                 budget,
                 timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow));
             var profile = CreateProfile() with { ContextWindow = 65_536 };
+
+            // Share usage accounting with the ordinary model and tool continuation path.
             var usage = new SessionUsageProjection();
             var model = new BaselineProjectionProvider();
             var application = new SessionApplication(
@@ -578,12 +635,16 @@ public static partial class Plan80ActiveTurnContinuationTests
                 correctiveMessages: new CorrectiveMessageFactory(TestPromptLoader.Instance),
                 prompts: TestPromptLoader.Instance);
             var dispatcher = new CommandDispatcher([application]);
+
+            // Act by collecting native-validation output followed by opaque evidence.
             var sessionId = await dispatcher.DispatchAsync(new CreateSessionCommand("plan-113-baseline"));
             var runId = await dispatcher.DispatchAsync(
                 new SubmitRequestCommand(sessionId, "Build, then collect opaque evidence."));
 
             Assert.True(await dispatcher.DispatchAsync(new WaitForRunCommand(runId)));
             Assert.Equal(3, model.Requests.Count);
+
+            // Assert the exact model-facing result projection for both tools.
             var projected = Assert.Single(
                 model.Requests[1].Messages,
                 message => message.Role == ModelMessageRole.Tool
@@ -600,6 +661,7 @@ public static partial class Plan80ActiveTurnContinuationTests
             Assert.Contains("\"success\":true", projectedContent, StringComparison.Ordinal);
             Assert.Contains(opaqueOutput, opaqueContent, StringComparison.Ordinal);
 
+            // Check admission and usage against the actual delivered content.
             Assert.True(opaque.GetModelVisibleContentLength() > projected.GetModelVisibleContentLength());
             var previousEstimate = Assert.IsType<ModelWireEstimate>(model.Requests[1].WireEstimate);
             var finalEstimate = Assert.IsType<ModelWireEstimate>(model.Requests[2].WireEstimate);
@@ -607,6 +669,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             var usageSnapshot = usage.GetSnapshot(sessionId);
             Assert.Equal(45, usageSnapshot.TotalTokens);
         }
+
+        // Remove the isolated baseline-projection fixture.
         finally
         {
             Directory.Delete(root, recursive: true);
@@ -617,8 +681,11 @@ public static partial class Plan80ActiveTurnContinuationTests
     [Fact]
     public static async Task Inline_rejected_sibling_results_follow_their_correlated_assistant_calls()
     {
+        // Arrange sibling calls that both receive inline rejection results.
         var root = Path.Combine(Path.GetTempPath(), $"threadsmith-plan80-order-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
+
+        // Exercise sibling-result ordering within isolated storage.
         try
         {
             await File.WriteAllTextAsync(Path.Combine(root, "evidence.txt"), "evidence");
@@ -647,6 +714,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                     new ConfiguredModelCatalog([profile]),
                     new InMemoryModelPreferenceSnapshotProvider()),
                 sanitizer);
+
+            // Use the ordinary session loop to produce correlated sibling rejection messages.
             var model = new PendingThenInlineSiblingProvider();
             var application = new SessionApplication(
                 events,
@@ -669,12 +738,15 @@ public static partial class Plan80ActiveTurnContinuationTests
                 correctiveMessages: new CorrectiveMessageFactory(TestPromptLoader.Instance),
                 prompts: TestPromptLoader.Instance);
             var dispatcher = new CommandDispatcher([application]);
+
+            // Act through the ordinary batch and continuation path.
             var sessionId = await dispatcher.DispatchAsync(new CreateSessionCommand("plan-80-order"));
             var runId = await dispatcher.DispatchAsync(
                 new SubmitRequestCommand(sessionId, "Inspect the repository."));
 
             Assert.True(await dispatcher.DispatchAsync(new WaitForRunCommand(runId)));
 
+            // Assert call-result correlation in ordinal order.
             Assert.Equal(2, model.Requests.Count);
             var continuation = model.Requests[1].Messages
                 .Where(message => message.ToolCallId?.StartsWith(
@@ -706,6 +778,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                     Assert.True(message.IsError);
                 });
         }
+
+        // Remove the isolated sibling-call fixture after the run.
         finally
         {
             Directory.Delete(root, recursive: true);
@@ -719,6 +793,7 @@ public static partial class Plan80ActiveTurnContinuationTests
         IOutputSanitizer sanitizer,
         IPromptLoader? prompts = null)
     {
+        // Compose the ordinary bounded assembler with the supplied dependencies.
         return new ContextAssembler(
             evidence,
             new TokenEstimator(),
@@ -734,6 +809,7 @@ public static partial class Plan80ActiveTurnContinuationTests
     private static ActiveTurnCompactionCandidateProfile CreateCompactionCandidateProfile(
         ModelProfileId profileId)
     {
+        // Build an independent bounded summary profile for fixture admission.
         return new ActiveTurnCompactionCandidateProfile
         {
             ProfileId = profileId,
@@ -747,6 +823,7 @@ public static partial class Plan80ActiveTurnContinuationTests
 
     private static ModelProfile CreateProfile()
     {
+        // Build the ordinary test model with tool and structured-output support.
         return new ModelProfile
         {
             Id = ModelProfileId.New(),
@@ -803,6 +880,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 RequestCandidateProvider owner,
                 ActiveTurnCompactionRequest request)
             {
+                // Retain the candidate source and construct a bounded request message.
                 _owner = owner;
                 _request = request;
                 var messages = new[]
@@ -814,6 +892,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                         Content = [new ModelContentPart { Content = "Create a bounded summary." }],
                     },
                 };
+
+                // Capture the prepared request for admission and submission observers.
                 _preparedRequest = new ModelStreamRequest
                 {
                     RunId = request.RunId,
@@ -849,6 +929,7 @@ public static partial class Plan80ActiveTurnContinuationTests
             public Task<ActiveTurnCandidateGeneration> ExecuteAsync(
                 CancellationToken cancellationToken = default)
             {
+                // Start the prepared attempt and advance only the fixture-owned clock.
                 cancellationToken.ThrowIfCancellationRequested();
                 _preparedRequest.SubmissionObserver?.Invoke();
                 _owner._timeProvider?.Advance(_owner._elapsed);
@@ -866,6 +947,8 @@ public static partial class Plan80ActiveTurnContinuationTests
                     .Concat(_request.EligiblePrefix.SelectMany(group => group.FilesChanged))
                     .Distinct(StringComparer.Ordinal)
                     .ToArray();
+
+                // Return one updated summary with complete cumulative metadata.
                 var candidate = new ActiveTurnCompactionCandidate
                 {
                     PriorSummaryVersion = _request.PriorSummary?.Version ?? 0,
@@ -938,6 +1021,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Return captured output through the ordinary validation result contract.
             return Task.FromResult(new ValidationToolResult(
                 "plan-113-build",
                 ValidationInvocationKind.Build,
@@ -1021,6 +1106,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Return scripted opaque output without launching a process.
             return Task.FromResult(new ProcessExecutionResult(
                 113,
                 0,
@@ -1046,6 +1133,7 @@ public static partial class Plan80ActiveTurnContinuationTests
 
         public void Advance(TimeSpan elapsed)
         {
+            // Keep manual time monotonic before advancing the fixture timestamp.
             if (elapsed < TimeSpan.Zero)
             {
                 throw new ArgumentOutOfRangeException(nameof(elapsed));
@@ -1088,6 +1176,8 @@ public static partial class Plan80ActiveTurnContinuationTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Invocations.Add(new HookInvocation(point, operationId, payload));
+
+            // Block only the configured summary pre-request boundary.
             var block = BlockActiveTurnCompaction
                 && point == HookPoint.BeforeModelRequest
                 && payload is not null
@@ -1112,6 +1202,7 @@ public static partial class Plan80ActiveTurnContinuationTests
             IReadOnlyList<string>? callChain = null,
             CancellationToken cancellationToken = default)
         {
+            // Use the same recorded decision path for a targeted handler invocation.
             return InvokeAsync(
                 point,
                 sessionId,
@@ -1140,6 +1231,7 @@ public static partial class Plan80ActiveTurnContinuationTests
 
         public BudgetStatus Accrue(BudgetDimensions delta)
         {
+            // Record accrual and cumulative usage as one locked operation.
             lock (_gate)
             {
                 Accruals.Add(delta);
@@ -1150,6 +1242,7 @@ public static partial class Plan80ActiveTurnContinuationTests
 
         public BudgetStatus Check(BudgetDimensions delta)
         {
+            // Read prospective usage under the budget lock.
             lock (_gate)
             {
                 return new BudgetStatus(false, Add(_used, delta), null);
@@ -1175,6 +1268,7 @@ public static partial class Plan80ActiveTurnContinuationTests
 
         public BudgetStatus Accrue(BudgetDimensions delta)
         {
+            // Update cumulative usage under the budget lock.
             lock (_gate)
             {
                 _used = Add(_used, delta);
@@ -1184,8 +1278,10 @@ public static partial class Plan80ActiveTurnContinuationTests
 
         public BudgetStatus Check(BudgetDimensions delta)
         {
+            // Check combined admission while the budget state is stable.
             lock (_gate)
             {
+                // Record and reject combined two-call admission as one atomic decision.
                 Checks.Add(delta);
                 var rejected = delta.Calls >= 2;
                 return new BudgetStatus(
@@ -1221,6 +1317,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             Requests.Add(request);
             cancellationToken.ThrowIfCancellationRequested();
             await Task.Yield();
+
+            // Request both sibling inspections before finishing the continuation.
             if (Requests.Count == 1)
             {
                 const string arguments = "{\"path\":\".\",\"maximumEntries\":10}";
@@ -1237,6 +1335,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 yield break;
             }
 
+            // Finish after the sibling tool request round.
             yield return new ModelChunk
             {
                 Text = "Inspection complete.",
@@ -1259,6 +1358,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             Requests.Add(request);
             FirstTransientState ??= request.TransientState;
             await Task.Yield();
+
+            // Emit duplicate tool names with distinct native wire identities.
             if (request.ToolContinuationRound == 0)
             {
                 yield return new ModelChunk { ResponseEnvelope = CreateEnvelope(request, ["wire-0", "wire-1"]) };
@@ -1267,6 +1368,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 yield break;
             }
 
+            // Continue with one later signed tool call.
             if (request.ToolContinuationRound == 1)
             {
                 yield return new ModelChunk { ResponseEnvelope = CreateEnvelope(request, ["wire-2"]) };
@@ -1274,6 +1376,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 yield break;
             }
 
+            // Finish after both signed tool rounds have been delivered.
             yield return new ModelChunk { Text = "Replay sequence complete.", FinishReason = ModelFinishReason.Stop };
         }
 
@@ -1281,6 +1384,7 @@ public static partial class Plan80ActiveTurnContinuationTests
             ModelStreamRequest request,
             IReadOnlyList<string> wireToolIds)
         {
+            // Bind the scripted native response to the exact host request round.
             return new ModelResponseReplayEnvelope(
                 new ModelReplayBinding
                 {
@@ -1319,13 +1423,17 @@ public static partial class Plan80ActiveTurnContinuationTests
             Requests.Add(request);
             cancellationToken.ThrowIfCancellationRequested();
             await Task.Yield();
+
+            // Let the fixture change live state at the observed request boundary.
             if (BeforeReplyAsync is { } beforeReply)
             {
                 await beforeReply(request, cancellationToken);
             }
 
+            // Emit the configured tool rounds before the final response.
             if (Requests.Count <= ToolRounds)
             {
+                // Emit commentary before the tool call when it is configured.
                 if (Commentary is not null)
                 {
                     yield return new ModelChunk { Text = Commentary };
@@ -1342,6 +1450,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 yield break;
             }
 
+            // Finish after all configured tool rounds.
             yield return new ModelChunk
             {
                 Text = FinalText,
@@ -1362,6 +1471,8 @@ public static partial class Plan80ActiveTurnContinuationTests
             Requests.Add(request);
             cancellationToken.ThrowIfCancellationRequested();
             await Task.Yield();
+
+            // Collect native validation first to establish the projected baseline.
             if (Requests.Count == 1)
             {
                 yield return new ModelChunk
@@ -1375,6 +1486,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 yield break;
             }
 
+            // Add opaque process output on the next round for size comparison.
             if (Requests.Count == 2)
             {
                 yield return new ModelChunk
@@ -1388,6 +1500,7 @@ public static partial class Plan80ActiveTurnContinuationTests
                 yield break;
             }
 
+            // Finish after both baseline tool results have been delivered.
             yield return new ModelChunk
             {
                 Text = "Baseline complete.",

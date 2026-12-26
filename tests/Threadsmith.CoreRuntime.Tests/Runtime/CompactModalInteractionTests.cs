@@ -17,6 +17,7 @@ public static class CompactModalInteractionTests
     [Fact]
     public static void ChoiceFilterOverflowRemainsEditable()
     {
+        // Arrange a filter at its configured character limit.
         var limits = new TuiResourceLimits();
         var modal = new ChoiceModal("Choose", [new("first", "First")], limits);
         var cells = new CellBuffer(40, 12);
@@ -24,13 +25,17 @@ public static class CompactModalInteractionTests
         modal.HandlePaste(new string('x', limits.MaximumFilterCharacters));
         modal.Render(new BufferSurface(cells));
 
+        // Act by clearing the filter without closing the dialog.
         modal.HandleKey(KeyEvent.Special(KeyCode.Backspace));
         Assert.Equal(limits.MaximumFilterCharacters - 1, modal.FilterText.Length);
+
+        // Remove the remaining filter characters through normal key input.
         for (var index = 1; index < limits.MaximumFilterCharacters; index++)
         {
             modal.HandleKey(KeyEvent.Special(KeyCode.Backspace));
         }
 
+        // Assert that choices remain visible and editable.
         modal.Render(new BufferSurface(cells));
         Assert.Empty(modal.FilterText);
         Assert.Contains("> First", TUIKit.Testing.Snapshot.ToText(cells), StringComparison.Ordinal);
@@ -41,8 +46,10 @@ public static class CompactModalInteractionTests
     [Fact]
     public static void MemoryEditorClicksOnlyActivatePaintedControls()
     {
+        // Check the same control boundaries at both viewport sizes.
         foreach (var size in new[] { new Size(40, 12), new Size(80, 24) })
         {
+            // Arrange a changed draft and locate the painted controls.
             var modal = new RepositoryMemoryEditModal("Original", _ => CellStyle.Default, new(), () => true, () => { });
             var cells = new CellBuffer(size.Width, size.Height);
             modal.Render(new BufferSurface(cells));
@@ -65,6 +72,7 @@ public static class CompactModalInteractionTests
             Assert.False(modal.Saves.TryRead(out _));
             Assert.Equal("Draft", modal.Text);
 
+            // Act on the painted save label and verify the submitted draft.
             var saveX = rows[saveRow].IndexOf("[Save Changes]", StringComparison.Ordinal);
             modal.HandleMouse(new(MouseEventKind.Press, MouseButton.Left, saveX, saveRow, KeyModifiers.None, 1));
             Assert.True(modal.Saves.TryRead(out var saved));
@@ -93,6 +101,7 @@ public static class CompactModalInteractionTests
     [Fact]
     public static void CommandPaletteReservesSelectedResultRow()
     {
+        // Arrange a compact palette and confirm the selected command remains usable.
         string? inserted = null;
         var discovery = new TuiKitCommandDiscovery(InteractiveCommandCatalog.All, command => inserted = command);
         var modal = new CommandPaletteModal(discovery, "/mcp", () => new Size(40, 12), _ => CellStyle.Default, () => { }, () => { }, () => { });
@@ -117,6 +126,7 @@ public static class CompactModalInteractionTests
     [Fact]
     public static void CompactContextUsageKeepsInputSummaryAndGuidance()
     {
+        // Arrange usage detail with more metadata than the compact layout can show.
         var snapshot = new ContextUsageSnapshot
         {
             RunId = RunId.New(),
@@ -129,12 +139,16 @@ public static class CompactModalInteractionTests
             EstimationBasis = "Estimates include serialized request content and tool schemas; provider accounting may differ.",
         };
         var modal = new ContextUsageModal(snapshot, _ => CellStyle.Default, () => { }, () => { });
+
+        // Act and assert that resize preserves the summary and compact guidance.
         foreach (var size in new[] { new Size(40, 12), new Size(130, 35), new Size(40, 12) })
         {
             var cells = new CellBuffer(size.Width, size.Height);
             modal.Render(new BufferSurface(cells));
             var rendered = TUIKit.Testing.Snapshot.ToText(cells);
             Assert.Contains($"Estimated input {snapshot.InputTokens:N0}", rendered, StringComparison.Ordinal);
+
+            // Require enlargement guidance in the compact layout.
             if (size.Height == 12)
             {
                 Assert.Contains("Enlarge terminal for graphs;", rendered, StringComparison.Ordinal);
@@ -147,6 +161,7 @@ public static class CompactModalInteractionTests
     [Fact]
     public static void QuestionChoicesRemainVisibleAfterLeavingOtherEditor()
     {
+        // Arrange a question with choices and a separate free-text editor.
         var request = new UserQuestionRequest(
             Guid.NewGuid(),
             SessionId.New(),
@@ -162,12 +177,15 @@ public static class CompactModalInteractionTests
         var modal = new QuestionModal(draft, limits);
         var cells = new CellBuffer(40, 16);
         modal.Render(new BufferSurface(cells));
+
+        // Act by entering Other text and returning focus to the choices.
         modal.HandleKey(KeyEvent.Char('3'));
         modal.Render(new BufferSurface(cells));
         modal.HandlePaste("Retained answer");
         modal.HandleKey(KeyEvent.Special(KeyCode.Tab, KeyModifiers.Shift));
         modal.Render(new BufferSurface(cells));
 
+        // Assert that the draft survives and another choice can be selected.
         Assert.Contains("> [x] 3. Other", TUIKit.Testing.Snapshot.ToText(cells), StringComparison.Ordinal);
         Assert.Equal("Retained answer", draft.Editors[0].Text);
         Assert.True(draft.OtherSelected[0]);
@@ -183,9 +201,12 @@ public static class CompactModalInteractionTests
     [Fact]
     public static void LockedToggleLabelWrapsWithoutLosingTail()
     {
+        // Arrange a locked label with wide and combining characters.
         var label = "Profile " + new string('x', 120) + string.Concat(Enumerable.Repeat("e\u0301", 12)) + " LOCKEDTAIL";
         var modal = new ToggleModal(new("MCP", [new("profile", label, "Profiles", false, Locked: true)]), _ => CellStyle.Default, () => { }, () => { });
         modal.HandleKey(KeyEvent.Special(KeyCode.End));
+
+        // Act and assert that label ends survive repeated resize.
         foreach (var width in new[] { 70, 130, 70 })
         {
             var cells = new CellBuffer(width, 30);
@@ -195,27 +216,36 @@ public static class CompactModalInteractionTests
             Assert.Contains("LOCKEDTAIL", rendered, StringComparison.Ordinal);
         }
 
+        // Assert that the locked option cannot change.
         modal.HandleKey(KeyEvent.Char(' '));
         Assert.False(modal.Changes.TryRead(out _));
     }
 
     private static string StyledText(CellBuffer cells, CellStyle style)
     {
+        // Collect only cells painted with the requested style.
         var text = new StringBuilder();
+
+        // Read each rendered row in display order.
         for (var y = 0; y < cells.Height; y++)
         {
+            // Check each cell in the current row.
             for (var x = 0; x < cells.Width; x++)
             {
                 var cell = cells.Get(x, y);
+
+                // Retain only text painted with the requested style.
                 if (cell.Style == style)
                 {
                     text.Append(cell.Grapheme);
                 }
             }
 
+            // Preserve the row boundary in the collected text.
             text.Append('\n');
         }
 
+        // Return row-separated text for visibility assertions.
         return text.ToString();
     }
 }

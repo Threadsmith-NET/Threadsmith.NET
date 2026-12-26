@@ -62,6 +62,8 @@ public static class ActiveTurnPressureTests
         // Use pressure, not conservative capacity occupancy, for the absolute trigger.
         var below = ActiveTurnPressure.Assess(child.Summary, 100_000, 90_000, 4999, null, false, false, child);
         var due = ActiveTurnPressure.Assess(child.Summary, 100_000, 90_000, 5000, null, false, false, child);
+
+        // Assert that only sufficient eligible activity permits a summary.
         Assert.False(below.HasContextPressure);
         Assert.True(due.HasContextPressure);
         Assert.False(due.CanSummarize([group], null));

@@ -199,16 +199,22 @@ public interface IEvidenceStore
     /// <summary>Recovers a selected candidate only if its content and context eligibility remain unchanged. Grants no permission.</summary>
     Task<Evidence?> FindCandidateAsync(EvidenceCandidate candidate, CancellationToken cancellationToken = default)
     {
+        // Validate the candidate before consulting resident evidence.
         ArgumentNullException.ThrowIfNull(candidate);
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(FindMatchingResident());
 
+        // Return resident evidence only when its identity still matches.
         Evidence? FindMatchingResident()
         {
             var item = Find(candidate.Metadata.SessionId, candidate.Metadata.EvidenceId);
+
+            // Compare only evidence that remains resident.
             if (item is not null)
             {
                 var current = EvidenceSelection.Candidate(item);
+
+                // Require the same content and eligibility revision.
                 if (EvidenceSelection.Matches(candidate, current.Metadata, current.ContentHash))
                 {
                     return item;
@@ -241,13 +247,17 @@ public interface IEvidenceStore
         int maximumCharacters,
         CancellationToken cancellationToken = default)
     {
+        // Validate the read predicate and resolve the evidence item.
         ArgumentNullException.ThrowIfNull(shouldRead);
         var item = await FindAsync(sessionId, evidenceId, cancellationToken);
+
+        // Return no page when the evidence item is absent.
         if (item is null)
         {
             return null;
         }
 
+        // Apply the predicate to metadata before reading a bounded page.
         var metadata = item with { Content = string.Empty };
         var page = shouldRead(metadata)
             ? new CapturedTextDocument(item.Content).Read(startLine, endLine, startColumn, maximumCharacters)

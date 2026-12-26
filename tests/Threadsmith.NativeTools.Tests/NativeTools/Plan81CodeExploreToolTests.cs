@@ -19,6 +19,7 @@ public sealed class Plan81CodeExploreToolTests
     [Fact]
     public async Task CodeExploreTool_MetadataExceedsModelBudget_IsTrimmedConsistently()
     {
+        // Arrange: isolate the oversized service result in a temporary repository.
         var repositoryPath = Path.Combine(Path.GetTempPath(), $"threadsmith-plan83-adapter-{Guid.NewGuid():N}");
         Directory.CreateDirectory(repositoryPath);
         try
@@ -49,6 +50,8 @@ public sealed class Plan81CodeExploreToolTests
                     false,
                     "large test section"))
                 .ToArray();
+
+            // Supply candidate metadata that competes with source for the output budget.
             var summaries = Enumerable.Range(0, 80)
                 .Select(index => new CodeExploreCandidateSummary(
                     identity,
@@ -61,6 +64,8 @@ public sealed class Plan81CodeExploreToolTests
                     new string('r', 200),
                     $"group-{index}"))
                 .ToArray();
+
+            // Include source references and allocation records that trimming must repair.
             var result = new CodeExploreResult(
                 1,
                 SemanticConfidenceLevel.FullSemantic,
@@ -107,6 +112,7 @@ public sealed class Plan81CodeExploreToolTests
                     ModelEffectiveInputBudgetTokens = 600,
                 });
 
+            // Act: apply the model budget through the public tool boundary.
             var execution = await new CodeExploreTool(
                 new StubCodeExploreService(result),
                 TestPromptLoader.Instance).ExecuteAsync(
@@ -114,6 +120,7 @@ public sealed class Plan81CodeExploreToolTests
                 context,
                 TestContext.Current.CancellationToken);
 
+            // Assert: the serialized result fits and reports omitted evidence.
             var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(execution.Value);
             Assert.InRange(jsonBytes.Length, 0, 600 * 3);
             Assert.Contains(execution.Value.Omissions, omission => omission.Contains("effective output budget", StringComparison.Ordinal));
@@ -138,6 +145,7 @@ public sealed class Plan81CodeExploreToolTests
     [Fact]
     public async Task CodeExplore_UnloadedWorkspace_ReturnsAvailabilityInsteadOfThrowing()
     {
+        // Arrange: create a registry without loading its workspace.
         var repositoryPath = Path.Combine(Path.GetTempPath(), $"threadsmith-plan81-unavailable-{Guid.NewGuid():N}");
         Directory.CreateDirectory(repositoryPath);
         await using var events = new DomainEventStream();
@@ -155,12 +163,14 @@ public sealed class Plan81CodeExploreToolTests
                 RequestedBy = "plan-81-tests",
             });
 
+            // Act: request source before semantic data is available.
             var result = await service.QueryCodeExploreAsync(
                 workspaceId,
                 new CodeExploreRequest { Query = "Example.Worker", Limits = CreateWideLimits() },
                 reader,
                 cancellationToken: TestContext.Current.CancellationToken);
 
+            // Assert: return availability guidance without probing source paths.
             Assert.Equal(CodeExploreAvailabilityStatus.SemanticWorkspaceUnavailable, result.Availability?.Status);
             Assert.Equal(SemanticConfidenceLevel.None, result.Confidence);
             Assert.Empty(result.FileSections);
@@ -179,6 +189,7 @@ public sealed class Plan81CodeExploreToolTests
     [Fact]
     public async Task CodeExploreTool_NullLocationSymbolMetadata_IsOmittedByPolicyAdapter()
     {
+        // Arrange: supply symbol metadata without an authorized source location.
         var repositoryPath = Path.Combine(Path.GetTempPath(), $"threadsmith-plan81-adapter-{Guid.NewGuid():N}");
         Directory.CreateDirectory(repositoryPath);
         try
@@ -214,6 +225,7 @@ public sealed class Plan81CodeExploreToolTests
                     RequestedBy = "plan-81-tests",
                 });
 
+            // Act: apply the adapter policy to the service result.
             var execution = await new CodeExploreTool(service, TestPromptLoader.Instance).ExecuteAsync(
                 new CodeExploreRequest
                 {
@@ -223,6 +235,7 @@ public sealed class Plan81CodeExploreToolTests
                 context,
                 TestContext.Current.CancellationToken);
 
+            // Assert: omit the symbol and its unlocated alternatives.
             var resolution = Assert.Single(execution.Value.ResolvedAnchors);
             Assert.Equal(CodeExploreResolutionOutcome.Omitted, resolution.Outcome);
             Assert.Null(resolution.SelectedSymbol);
@@ -246,6 +259,7 @@ public sealed class Plan81CodeExploreToolTests
         int maximumSourceCharacters = 50_000,
         int maximumPerFileSourceCharacters = 16_384)
     {
+        // Keep source limits explicit for the exploration fixture.
         return new CodeExploreLimits
         {
             MaximumAlternatives = maximumAlternatives,
@@ -273,6 +287,7 @@ public sealed class Plan81CodeExploreToolTests
         CodeExploreFixture fixture,
         CodeExploreResult result)
     {
+        // Record only complete source sections with a verified file digest.
         var entries = result.FileSections
             .Where(section => section.Source.Completeness == CodeExploreSourceCompleteness.Complete
                 && section.Source.FileSha256 is not null)
@@ -288,6 +303,8 @@ public sealed class Plan81CodeExploreToolTests
                 section.Source.RangeSha256,
                 CountNumberedLineCharacters(section.Source.NumberedLines)))
             .ToArray();
+
+        // Publish the visible-source entries with their character totals.
         return new ModelVisibleSourceFrontier(
             fixture.RepositoryPath,
             fixture.WorkspaceId,
@@ -300,10 +317,15 @@ public sealed class Plan81CodeExploreToolTests
 
     private static int CountNumberedLineCharacters(IReadOnlyList<string> numberedLines)
     {
+        // Include separators between numbered lines in the character total.
         var total = 0;
+
+        // Count the characters in each numbered line.
         for (var index = 0; index < numberedLines.Count; index++)
         {
             total += numberedLines[index].Length;
+
+            // Count separators only after the first line.
             if (index > 0)
             {
                 total += Environment.NewLine.Length;
@@ -355,6 +377,7 @@ public sealed class Plan81CodeExploreToolTests
 
         public bool IsPathAllowed(string path)
         {
+            // Count each policy probe and reject paths that cannot be normalized.
             IsPathAllowedCallCount++;
             try
             {
@@ -395,33 +418,43 @@ public sealed class Plan81CodeExploreToolTests
             int maximumBytes,
             CancellationToken cancellationToken = default)
         {
+            // Capture admitted file bytes and the metadata used for freshness checks.
             var normalized = NormalizeAndValidate(path);
             var info = new FileInfo(normalized);
             var stamp = (info.Length, info.LastWriteTimeUtc);
             var bytes = await File.ReadAllBytesAsync(normalized, cancellationToken);
+
+            // Reject source content above the read limit.
             if (bytes.Length > maximumBytes)
             {
                 throw new InvalidOperationException($"The source file exceeds the {maximumBytes}-byte code exploration read limit.");
             }
 
+            // Decode strictly and retain the byte digest with the file stamp.
             var text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
             return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes)) { FileStamp = stamp };
         }
 
         private string NormalizeAndValidate(string path)
         {
+            // Resolve the path and enforce the repository boundary.
             ArgumentException.ThrowIfNullOrWhiteSpace(path);
             var repositoryPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_context.RepositoryPath));
             var normalized = Path.GetFullPath(Path.IsPathRooted(path)
                 ? path
                 : Path.Combine(repositoryPath, path));
+
+            // Reject paths outside the repository boundary.
             if (!normalized.Equals(repositoryPath, PathComparison)
                 && !normalized.StartsWith(repositoryPath + Path.DirectorySeparatorChar, PathComparison))
             {
                 throw new UnauthorizedAccessException("Path is outside the repository.");
             }
 
+            // Apply the invocation-specific path exclusions.
             var relativePath = Path.GetRelativePath(repositoryPath, normalized).Replace('\\', '/');
+
+            // Reject paths excluded by the invocation policy.
             if (_context.ProhibitedPaths.Any(pattern => MatchesProhibitedPath(pattern, relativePath)))
             {
                 throw new UnauthorizedAccessException("Path is prohibited by the test policy.");
@@ -432,7 +465,10 @@ public sealed class Plan81CodeExploreToolTests
 
         private static bool MatchesProhibitedPath(string pattern, string relativePath)
         {
+            // Match a subtree pattern before testing an exact path.
             var normalizedPattern = pattern.Replace('\\', '/');
+
+            // Match subtree exclusions before exact paths.
             if (normalizedPattern.EndsWith("/**", StringComparison.Ordinal))
             {
                 var prefix = normalizedPattern[..^3];
@@ -465,6 +501,7 @@ public sealed class Plan81CodeExploreToolTests
             SemanticEngineRegistry registry,
             WorkspaceId workspaceId)
         {
+            // Keep the workspace service and its disposable resources together.
             _repositoryPath = repositoryPath;
             _events = events;
             Registry = registry;
@@ -482,6 +519,7 @@ public sealed class Plan81CodeExploreToolTests
 
         public static async Task<CodeExploreFixture> CreateAsync()
         {
+            // Create the solution and library project in an isolated repository.
             var repositoryPath = Path.Combine(Path.GetTempPath(), $"threadsmith-plan81-{Guid.NewGuid():N}");
             Directory.CreateDirectory(repositoryPath);
             Write(repositoryPath, "Repo.slnx", """
@@ -498,6 +536,8 @@ public sealed class Plan81CodeExploreToolTests
                   <ItemGroup><Compile Include="../../secret/Secret.cs" Link="Secret.cs" /></ItemGroup>
                 </Project>
                 """);
+
+            // Supply operation, overload, and local-function source without altering its text.
             Write(repositoryPath, "src/Library/Code.cs", """
                 namespace Example;
 
@@ -552,6 +592,8 @@ public sealed class Plan81CodeExploreToolTests
                     }
                 }
                 """);
+
+            // Add source cases for fragmented ranges, prohibited paths, and duplicate names.
             Write(repositoryPath, "src/Library/Deeply/Nested/Verbose/Context/DeduplicationFragmentationCandidateWithExtraLongRepositoryRelativePath.cs", """
                 namespace Example.Deeply.Nested.Verbose.Context;
 
@@ -580,6 +622,8 @@ public sealed class Plan81CodeExploreToolTests
             Write(repositoryPath, "src/Library/Two.cs", """
                 namespace Two { public class Duplicate { public void Run() { } } }
                 """);
+
+            // Share one source file across three consumer projects.
             Write(repositoryPath, "shared/Linked.cs", """
                 namespace Linked;
 
@@ -615,6 +659,7 @@ public sealed class Plan81CodeExploreToolTests
 
         public TestCodeExploreSourceReader CreateSourceReader(params string[] prohibitedPaths)
         {
+            // Bind source reads to this fixture and its requested exclusions.
             return new TestCodeExploreSourceReader(new ToolInvocationContext
             {
                 RepositoryPath = _repositoryPath,
@@ -635,6 +680,7 @@ public sealed class Plan81CodeExploreToolTests
 
         private static void WriteLinkedProject(string root, string projectName)
         {
+            // Link each consumer project to the shared source file.
             Write(root, $"src/{projectName}/{projectName}.csproj", """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>

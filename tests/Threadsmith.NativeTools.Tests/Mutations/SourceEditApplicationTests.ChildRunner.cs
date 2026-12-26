@@ -21,6 +21,7 @@ public sealed partial class SourceEditApplicationTests
     [InlineData("Custom.Editor", false)]
     public async Task ChildScope_ModelRunnerUsesRealEditorAndExactReview(string agentId, bool approve)
     {
+        // Arrange: connect the child tools to the real edit application.
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = await EditFixture.CreateAsync(ct);
         await using var scope = new ToolOperationScope(ct);
@@ -32,6 +33,8 @@ public sealed partial class SourceEditApplicationTests
         var pipeline = new ToolInvocationPipeline(registry, new DefaultPolicyEngine(), new UnexpectedApproval(), fixture.Events, sanitizer, NullLogger<ToolInvocationPipeline>.Instance, timeProvider: new FakeTimeProvider());
         var evidence = new EvidenceStore(fixture.Events, sanitizer);
         var provider = new ChildEditProvider();
+
+        // Define the child package and model configuration.
         var package = new AgentVerifiedSnapshot
         {
             Identity = new(new(agentId), "fixture.editor", "1.0.0", new("sha256", new string('a', 64)), "fixture"),
@@ -51,6 +54,8 @@ public sealed partial class SourceEditApplicationTests
             IntendedWorkloadClasses = [WorkloadClass.General], SupportedReasoningLevels = [ReasoningLevel.None],
         };
         var models = new ConfiguredModelCatalog([profile]);
+
+        // Bind the child assignment to its file and tool scope.
         var assignment = new AgentAssignment
         {
             AssignmentId = AgentAssignmentId.New(), ChildRunId = RunId.New(), AgentId = package.Identity.AgentId, Package = package,
@@ -76,6 +81,8 @@ public sealed partial class SourceEditApplicationTests
             ApprovedRoots = ["."], AllowedToolIds = ["edit_source", "read_file"], RequireApprovalToolIds = ["edit_source"], RequestedBy = "model:parent",
             OperationScope = scope,
         });
+
+        // Prepare the runner and observe exact review requests.
         var runner = new ModelExplorerAssignmentRunner(
             new AgentContextAssembler(evidence),
             new AgentFindingAdmission(evidence),
@@ -93,6 +100,7 @@ public sealed partial class SourceEditApplicationTests
         var review = new TaskCompletionSource<MutationSetProposed>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var subscription = fixture.Events.Subscribe((item, _) =>
         {
+            // Capture the exact review request.
             if (item is MutationSetProposed proposed)
             {
                 review.TrySetResult(proposed);
@@ -113,15 +121,20 @@ public sealed partial class SourceEditApplicationTests
             Assert.Equal(assignment.ChildRunId, proposed.RunId);
             Assert.False(run.IsCompleted);
             Assert.Equal("class Example { }", await File.ReadAllTextAsync(fixture.SourcePath, ct));
+
+            // Act: approve or reject the proposed edit.
             if (approve)
             {
                 await fixture.Application.HandleAsync(new AuthorizeSourceEditCommand(fixture.SessionId, proposed.MutationSetId, new() { Level = MutationApprovalLevel.EntireSet, ApprovalId = proposed.ApprovalId }), ct);
             }
+
+            // Reject the proposed edit when approval is not given.
             else
             {
                 Assert.True(await fixture.Application.HandleAsync(new RejectSourceEditCommand(fixture.SessionId, proposed.MutationSetId), ct));
             }
 
+            // Assert: compare the receipt, disk content, and recorded evidence.
             resolved = true;
             var outcome = await run.WaitAsync(ct);
             Assert.Equal(AgentRunStatus.Completed, outcome.Status);
@@ -136,11 +149,14 @@ public sealed partial class SourceEditApplicationTests
         }
         finally
         {
+            // Release pending review and join the child before workspace disposal.
             try
             {
+                // Release an unresolved review before cancellation.
                 if (!resolved && !run.IsCompleted && review.Task.IsCompletedSuccessfully)
                 {
                     var proposed = await review.Task;
+
                     // Cleanup must release review even when the test's cancellation token is already cancelled.
                     await fixture.Application.HandleAsync(new RejectSourceEditCommand(fixture.SessionId, proposed.MutationSetId), CancellationToken.None);
                 }
@@ -178,10 +194,13 @@ public sealed partial class SourceEditApplicationTests
 
         public async IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            // Record each request and enforce the expected conversation length.
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request);
             Assert.True(Requests.Count <= 3, "The fixture allows a read, one edit, and one final response.");
             await Task.Yield();
+
+            // Return the read, edit, and final response in order.
             ModelOutput output = Requests.Count switch
             {
                 1 => new ToolRequestModelOutput("read_file", """{"path":"Example.cs"}"""),

@@ -191,6 +191,8 @@ public sealed class CodeExploreMarkdownEvidenceTests
 
         // Assert: each compact cursor replays only its original missing interval.
         Assert.Equal(2, cursors.Length);
+
+        // Check each cursor against its original missing range.
         for (var index = 0; index < cursors.Length; index++)
         {
             Assert.True(CodeExploreContinuationCursor.TryCreateRequest(cursors[index], new CodeExploreLimits(), 1, out var request));
@@ -484,15 +486,20 @@ public sealed class CodeExploreMarkdownEvidenceTests
         Assert.Contains("OMITTED", markdown, StringComparison.Ordinal);
         Assert.True(Encoding.UTF8.GetByteCount(markdown) <= 1000);
         AssertBalancedFences(markdown);
+
+        // Check the retained relationship count for impact mode.
         if (mode == CodeExploreMode.Impact)
         {
             Assert.Contains("shown 1/0/0/0", markdown, StringComparison.Ordinal);
         }
 
+        // Require artifact source text in automatic mode.
         if (mode == CodeExploreMode.Auto)
         {
             Assert.Contains("1: artifact evidence", markdown, StringComparison.Ordinal);
         }
+
+        // Exclude artifact source text in other modes.
         else
         {
             Assert.DoesNotContain("1: artifact evidence", markdown, StringComparison.Ordinal);
@@ -602,6 +609,8 @@ public sealed class CodeExploreMarkdownEvidenceTests
     {
         // Arrange: the requested item cannot fit, but its compact cursor can fit.
         var result = CreateResult(mode, artifactsRequested);
+
+        // Make the requested artifact exceed the output limit.
         if (artifactsRequested)
         {
             var artifact = result.AssociatedArtifacts![0];
@@ -613,6 +622,8 @@ public sealed class CodeExploreMarkdownEvidenceTests
                 }],
             };
         }
+
+        // Make the requested relationship exceed the output limit.
         else
         {
             var item = result.BlastRadius!.Items[0];
@@ -634,6 +645,8 @@ public sealed class CodeExploreMarkdownEvidenceTests
         Assert.True(CodeExploreContinuationCursor.TryCreateRequest(cursor, new CodeExploreLimits(), 1, out var request));
         Assert.NotNull(request);
         Assert.Equal(artifactsRequested ? CodeExploreMode.Auto : CodeExploreMode.Impact, request.Mode);
+
+        // Check the artifact identity retained by the recovery cursor.
         if (artifactsRequested)
         {
             var anchor = Assert.Single(request.AssociatedArtifactPathAnchors);
@@ -796,6 +809,7 @@ public sealed class CodeExploreMarkdownEvidenceTests
         IReadOnlyList<string> lines,
         CodeExploreSourceCompleteness completeness = CodeExploreSourceCompleteness.Complete)
     {
+        // Preserve the supplied line range and completeness in one source section.
         return new CodeExploreFileSection(
             path,
             "Example",
@@ -833,6 +847,8 @@ public sealed class CodeExploreMarkdownEvidenceTests
                 null,
                 20),
             []);
+
+        // Add oversized primary source only when the test needs output fitting.
         CodeExploreFileSection[] sections = includeLargeSource
             ? [new CodeExploreFileSection(
                 "Example.cs",
@@ -851,6 +867,8 @@ public sealed class CodeExploreMarkdownEvidenceTests
                 false,
                 "primary source")]
             : [];
+
+        // Include proven flow evidence only for flow requests.
         var flow = mode == CodeExploreMode.Flow
             ? new CodeExploreFlow(
                 [],
@@ -861,6 +879,7 @@ public sealed class CodeExploreMarkdownEvidenceTests
                 new SemanticTraversalSummary(2, 1, true, false, false, false, false, []))
             : null;
 
+        // Combine source and optional evidence with host-selected intent.
         return new CodeExploreResult(
             1,
             SemanticConfidenceLevel.None,
@@ -889,9 +908,14 @@ public sealed class CodeExploreMarkdownEvidenceTests
 
     private static string ExtractCursor(string markdown)
     {
+        // Locate the first cursor and require its presence.
         var start = markdown.IndexOf(CodeExploreContinuationCursor.Prefix, StringComparison.Ordinal);
         Assert.True(start >= 0, markdown);
+
+        // Read the complete cursor without Markdown delimiters.
         var end = start;
+
+        // Stop at the first space or Markdown delimiter.
         while (end < markdown.Length && !char.IsWhiteSpace(markdown[end]) && markdown[end] != '`')
         {
             end++;
@@ -902,10 +926,15 @@ public sealed class CodeExploreMarkdownEvidenceTests
 
     private static void AssertBalancedFences(string markdown)
     {
+        // Track opening and closing fences across the rendered lines.
         string? open = null;
+
+        // Inspect each rendered line for a fence boundary.
         foreach (var line in markdown.ReplaceLineEndings("\n").Split('\n'))
         {
             var count = line.TakeWhile(character => character == '`').Count();
+
+            // Update fence state only for a valid fence marker.
             if (count >= 3)
             {
                 var fence = new string('`', count);
@@ -913,6 +942,7 @@ public sealed class CodeExploreMarkdownEvidenceTests
             }
         }
 
+        // Require the final source block to be closed.
         Assert.Null(open);
     }
 
@@ -933,6 +963,7 @@ public sealed class CodeExploreMarkdownEvidenceTests
 
         public string Get(string promptFileName)
         {
+            // Supply the compact prompt text used by these renderer tests.
             return promptFileName switch
             {
                 PromptFileNames.ToolCodeExploreResultHeader => HeaderPrefix + "Explore {{DisplayQuery}}\n\nFound {{SymbolCount}} symbol{{SymbolPluralSuffix}} across {{FileCount}} file{{FilePluralSuffix}}.",

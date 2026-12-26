@@ -23,6 +23,7 @@ public static class SessionGoalToolFailureTests
         ToolSideEffect sideEffect,
         ToolErrorClassification failure)
     {
+        // Arrange a goal and a tool with an unconfirmed outcome.
         var cancellationToken = TestContext.Current.CancellationToken;
         var clock = new FakeTimeProvider();
         await using var events = new DomainEventStream(timeProvider: clock);
@@ -34,13 +35,18 @@ public static class SessionGoalToolFailureTests
         const string goal = "Inspect the repository and report the result.";
         await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Set, goal), cancellationToken);
 
+        // Act through the ordinary goal loop.
         var run = await app.HandleAsync(new SubmitRequestCommand(session, goal), cancellationToken);
+
+        // Assert recovery only when no uncertain effects require inspection.
         if (sideEffect == ToolSideEffect.ReadOnly)
         {
             Assert.True(await app.HandleAsync(new WaitForRunCommand(run), cancellationToken));
             Assert.Equal(2, model.Calls);
             Assert.Null((await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Show), cancellationToken)).DisplayText);
         }
+
+        // Keep the goal when uncertain effects require inspection.
         else
         {
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => app.HandleAsync(new WaitForRunCommand(run), cancellationToken));
@@ -49,6 +55,7 @@ public static class SessionGoalToolFailureTests
             Assert.Equal(goal, (await app.HandleAsync(new SessionGoalCommand(session, SessionGoalAction.Show), cancellationToken)).DisplayText);
         }
 
+        // Check that recovery does not repeat the failed tool.
         Assert.Equal(1, tool.Calls);
     }
 
@@ -115,6 +122,8 @@ public static class SessionGoalToolFailureTests
             SensitiveDataPolicy = ModelSensitiveDataPolicy.Allowed,
             Capabilities = new ModelCapabilitySet { Streaming = true, ToolCalls = true, StructuredOutput = true },
         };
+
+        // Compose context and tool execution over the same profile and event stream.
         var resolver = new ModelResolver(new ConfiguredModelCatalog([profile]), new InMemoryModelPreferenceSnapshotProvider());
         var assembler = new ContextAssembler(evidence, new TokenEstimator(), new ContextPolicy(), new PromptAppendLoader(sanitizer), sanitizer, events, prompts, modelResolver: resolver);
         var pipeline = new ToolInvocationPipeline(
@@ -125,6 +134,8 @@ public static class SessionGoalToolFailureTests
             sanitizer,
             NullLogger<ToolInvocationPipeline>.Instance,
             timeProvider: clock);
+
+        // Return the ordinary session path with the configured denial policy.
         return new SessionApplication(
             events,
             model,
@@ -153,6 +164,7 @@ public static class SessionGoalToolFailureTests
 
         public async IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            // Advance the model round after honoring cancellation.
             cancellationToken.ThrowIfCancellationRequested();
             await Task.Yield();
             Calls++;
@@ -166,6 +178,7 @@ public static class SessionGoalToolFailureTests
                 Assert.False(string.IsNullOrWhiteSpace(result.GetModelVisibleContent()));
             }
 
+            // Request each permitted next step after inspecting the preceding result.
             if (Calls <= 3)
             {
                 var nextTool = Calls switch { 1 => "failed_tool", 2 => "discover_target", _ => "inspect_target" };
@@ -173,6 +186,7 @@ public static class SessionGoalToolFailureTests
                 yield break;
             }
 
+            // Finish only after both alternative tools complete.
             Assert.Equal(4, Calls);
             yield return new ModelChunk { Text = "All requested work is complete.", FinishReason = ModelFinishReason.Stop };
         }
@@ -182,6 +196,7 @@ public static class SessionGoalToolFailureTests
     {
         internal AlternativeTool(string id)
         {
+            // Define a read-only alternative with no operational deadline.
             Definition = ToolDefinitionFactory.Create<DateTimeInput, string>(
                 id,
                 "Collect permitted evidence.",
@@ -215,15 +230,19 @@ public static class SessionGoalToolFailureTests
 
         public async IAsyncEnumerable<ModelChunk> StreamAsync(ModelStreamRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            // Advance the model round after honoring cancellation.
             cancellationToken.ThrowIfCancellationRequested();
             await Task.Yield();
             Calls++;
+
+            // Request the failing tool on the first round only.
             if (Calls == 1)
             {
                 yield return new ModelChunk { Output = new ToolRequestModelOutput("failed_tool", "{}"), FinishReason = ModelFinishReason.ToolCalls };
                 yield break;
             }
 
+            // Verify failure feedback before completing the recovered goal.
             Assert.Equal(2, Calls);
             Assert.Contains(request.Messages, message => message.Role == ModelMessageRole.Tool
                 && message.ToolName == "failed_tool"

@@ -76,7 +76,10 @@ public sealed record ActiveTurnCompactionPolicy
     /// <summary>Uses the selected profile's effective request reserve when one is available.</summary>
     public int ResolveOutputReserve(int? selectedProfileReserveTokens)
     {
+        // Validate policy bounds before selecting the reserve.
         Validate();
+
+        // Use the fallback only when no profile reserve is available.
         if (selectedProfileReserveTokens is null)
         {
             return OutputReserveTokens;
@@ -89,8 +92,11 @@ public sealed record ActiveTurnCompactionPolicy
     /// <summary>Resolves the per-request model-output ceiling within the profile reserve.</summary>
     public int ResolveModelOutputTokens(int profileOutputReserveTokens)
     {
+        // Validate both sources of the model output limit.
         Validate();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(profileOutputReserveTokens);
+
+        // Keep the model output within both policy and profile limits.
         var policyLimit = Math.Max(
             1,
             (int)((long)SummaryBudgetTokens * ModelOutputBudgetPercent / 100));
@@ -100,6 +106,7 @@ public sealed record ActiveTurnCompactionPolicy
     /// <summary>Validates every reliability bound and cross-bound relationship.</summary>
     public void Validate()
     {
+        // Validate pressure, output, and summary limits.
         ArgumentOutOfRangeException.ThrowIfLessThan(PressureTargetPercent, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(PressureTargetPercent, 95);
         ArgumentOutOfRangeException.ThrowIfNegative(OutputReserveTokens);
@@ -110,6 +117,8 @@ public sealed record ActiveTurnCompactionPolicy
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaximumRenderedSummaryCharacters, 262_144);
         ArgumentOutOfRangeException.ThrowIfLessThan(ModelOutputBudgetPercent, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ModelOutputBudgetPercent, 95);
+
+        // Validate savings, retention, and candidate source limits.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MinimumSavingsTokens);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MinimumSavingsTokens, 262_144);
         ArgumentOutOfRangeException.ThrowIfNegative(RecompactionGrowthPercent);
@@ -125,6 +134,8 @@ public sealed record ActiveTurnCompactionPolicy
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaximumSourceIdentifierCharacters, 16_384);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaximumSourcesPerGroup, 257);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaximumSourcesPerGroup, 1_024);
+
+        // Bound the objective and acceptance criteria sent to the model.
         ArgumentOutOfRangeException.ThrowIfLessThan(MaximumTaskObjectiveCharacters, 2);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaximumTaskObjectiveCharacters, 16_000);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumAcceptanceIntentItems);
@@ -135,12 +146,16 @@ public sealed record ActiveTurnCompactionPolicy
         ArgumentOutOfRangeException.ThrowIfGreaterThan(
             MaximumAcceptanceIntentTotalCharacters,
             16_000);
+
+        // Bound retries and failure backoff independently.
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumProviderRetries);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaximumProviderRetries, 3);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumProviderCalls);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaximumProviderCalls, 4);
         ArgumentOutOfRangeException.ThrowIfNegative(FailureBackoffRounds);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(FailureBackoffRounds, 16);
+
+        // Ensure the call budget can contain every permitted retry.
         if (MaximumProviderRetries + 1 > MaximumProviderCalls)
         {
             throw new ArgumentException("Provider retries exceed the active-turn compaction call budget.");
@@ -172,9 +187,12 @@ public static class ActiveTurnTaskContextProjector
         TaskSpecification task,
         ActiveTurnCompactionPolicy policy)
     {
+        // Validate inputs before bounding the task context.
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(policy);
         policy.Validate();
+
+        // Preserve required criteria first in their original order.
         var objective = BoundText(task.Intent, policy.MaximumTaskObjectiveCharacters);
         var ordered = task.AcceptanceCriteria
             .Select((criterion, index) => (criterion, index))
@@ -182,8 +200,11 @@ public static class ActiveTurnTaskContextProjector
             .ThenBy(item => item.index);
         var acceptance = new List<ActiveTurnAcceptanceIntent>();
         var remainingCharacters = policy.MaximumAcceptanceIntentTotalCharacters;
+
+        // Add criteria until count or character capacity is exhausted.
         foreach (var item in ordered)
         {
+            // Stop before a criterion would exceed the host bounds.
             if (acceptance.Count == policy.MaximumAcceptanceIntentItems
                 || remainingCharacters < 2)
             {
@@ -203,6 +224,7 @@ public static class ActiveTurnTaskContextProjector
             remainingCharacters -= bounded.Text.Length;
         }
 
+        // Retain truncation and omission facts with the bounded text.
         return new ActiveTurnTaskContext
         {
             Objective = objective.Text,
@@ -214,14 +236,19 @@ public static class ActiveTurnTaskContextProjector
 
     private static BoundedText BoundText(string value, int maximumCharacters)
     {
+        // Validate text and the minimum safe character allowance.
         ArgumentNullException.ThrowIfNull(value);
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumCharacters, 2);
+
+        // Keep text unchanged when it already fits.
         if (value.Length <= maximumCharacters)
         {
             return new BoundedText(value, false);
         }
 
         var length = maximumCharacters;
+
+        // Keep a surrogate pair intact at the cut boundary.
         if (char.IsHighSurrogate(value[length - 1])
             && length < value.Length
             && char.IsLowSurrogate(value[length]))
@@ -314,9 +341,12 @@ public static class ActiveTurnCompactionCutSelector
         int effectiveRetentionTargetTokens,
         bool retainRecentGroup = true)
     {
+        // Validate selection inputs before examining the group window.
         ArgumentNullException.ThrowIfNull(groups);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(effectiveRetentionTargetTokens);
+
+        // Keep the newest group when the caller requires raw retention.
         if (groups.Count == 0 || (retainRecentGroup && groups.Count < 2))
         {
             return [];
@@ -324,6 +354,8 @@ public static class ActiveTurnCompactionCutSelector
 
         var retainedStart = groups.Count;
         var retainedTokens = 0;
+
+        // Find the oldest group needed to meet the recent-token target.
         for (var index = groups.Count - 1;
             retainRecentGroup && index >= 0
                 && (retainedTokens < effectiveRetentionTargetTokens
@@ -334,11 +366,13 @@ public static class ActiveTurnCompactionCutSelector
             retainedStart = index;
         }
 
+        // Return no prefix when all groups must remain raw.
         if (retainedStart == 0)
         {
             return [];
         }
 
+        // Select only complete delivered groups within the source-count limit.
         return groups
             .Take(retainedStart)
             .TakeWhile(group => group.WasDeliveredVerbatim)
@@ -869,8 +903,11 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
         ActiveTurnCompactionRequest request,
         ActiveTurnCompactionCandidate candidate)
     {
+        // Validate required inputs before checking the candidate schema.
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(candidate);
+
+        // Reject missing summary fields or source coverage.
         if (request.EligiblePrefix is not { Count: > 0 } eligiblePrefix
             || candidate.CoveredGroupSequences is not { } coveredGroupSequences
             || candidate.SummaryText is not { } summaryText
@@ -883,10 +920,13 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
                 ["Candidate summary fields or the eligible source range are missing."]);
         }
 
+        // Compare the candidate version and new coverage with the request.
         var errors = new List<string>();
         var reason = ActiveTurnCompactionRejectionReason.None;
         var priorGroups = request.PriorSummary?.CoveredGroupSequences ?? [];
         var newGroupCount = coveredGroupSequences.Count - priorGroups.Count;
+
+        // Require the supported schema and a valid replacement boundary.
         if (candidate.SchemaVersion != 2
             || candidate.PriorSummaryVersion != (request.PriorSummary?.Version ?? 0)
             || newGroupCount is < 1
@@ -905,6 +945,8 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
             .. priorGroups,
             .. selectedGroups.Select(group => group.Sequence),
         ];
+
+        // Reject gaps or changes in the exact oldest-prefix coverage.
         if (!coveredGroupSequences.SequenceEqual(expectedGroups)
             || selectedGroups.Length == 0
             || candidate.ThroughGroupSequence != selectedGroups[^1].Sequence)
@@ -913,9 +955,12 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
             reason = ActiveTurnCompactionRejectionReason.Source;
         }
 
+        // Derive the file inventory from host-observed source groups.
         var expectedFiles = ActiveTurnFileListBuilder.Build(
             request.PriorSummary,
             selectedGroups);
+
+        // Reject file inventories that differ from the host projection.
         if (!filesRead.SequenceEqual(expectedFiles.FilesRead)
             || !filesChanged.SequenceEqual(expectedFiles.FilesChanged))
         {
@@ -925,11 +970,15 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
 
         // Redact recoverable content before validation instead of discarding a useful summary.
         string? sanitizedContent = null;
+
+        // Reject a summary that has no usable sanitized text.
         if (string.IsNullOrWhiteSpace(_sanitizer.Sanitize(summaryText)))
         {
             errors.Add("Candidate summary text is empty.");
             reason = ActiveTurnCompactionRejectionReason.Size;
         }
+
+        // Render and sanitize the complete replacement before policy checks.
         else
         {
             var content = ActiveTurnSummaryFormatter.Render(
@@ -939,6 +988,8 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
                 _prompts,
                 request.IncludeFileLists);
             sanitizedContent = _sanitizer.Sanitize(content);
+
+            // Reject markers that could promote summary text into authority.
             if (DisallowedSummaryMarkers.Any(marker =>
                 content.Contains(marker, StringComparison.OrdinalIgnoreCase)
                 || sanitizedContent.Contains(marker, StringComparison.OrdinalIgnoreCase)))
@@ -946,6 +997,8 @@ public sealed class ActiveTurnCompactionValidator : IActiveTurnCompactionValidat
                 errors.Add("Candidate summary contains a policy, permission, or instruction marker.");
                 reason = ActiveTurnCompactionRejectionReason.Authority;
             }
+
+            // Enforce the complete rendered character limit.
             else if (sanitizedContent.Length > _policy.MaximumRenderedSummaryCharacters)
             {
                 errors.Add("Candidate summary exceeds the rendered summary character bound.");
@@ -988,6 +1041,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
     public IActiveTurnCompactionCandidateAttempt PrepareCandidate(
         ActiveTurnCompactionRequest request)
     {
+        // Validate the request before choosing candidate authority.
         ArgumentNullException.ThrowIfNull(request);
 
         // Resolve candidate authority and enforce sensitivity, cost, and profile capacity before preparation.
@@ -999,6 +1053,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         using var promptScope = _prompts.BeginModelScope(profile.ProfileId);
         profile = profile with { ProviderInstructions = profile.ProviderInstructions?.Resolve(_prompts) };
         ValidateProfileCapacity(profile.ContextWindowTokens, profile.OutputReserveTokens);
+
+        // Enforce the selected profile's sensitive-input policy.
         if (containsSensitiveData
             && profile.SensitiveDataPolicy == ModelSensitiveDataPolicy.Prohibited)
         {
@@ -1006,6 +1062,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                 "The configured active-turn compaction profile prohibits sensitive candidate input.");
         }
 
+        // Reject candidate models above the request cost ceiling.
         if (request.SelectionConstraints.MaximumCombinedCostPerMillionTokens is { } maximumCost
             && profile.Cost is { } cost
             && (cost.AdmissionCombinedPerMillionTokens is not { } combinedCost || combinedCost > maximumCost))
@@ -1055,6 +1112,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                     : profile.MaximumOutputTokens,
                 AdmissionContextWindowTokens = profile.ContextWindowTokens,
             });
+
+        // Check the provider-prepared request against the profile capacity.
         if (prepared.WireEstimate is { } preparedEstimate
             && preparedEstimate.TotalCapacityTokens > profile.ContextWindowTokens)
         {
@@ -1073,6 +1132,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         string summaryPrompt,
         int modelOutputTokens)
     {
+        // Resolve the normal input allowance from profile and policy limits.
         var profileInputCapacity = checked(
             profile.ContextWindowTokens - modelOutputTokens);
         var maximumCandidateInputTokens = _policy.MaximumInputTokens == 0
@@ -1108,6 +1168,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                 WireEstimate = estimate,
             });
             estimate = prepared.WireEstimate ?? estimate;
+
+            // Reject an oversized first group before any provider request.
             if (groupCount == 1 && estimate.TotalCapacityTokens > profile.ContextWindowTokens)
             {
                 throw new ActiveTurnCompactionCapacityException(
@@ -1116,11 +1178,13 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                     + $"{profile.ContextWindowTokens - estimate.OutputReserveTokens} available with {estimate.OutputReserveTokens} output tokens reserved.");
             }
 
+            // Allow the first group to exceed the policy limit only within profile capacity.
             if (groupCount == 1 && estimate.WireInputTokens > maximumCandidateInputTokens)
             {
                 return input;
             }
 
+            // Retain the largest prepared prefix that fits both limits.
             if (estimate.WireInputTokens <= maximumCandidateInputTokens
                 && estimate.TotalCapacityTokens <= profile.ContextWindowTokens)
             {
@@ -1136,8 +1200,11 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         string summaryPrompt,
         string input)
     {
+        // Validate the prompt and serialized source input.
         ArgumentException.ThrowIfNullOrWhiteSpace(summaryPrompt);
         ArgumentException.ThrowIfNullOrWhiteSpace(input);
+
+        // Keep summary policy separate from untrusted source activity.
         return
         [
             new ModelMessage
@@ -1167,7 +1234,10 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
 
     private void ValidateRequestShape(ActiveTurnCompactionRequest request)
     {
+        // Require an eligible prefix before checking group bounds.
         ArgumentNullException.ThrowIfNull(request.EligiblePrefix);
+
+        // Require a nonempty prefix within the group-count limit.
         if (request.EligiblePrefix.Count == 0
             || request.EligiblePrefix.Count > _policy.MaximumSourceGroups)
         {
@@ -1176,8 +1246,11 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         }
 
         var totalMessages = 0;
+
+        // Check each group before counting its messages and sources.
         foreach (var group in request.EligiblePrefix)
         {
+            // Require bounded group fields and file inventories.
             if (group is null
                 || group.Messages is not { Count: > 0 } messages
                 || group.Sources is not { } sources
@@ -1192,6 +1265,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
             }
 
             totalMessages = checked(totalMessages + messages.Count);
+
+            // Enforce aggregate message limits and individual source lengths.
             if (totalMessages > _policy.MaximumCandidateMessages
                 || sources.Any(source => !IsBoundedSource(source))
                 || filesRead.Any(path => !IsBoundedPath(path))
@@ -1202,6 +1277,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
             }
         }
 
+        // Validate the retained summary's required fields and file paths.
         if (request.PriorSummary is { } prior
             && (string.IsNullOrWhiteSpace(prior.Content)
                 || prior.CoveredGroupSequences is null
@@ -1230,12 +1306,16 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
 
     private void ValidateTaskContext(ActiveTurnCompactionRequest request)
     {
+        // Validate required task fields before counting acceptance text.
         ArgumentException.ThrowIfNullOrWhiteSpace(request.TaskObjective);
         ArgumentNullException.ThrowIfNull(request.AcceptanceIntent);
         var totalAcceptanceCharacters = 0;
         var optionalCriterionSeen = false;
+
+        // Check each criterion's shape and required-first order.
         foreach (var intent in request.AcceptanceIntent)
         {
+            // Reject missing, oversized, or incorrectly ordered criteria.
             if (intent is null
                 || string.IsNullOrWhiteSpace(intent.Description)
                 || intent.Description.Length > _policy.MaximumAcceptanceIntentCharacters
@@ -1251,6 +1331,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                 totalAcceptanceCharacters + intent.Description.Length);
         }
 
+        // Enforce aggregate task-context limits after counting all criteria.
         if (request.TaskObjective.Length > _policy.MaximumTaskObjectiveCharacters
             || request.AcceptanceIntent.Count > _policy.MaximumAcceptanceIntentItems
             || totalAcceptanceCharacters > _policy.MaximumAcceptanceIntentTotalCharacters
@@ -1266,6 +1347,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         ActiveTurnCompactionRequest request,
         bool containsSensitiveData)
     {
+        // Use ordinary-profile facts when no separate summary profile is configured.
         if (request.CandidateProfile is not { } profile)
         {
             var maximumOutputTokens = request.ProfileMaximumOutputTokens > 0
@@ -1286,6 +1368,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                 request.ProviderInstructions);
         }
 
+        // Use the trusted summary profile's own capabilities and limits.
         var candidateMaximumOutputTokens = profile.MaximumOutputTokens > 0
             ? profile.MaximumOutputTokens
             : profile.OutputReserveTokens;
@@ -1315,6 +1398,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(contextWindowTokens);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(outputReserveTokens);
+
+        // Leave positive input capacity after the output reserve.
         if (outputReserveTokens >= contextWindowTokens)
         {
             throw new ArgumentException(
@@ -1327,8 +1412,11 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         int groupCount,
         int modelOutputTokens)
     {
+        // Validate the prefix size before projecting selected activity.
         ArgumentOutOfRangeException.ThrowIfLessThan(groupCount, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(groupCount, request.EligiblePrefix.Count);
+
+        // Serialize bounded task context and source activity as candidate input.
         var selectedGroups = ResolveSelectedGroups(request, groupCount);
         var files = ActiveTurnFileListBuilder.Build(request.PriorSummary, selectedGroups);
         var source = new
@@ -1378,6 +1466,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
             filesRead = files.FilesRead,
             filesChanged = files.FilesChanged,
         };
+
+        // Keep exact host-owned coverage beside the serialized model input.
         var envelope = new CandidateEnvelope(
             request.PriorSummary?.Version ?? 0,
             selectedGroups[^1].Sequence,
@@ -1395,12 +1485,15 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         ActiveTurnCompactionRequest request,
         int groupCount)
     {
+        // Use raw groups when the caller supplied no dependency-safe projection.
         if (!request.ProjectedEligiblePrefixes.TryGetValue(groupCount, out var projected))
         {
             return request.EligiblePrefix.Take(groupCount).ToArray();
         }
 
         var expectedSequences = request.EligiblePrefix.Take(groupCount).Select(group => group.Sequence);
+
+        // Require the projection to preserve the exact selected sequence.
         if (projected.Count != groupCount
             || !projected.Select(group => group.Sequence).SequenceEqual(expectedSequences))
         {
@@ -1469,25 +1562,32 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
         public async Task<ActiveTurnCandidateGeneration> ExecuteAsync(
             CancellationToken cancellationToken = default)
         {
+            // Collect text while retaining provider usage and completion state.
             var response = new StringBuilder();
             ModelFinishReason? finishReason = null;
+
+            // Consume the prepared request without accepting structured output.
             await foreach (var chunk in _model.StreamAsync(_request, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ObservedUsage = chunk.Usage ?? ObservedUsage;
                 finishReason = chunk.FinishReason ?? finishReason;
+
+                // Reject output that is not summary text.
                 if (chunk.Output is not null)
                 {
                     throw new MalformedModelOutputException(
                         "The active-turn compaction model returned an unsupported structured output kind.");
                 }
 
+                // Append only text supplied by this chunk.
                 if (chunk.Text is not null)
                 {
                     response.Append(chunk.Text);
                 }
             }
 
+            // Require normal completion before accepting the summary.
             if (finishReason is not null and not ModelFinishReason.Stop)
             {
                 throw new MalformedModelOutputException(
@@ -1496,6 +1596,8 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
 
             // Remove model-written file inventories before attaching the host-owned coverage and file lists.
             var summaryText = RemoveModelFileSections(response.ToString().Trim());
+
+            // Reject empty text after removing model-written file inventories.
             if (string.IsNullOrWhiteSpace(summaryText))
             {
                 throw new MalformedModelOutputException(
@@ -1518,19 +1620,26 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
 
         private static string RemoveModelFileSections(string summaryText)
         {
+            // Track retained text ranges while scanning Markdown sections.
             var content = new StringBuilder(summaryText.Length);
             var copyStart = 0;
             var lineStart = 0;
             var removingFileSection = false;
+
+            // Find file-list sections without changing other summary text.
             while (lineStart < summaryText.Length)
             {
                 var lineEnd = summaryText.IndexOf('\n', lineStart);
+
+                // Treat the final unterminated line as a complete line.
                 if (lineEnd < 0)
                 {
                     lineEnd = summaryText.Length;
                 }
 
                 var line = summaryText.AsSpan(lineStart, lineEnd - lineStart);
+
+                // Change retained ranges only at Markdown headings.
                 if (IsMarkdownHeading(line, out var heading))
                 {
                     var startsFileSection = heading.Equals(
@@ -1539,11 +1648,15 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                         || heading.Equals(
                             "Files changed",
                             StringComparison.OrdinalIgnoreCase);
+
+                    // Copy text before the first file-list heading.
                     if (startsFileSection && !removingFileSection)
                     {
                         content.Append(summaryText.AsSpan(copyStart, lineStart - copyStart));
                         removingFileSection = true;
                     }
+
+                    // Resume retained text at the next non-file heading.
                     else if (!startsFileSection && removingFileSection)
                     {
                         copyStart = lineStart;
@@ -1554,6 +1667,7 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
                 lineStart = lineEnd + 1;
             }
 
+            // Copy the final range unless it belongs to a file-list section.
             if (!removingFileSection)
             {
                 content.Append(summaryText.AsSpan(copyStart));
@@ -1566,13 +1680,17 @@ public sealed class ModelActiveTurnCompactionCandidateProvider : IActiveTurnComp
             ReadOnlySpan<char> line,
             out ReadOnlySpan<char> heading)
         {
+            // Normalize heading edges before counting its markers.
             line = line.Trim();
             var headingEnd = 0;
+
+            // Count the heading markers before checking Markdown spacing.
             while (headingEnd < line.Length && line[headingEnd] == '#')
             {
                 headingEnd++;
             }
 
+            // Require a supported heading level followed by whitespace.
             if (headingEnd is < 1 or > 6
                 || headingEnd == line.Length
                 || !char.IsWhiteSpace(line[headingEnd]))
@@ -1605,11 +1723,14 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
         IPromptLoader prompts,
         TimeProvider? timeProvider = null)
     {
+        // Validate compaction services and policy before retaining them.
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(prompts);
         policy.Validate();
+
+        // Retain the shared services and operation clock.
         _provider = provider;
         _validator = validator;
         _policy = policy;
@@ -1622,6 +1743,7 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
         IActiveTurnCompactionAttemptObserver attemptObserver,
         CancellationToken cancellationToken = default)
     {
+        // Validate the operation and start request telemetry.
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(attemptObserver);
         var startedAt = _timeProvider.GetTimestamp();
@@ -1640,6 +1762,8 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
         {
             cancellationToken.ThrowIfCancellationRequested();
             IActiveTurnCompactionCandidateAttempt candidateAttempt;
+
+            // Prepare the exact attempt and preserve history on preflight failure.
             try
             {
                 candidateAttempt = _provider.PrepareCandidate(request);
@@ -1671,6 +1795,8 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
 
             var attempt = calls + 1;
             var invocationId = Guid.NewGuid();
+
+            // Require host admission before consuming a provider call.
             if (!await attemptObserver.TryBeforeProviderCallAsync(
                 request,
                 attempt,
@@ -1692,6 +1818,8 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
             var attemptStartedAt = _timeProvider.GetTimestamp();
             var attemptOutcome = ActiveTurnCompactionAttemptOutcome.Failed;
             ModelUsage? attemptUsage = null;
+
+            // Run the admitted request under the bounded retry policy.
             try
             {
                 generation = await candidateAttempt.ExecuteAsync(cancellationToken);
@@ -1726,6 +1854,8 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
                     calls,
                     startedAt);
             }
+
+            // Report terminal usage even after retry, cancellation, or failure.
             finally
             {
                 attemptUsage = candidateAttempt.ObservedUsage ?? attemptUsage;
@@ -1742,6 +1872,8 @@ public sealed class ActiveTurnCompactor : IActiveTurnCompactor
 
         // Reject untrusted candidate content before constructing any replacement summary.
         var validation = _validator.Validate(request, generation.Candidate);
+
+        // Return validation failure without creating replacement state.
         if (!validation.IsValid || validation.SanitizedContent is not { } content)
         {
             activity?.SetTag("threadsmith.active_turn.outcome", "validation_rejected");
@@ -1813,9 +1945,12 @@ public static class ActiveTurnSummaryFormatter
     /// <summary>Creates one historical assistant message without changing system or current-user messages.</summary>
     public static ModelMessage CreateMessage(int version, string content, IPromptLoader prompts)
     {
+        // Validate the summary identity and rendering inputs.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(version);
         ArgumentException.ThrowIfNullOrWhiteSpace(content);
         ArgumentNullException.ThrowIfNull(prompts);
+
+        // Wrap the summary as historical assistant notes, not host instructions.
         return new ModelMessage
         {
             Role = ModelMessageRole.Assistant,
@@ -1844,15 +1979,19 @@ public static class ActiveTurnSummaryFormatter
         IPromptLoader prompts,
         bool includeFileLists = true)
     {
+        // Validate the summary and host file inventories before rendering.
         ArgumentException.ThrowIfNullOrWhiteSpace(summaryText);
         ArgumentNullException.ThrowIfNull(filesRead);
         ArgumentNullException.ThrowIfNull(filesChanged);
         ArgumentNullException.ThrowIfNull(prompts);
+
+        // Preserve text-only summaries when file inventories are disabled.
         if (!includeFileLists)
         {
             return summaryText.Trim();
         }
 
+        // Append host-owned file inventories using platform line endings.
         var fileLists = PromptAssetRenderer.RenderWithPlatformLineEndings(
             prompts,
             PromptFileNames.ContextActiveTurnSummaryHostFileLists,
@@ -1866,6 +2005,7 @@ public static class ActiveTurnSummaryFormatter
 
     private static string RenderFileList(IReadOnlyList<string> paths)
     {
+        // Render an explicit empty-list receipt when no paths were observed.
         if (paths.Count == 0)
         {
             return "- None.";
@@ -1888,9 +2028,12 @@ internal static class ActiveTurnFileListBuilder
         ActiveTurnCompactionSummary? priorSummary,
         IReadOnlyList<ActiveTurnContinuationGroup> groups)
     {
+        // Initialize cumulative inventories from the validated group input.
         ArgumentNullException.ThrowIfNull(groups);
         var filesRead = new List<string>();
         var filesChanged = new List<string>();
+
+        // Preserve prior paths before adding newly observed paths.
         AddDistinct(priorSummary?.FilesRead ?? [], filesRead);
         AddDistinct(priorSummary?.FilesChanged ?? [], filesChanged);
         AddDistinct(groups.SelectMany(group => group.FilesRead), filesRead);
@@ -1902,9 +2045,13 @@ internal static class ActiveTurnFileListBuilder
         IEnumerable<string> source,
         ICollection<string> destination)
     {
+        // Seed identity checks from paths already retained in the destination.
         var seen = destination.ToHashSet(StringComparer.Ordinal);
+
+        // Preserve first-seen order while adding new nonempty paths.
         foreach (var value in source)
         {
+            // Add each usable path only once.
             if (!string.IsNullOrWhiteSpace(value) && seen.Add(value))
             {
                 destination.Add(value);

@@ -36,6 +36,8 @@ public static class ContextUsageProjectionTests
         Assert.Null(pending.ObservedInputTokens);
         Assert.Equal(40, frozen.ObservedInputTokens);
         Assert.Equal(30, projection.GetRequestStatus(session, child.RunId)?.ContextUsage?.ObservedInputTokens);
+
+        // Complete the current request and check cumulative accounting.
         projection.Observe(session, next, new ModelUsage(50, 3));
         var completed = Assert.IsType<AgentRequestStatus>(projection.GetRequestStatus(session));
         Assert.Equal(50, completed.ContextUsage?.ObservedInputTokens);
@@ -133,6 +135,7 @@ public static class ContextUsageProjectionTests
 
     private static AgentRequestStatus Status(ModelRequestUsageId id)
     {
+        // Build request detail with the same complete usage identity.
         return new(null, ReasoningLevel.Low, 100, 1000, 1)
         {
             ContextUsage = new ContextUsageSnapshot

@@ -40,6 +40,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(promptLoader);
+
+        // Resolve host limits before declaring the tool contract.
         _options = (options ?? new CodeExploreOptions()).Resolve();
         var definition = ToolDefinitionFactory.Create<CodeExploreInput, CodeExploreResult>(
             "code_explore",
@@ -55,6 +57,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             RequiresWorkspace = false,
             PreferStrictArguments = true,
         };
+
+        // Add argument guidance and retain execution services.
         Definition = ToolDefinitionFactory.WithPropertyDescriptions(
             definition,
             ("query", QueryArgumentDescription),
@@ -87,6 +91,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         ValidateRequest(request);
         _ = ToolPathRules.NormalizeAndValidate(".", context.Invocation);
         var effectiveInput = ApplyModelBudget(request, context.Invocation, out var budgetSource);
+
+        // Return availability guidance when no workspace is open.
         if (context.Invocation.WorkspaceId is not { } workspaceId)
         {
             var unavailable = RetainRequestedIntent(CreateNoWorkspaceResult(effectiveInput), effectiveInput);
@@ -95,6 +101,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return new(unavailable, [new ToolProvenanceSource("repository", context.Invocation.RepositoryPath)], IsTruncated(unavailable));
         }
 
+        // Read semantic evidence through the invocation-scoped source policy.
         var sourceReader = new PolicyCodeExploreSourceReader(context, _processManager, _options);
         var result = await _service.QueryCodeExploreAsync(
             workspaceId,
@@ -133,6 +140,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     /// <summary>Retains explicit request intent when a service result does not carry it.</summary>
     internal static CodeExploreResult RetainRequestedIntent(CodeExploreResult result, CodeExploreRequest request)
     {
+        // Carry explicit mode and artifact intent into the service result.
         return result with
         {
             RequestedMode = (request.Mode is CodeExploreMode.Impact or CodeExploreMode.Flow
@@ -155,6 +163,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         // Keep producer recovery intact. New recovery keeps removed-section priority without widening ranges.
         var existingTargets = result.ContinuationTargets;
         var targets = new List<CodeExploreContinuationTarget>();
+
+        // Recover removed source without duplicate coverage.
         foreach (var section in removedSections.Where(HasRecoverableSource))
         {
             var target = CreateTrimmedSectionContinuation(section, result.WorkspaceGeneration, reason);
@@ -179,31 +189,39 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             // Visit interval boundaries, not source lines. Long arithmetic protects the final-line sentinel.
             var nextLine = (long)section.Source.Range.StartLine;
             var endLine = section.Source.Range.EndLine;
+
+            // Merge ordered coverage intervals to recover only the omitted gaps.
             foreach (var interval in covered.Where(interval => interval.Start > 0 && interval.End >= interval.Start)
                 .OrderBy(interval => interval.Start).ThenBy(interval => interval.End).ToArray())
             {
+                // Skip intervals before the remaining source.
                 if (interval.End < nextLine)
                 {
                     continue;
                 }
 
+                // Stop at coverage beyond this section.
                 if (interval.Start > endLine)
                 {
                     break;
                 }
 
+                // Recover the gap before this interval.
                 if (interval.Start > nextLine)
                 {
                     targets.Add(target with { StartLine = (int)nextLine, EndLine = interval.Start - 1 });
                 }
 
                 nextLine = Math.Max(nextLine, (long)interval.End + 1);
+
+                // Stop when the section is fully covered.
                 if (nextLine > endLine)
                 {
                     break;
                 }
             }
 
+            // Recover source after the last covered interval.
             if (nextLine <= endLine)
             {
                 targets.Add(target with { StartLine = (int)nextLine });
@@ -226,6 +244,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     protected override void ValidateInput(CodeExploreInput input)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(input.Query);
+
+        // Reject queries above the host character limit.
         if (input.Query.Length > _options.MaximumQueryCharacters)
         {
             throw new ToolArgumentValidationException("query exceeds the configured character limit.");
@@ -257,16 +277,20 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private CodeExploreRequest CreateRequest(CodeExploreInput input)
     {
+        // Resolve the file hint before recognizing continuation queries.
         var limits = _options.Limits;
         var maximumFiles = input.MaxFiles <= 0
             ? limits.MaximumFiles
             : Math.Min(input.MaxFiles, limits.MaximumFiles);
+
+        // Restore a valid continuation request.
         if (CodeExploreContinuationCursor.TryCreateRequest(input.Query, limits, maximumFiles, out var continuationRequest, _options)
             && continuationRequest is not null)
         {
             return continuationRequest with { UseAdaptiveDefaults = !continuationRequest.IsSourceContinuation };
         }
 
+        // Derive ordinary request intent without adding semantic anchors.
         return new CodeExploreRequest
         {
             Query = input.Query,
@@ -278,6 +302,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private static CodeExploreMode DeriveMode(string query)
     {
+        // Map relationship intent to the exploration mode.
         return CodeExploreQueryIntentPolicy.Analyze(query).Intent switch
         {
             CodeExploreRelationshipIntent.Impact => CodeExploreMode.Impact,
@@ -290,37 +315,48 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Query);
         ArgumentNullException.ThrowIfNull(request.Limits);
+
+        // Reject queries above the host character limit.
         if (request.Query.Length > _options.MaximumQueryCharacters)
         {
             throw new ToolArgumentValidationException("query exceeds the configured character limit.");
         }
 
+        // Reject unknown exploration modes.
         if (!Enum.IsDefined(request.Mode))
         {
             throw new ToolArgumentValidationException("code exploration mode is not supported.");
         }
 
+        // Reject unknown artifact modes.
         if (!Enum.IsDefined(request.AssociatedArtifacts))
         {
             throw new ToolArgumentValidationException("associated artifact mode is not supported.");
         }
 
+        // Check aggregate limits before validating individual anchors.
         ValidateLimits(request.Limits);
         var anchorCount = request.ExactSymbolAnchors.Count + request.SymbolIds.Count + request.PathAnchors.Count;
+
+        // Enforce the combined anchor limit.
         if (anchorCount > request.Limits.MaximumAnchors)
         {
             throw new ToolArgumentValidationException("the request contains more exact anchors than maximumAnchors.");
         }
 
+        // Bound exact semantic anchors independently of paths.
         foreach (var anchor in request.ExactSymbolAnchors.Concat(request.SymbolIds))
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(anchor);
+
+            // Keep symbol anchors within the host character limit.
             if (anchor.Length > _options.MaximumAnchorCharacters)
             {
                 throw new ToolArgumentValidationException("symbol anchors exceed the configured character limit.");
             }
         }
 
+        // Validate source ranges and replay identity fences.
         foreach (var anchor in request.PathAnchors)
         {
             ArgumentNullException.ThrowIfNull(anchor);
@@ -328,6 +364,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             var invalidSelectionMode = !Enum.IsDefined(anchor.SelectionMode);
             var missingRequiredLine = RequiresLine(anchor.SelectionMode) && anchor.Line is null;
             var missingRequiredEndLine = anchor.SelectionMode == CodeExplorePathSelectionMode.ExactLineRange && anchor.EndLine is null;
+
+            // Reject invalid paths and ranges for this mode.
             if (anchor.Path.Length > _options.MaximumPathCharacters
                 || anchor.Line is <= 0
                 || anchor.EndLine is <= 0
@@ -339,26 +377,32 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 throw new ToolArgumentValidationException("path anchors must be bounded and use valid positive one-based line ranges for their selection mode.");
             }
 
+            // Require a valid source replay generation.
             if (anchor.ExpectedWorkspaceGeneration is < 0)
             {
                 throw new ToolArgumentValidationException("expectedWorkspaceGeneration must be non-negative.");
             }
 
+            // Require a valid source replay digest.
             if (anchor.ExpectedFileSha256 is { } expectedFileSha256 && !IsSha256Hex(expectedFileSha256))
             {
                 throw new ToolArgumentValidationException("expectedFileSha256 must be a 64-character lowercase or uppercase SHA-256 hex digest.");
             }
         }
 
+        // Apply artifact-specific count and range constraints.
         if (request.AssociatedArtifactPathAnchors.Count > request.Limits.MaximumAssociatedArtifactCandidates)
         {
             throw new ToolArgumentValidationException("associated artifact path anchor count must not exceed maximumAssociatedArtifactCandidates.");
         }
 
+        // Validate each artifact path and replay limit.
         foreach (var anchor in request.AssociatedArtifactPathAnchors)
         {
             ArgumentNullException.ThrowIfNull(anchor);
             ArgumentException.ThrowIfNullOrWhiteSpace(anchor.Path);
+
+            // Reject invalid artifact paths and line ranges.
             if (anchor.Path.Length > _options.MaximumPathCharacters
                 || anchor.Line is <= 0
                 || anchor.EndLine is <= 0
@@ -368,11 +412,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 throw new ToolArgumentValidationException("associated artifact path anchors must be bounded and use valid positive one-based line ranges.");
             }
 
+            // Require a valid artifact replay generation.
             if (anchor.ExpectedWorkspaceGeneration is < 0)
             {
                 throw new ToolArgumentValidationException("associated artifact expectedWorkspaceGeneration must be non-negative.");
             }
 
+            // Require a valid artifact replay digest.
             if (anchor.ExpectedFileSha256 is { } expectedFileSha256 && !IsSha256Hex(expectedFileSha256))
             {
                 throw new ToolArgumentValidationException("associated artifact expectedFileSha256 must be a 64-character lowercase or uppercase SHA-256 hex digest.");
@@ -382,6 +428,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private CodeExploreResult CreateNoWorkspaceResult(CodeExploreRequest input)
     {
+        // Explain unavailable semantics without claiming complete coverage.
         var reason = _prompts.Get(PromptFileNames.ToolCodeExploreAvailabilityNoWorkspace);
         var action = new CodeExploreNextActionHint(
             CodeExploreNextActionKind.OpenWorkspace,
@@ -400,6 +447,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             false,
             true,
             [reason]);
+
+        // Retain requested limits in the unknown-repository budget.
         var scale = new CodeExploreRepositoryScale(
             CodeExploreRepositoryScaleTier.Unknown,
             0,
@@ -420,6 +469,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             1,
             CodeExplorePresentationVerbosity.Compact,
             "no workspace; request source limits retained");
+
+        // Provide a next action with the unavailable result.
         var presentation = new CodeExplorePresentation(
             _prompts.Render(
                 PromptFileNames.ToolCodeExploreGuidanceSummaryAvailability,
@@ -453,6 +504,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private static void ValidateLimits(CodeExploreLimits limits)
     {
+        // Reject negative caps before semantic work starts.
         if (limits.MaximumAnchors < 0
             || limits.MaximumAlternatives < 0
             || limits.MaximumFiles < 0
@@ -483,11 +535,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out string? budgetSource)
     {
         budgetSource = null;
+
+        // Keep request limits when no model input budget is available.
         if (context.ModelEffectiveInputBudgetTokens is not { } effectiveInputTokens || effectiveInputTokens <= 0)
         {
             return input;
         }
 
+        // Clamp source allowances to the selected model input budget.
         var modelSourceCharacters = (int)Math.Clamp(
             (long)effectiveInputTokens * 3,
             1,
@@ -498,12 +553,15 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         var maximumPerFileSourceCharacters = Math.Min(
             input.Limits.MaximumPerFileSourceCharacters,
             maximumSourceCharacters);
+
+        // Keep the request when its source limits fit.
         if (maximumSourceCharacters == input.Limits.MaximumSourceCharacters
             && maximumPerFileSourceCharacters == input.Limits.MaximumPerFileSourceCharacters)
         {
             return input;
         }
 
+        // Record the model clamp and return reduced limits.
         budgetSource = "request source limits clamped by the selected model effective input budget "
             + $"({effectiveInputTokens} tokens after output reserve "
             + $"{context.ModelRequestOutputReserveTokens ?? 0} tokens; 3 source characters per token ceiling).";
@@ -522,11 +580,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         string? budgetSource)
     {
+        // Keep metadata when no model clamp was needed.
         if (budgetSource is null)
         {
             return result;
         }
 
+        // Add the model limit to both budget descriptions.
         return result with
         {
             Allocation = result.Allocation is null
@@ -542,7 +602,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         ToolInvocationContext context)
     {
+        // Apply adaptive display limits before serialized fitting.
         var markdownMaximumBytes = _options.MaximumMarkdownBytes;
+
+        // Apply the repository tier display limit.
         if (_options.AdaptiveSizingEnabled && markdownMaximumBytes != int.MaxValue
             && result.AdaptiveBudget?.AdaptiveDefaultsApplied == true
             && _options.GetTier(result.AdaptiveBudget.RepositoryScale.Tier) is { } tier)
@@ -550,6 +613,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             markdownMaximumBytes = Math.Min(markdownMaximumBytes, tier.MaximumMarkdownBytes);
         }
 
+        // Store display limits and bound the summary.
         result = result with
         {
             EffectiveMaximumMarkdownBytes = markdownMaximumBytes,
@@ -558,6 +622,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 ModelSummary = presentation.ModelSummary[..Math.Min(presentation.ModelSummary.Length, _options.MaximumPresentationSummaryCharacters)],
             },
         };
+
+        // Keep the result when no serialized byte limit applies.
         if (CodeExploreModelBudget.GetMaximumResultBytes(context, _options.MaximumResultBytes) is not { } maximumSerializedBytes)
         {
             return result;
@@ -576,6 +642,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumSerializedBytes);
 
         var measuredBytes = GetSerializedByteCount(result);
+
+        // Keep the complete result when it fits.
         if (measuredBytes <= maximumSerializedBytes)
         {
             return result;
@@ -585,6 +653,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         var measuredResult = result;
         bool FitsBudget(CodeExploreResult candidate)
         {
+            // Measure only a changed result instance.
             if (!ReferenceEquals(candidate, measuredResult))
             {
                 measuredBytes = GetSerializedByteCount(candidate);
@@ -611,6 +680,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         var sourceRetentionCandidate = bounded;
         bounded = TrimFileSections(bounded, prioritizedSections, fits, prompts);
         bounded = TrimContinuationTargets(bounded, fits);
+
+        // Return when optional reductions meet the byte limit.
         if (fits(bounded))
         {
             return bounded;
@@ -636,6 +707,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             bounded = TrimContinuationTargets(bounded, fits);
         }
 
+        // Report requested evidence that the byte limit removed.
         if (HasRequestedIntent(bounded))
         {
             bounded = MarkResultBound(bounded with
@@ -644,6 +716,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             });
         }
 
+        // Return when requested evidence reductions are sufficient.
         if (fits(bounded))
         {
             return bounded;
@@ -704,17 +777,22 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             },
         };
         minimal = RetainRequestedRecovery(minimal, bounded, options);
+
+        // Keep minimal evidence with recovery when it fits.
         if (GetSerializedByteCount(minimal) <= maximumSerializedBytes)
         {
             return minimal;
         }
 
+        // Release the final source retry before the terminal fallback.
         var minimalWithoutContinuation = minimal with
         {
             ContinuationTargets = [],
             OmittedSourceContinuationCount = minimal.OmittedSourceContinuationCount
                 + CountSourceContinuationTargets(minimal.ContinuationTargets),
         };
+
+        // Keep the minimal result when the final retry was too large.
         if (GetSerializedByteCount(minimalWithoutContinuation) <= maximumSerializedBytes)
         {
             return minimalWithoutContinuation;
@@ -726,6 +804,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     private static IReadOnlyList<CodeExploreFileSection> PrioritizeFileSectionsForModelBudget(
         CodeExploreResult result)
     {
+        // Index candidate and file ranks using host path semantics.
         var pathComparer = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
@@ -742,6 +821,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 group => group.Key,
                 group => group.Min(summary => summary.Rank),
                 pathComparer);
+
+        // Retain source first, then preserve semantic rank and input order.
         return result.FileSections
             .Select((section, index) => new
             {
@@ -765,11 +846,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Skip reductions when no evidence needs protection or output fits.
         if ((result.FileSections.Count == 0 && !HasRequestedIntent(result)) || fits(result))
         {
             return result;
         }
 
+        // Remove optional envelope metadata before dropping source.
         result = MarkResultBound(result with
         {
             QueryInterpretation = null,
@@ -782,11 +865,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 ? null
                 : result.Availability,
         });
+
+        // Keep remaining metadata when this reduction is sufficient.
         if (fits(result))
         {
             return result;
         }
 
+        // Remove remaining optional relationship and anchor metadata.
         return MarkResultBound(
             result with
             {
@@ -801,6 +887,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         bool symbolResolutionComplete = true)
     {
+        // Mark output and coverage incomplete while preserving prior omissions.
         return result with
         {
             Omissions = AddResultBoundOmission(result.Omissions),
@@ -819,6 +906,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         int maximumSerializedBytes,
         CodeExploreOptions options)
     {
+        // Build a minimal incomplete envelope with the original intent.
         var terminal = new CodeExploreResult(
             result.WorkspaceGeneration,
             result.Confidence,
@@ -839,21 +927,29 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             OmittedSourceContinuationCount = result.OmittedSourceContinuationCount
                 + CountSourceContinuationTargets(result.ContinuationTargets),
         };
+
+        // Keep one requested retry when it fits the terminal envelope.
         var withRecovery = RetainRequestedRecovery(terminal, result, options);
+
+        // Return requested recovery only when its serialized envelope fits.
         if (GetSerializedByteCount(withRecovery) <= maximumSerializedBytes)
         {
             return withRecovery;
         }
 
+        // Keep the terminal envelope without recovery when it fits.
         if (GetSerializedByteCount(terminal) <= maximumSerializedBytes)
         {
             return terminal;
         }
 
+        // Remove optional omission text as the last reduction.
         terminal = terminal with
         {
             Omissions = HasRequestedIntent(result) ? [RequestedEvidenceBoundOmission] : [],
         };
+
+        // Return the final envelope only when it fits.
         if (GetSerializedByteCount(terminal) <= maximumSerializedBytes)
         {
             return terminal;
@@ -867,30 +963,43 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Reduce optional presentation fields until the result fits.
         var presentation = result.Presentation;
+
+        // Remove optional presentation fields in priority order.
         while (presentation is not null && !fits(result))
         {
+            // Remove summary text before structured guidance.
             if (!string.IsNullOrWhiteSpace(presentation.ModelSummary))
             {
                 presentation = presentation with { ModelSummary = string.Empty };
             }
+
+            // Reduce omitted-target details next.
             else if (presentation.NotShownTargets.Count > 0)
             {
                 presentation = presentation with { NotShownTargets = TakeHalf(presentation.NotShownTargets) };
             }
+
+            // Reduce source guarantees after target details.
             else if (presentation.SourceGuarantees.Count > 0)
             {
                 presentation = presentation with { SourceGuarantees = TakeHalf(presentation.SourceGuarantees) };
             }
+
+            // Reduce next-action guidance after source guarantees.
             else if (presentation.NextActions.Count > 0)
             {
                 presentation = presentation with { NextActions = TakeHalf(presentation.NextActions) };
             }
+
+            // Remove the empty presentation envelope last.
             else
             {
                 presentation = null;
             }
 
+            // Store the reduced presentation and report incomplete output.
             result = result with
             {
                 Presentation = presentation,
@@ -910,7 +1019,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Reduce relevance summaries and record incomplete output.
         var fileRelevance = result.FileRelevance;
+
+        // Reduce file relevance rows until the result fits.
         while (fileRelevance is { Count: > 0 } && !fits(result))
         {
             fileRelevance = TakeHalf(fileRelevance);
@@ -933,7 +1045,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Reduce summaries without claiming complete discovery.
         var summaries = result.CandidateSummaries;
+
+        // Reduce candidate summaries until the result fits.
         while (summaries is { Count: > 0 } && !fits(result))
         {
             summaries = summaries.Take(summaries.Count / 2).ToArray();
@@ -963,6 +1078,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     {
         var blastRadius = result.BlastRadius;
         var minimumItems = preserveRequestedEvidence && result.RequestedMode == CodeExploreMode.Impact ? 1 : 0;
+
+        // Reduce impact rows while protecting requested evidence.
         while (blastRadius is not null && blastRadius.Items.Count > minimumItems && !fits(result))
         {
             // Retain a small requested relationship instead of an oversized first row.
@@ -1013,6 +1130,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         bool preserveRequestedEvidence = true)
     {
         var flow = result.Flow;
+
+        // Keep a compact proven flow when the request requires it.
         if (preserveRequestedEvidence && result.RequestedMode == CodeExploreMode.Flow && flow is not null)
         {
             return fits(result) ? result : MarkResultBound(result with { Flow = CompactRequestedFlow(flow) });
@@ -1069,6 +1188,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 .Where(target => IsReplayableContinuation(CodeExploreContinuationCursor.CreateImpact(target, options), options))
                 .OrderBy(target => JsonSerializer.SerializeToUtf8Bytes(target).Length)
                 .Take(1).ToArray();
+
+            // Retain one replayable impact target when available.
             if (targets.Length > 0)
             {
                 return result with
@@ -1087,6 +1208,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         if (IsArtifactEvidenceRequested(recovery) && recovery.ArtifactCoverage is { } coverage)
         {
             var targets = SelectArtifactRecoveryTargets(coverage, options);
+
+            // Retain one replayable artifact target when available.
             if (targets.Length > 0)
             {
                 return result with
@@ -1168,6 +1291,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Place source retries first before reducing recovery metadata.
         if (result.ContinuationTargets.Count > 1 && !fits(result))
         {
             result = result with
@@ -1178,7 +1302,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             };
         }
 
+        // Preserve a source retry unless requested evidence needs the space.
         var minimumTargets = HasRequestedIntent(result) ? 0 : 1;
+
+        // Reduce retries while preserving the required minimum.
         while (result.ContinuationTargets.Count > minimumTargets && !fits(result))
         {
             var retainedTargets = result.ContinuationTargets
@@ -1205,13 +1332,16 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     private static IEnumerable<ToolProvenanceSource> CreateAssociatedArtifactProvenanceSources(
         IReadOnlyList<CodeExploreAssociatedArtifact>? artifacts)
     {
+        // Stop when no artifact collection is available.
         if (artifacts is null)
         {
             yield break;
         }
 
+        // Attribute only returned file-backed artifact content.
         foreach (var artifact in artifacts)
         {
+            // Skip artifacts without returned file-backed content.
             if (artifact is not { Content: { } content, FilePath: { } filePath })
             {
                 continue;
@@ -1265,6 +1395,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             artifacts = result.AssociatedArtifacts;
         }
 
+        // Reduce artifact content before removing whole entries.
         while (artifacts is { Count: > 0 }
             && artifacts.Any(artifact => artifact.Content is not null)
             && !fits(result))
@@ -1317,12 +1448,16 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
     {
         // Retain a smaller requested item and recovery for each removed entry.
         var artifacts = result.AssociatedArtifacts;
+
+        // Reduce artifact entries while protecting the required minimum.
         while (artifacts is not null && artifacts.Count > minimumItems && !fits(result))
         {
             var retainedCount = Math.Max(minimumItems, artifacts.Count / 2);
             CodeExploreAssociatedArtifact[] orderedArtifacts = IsArtifactEvidenceRequested(result)
                 ? [.. artifacts.OrderBy(artifact => JsonSerializer.SerializeToUtf8Bytes(artifact).Length)]
                 : [.. artifacts];
+
+            // Keep a replay target for each removed artifact.
             foreach (var artifact in orderedArtifacts.Skip(retainedCount))
             {
                 AddTrimmedArtifactContentContinuation(
@@ -1355,11 +1490,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         long workspaceGeneration,
         IPromptLoader prompts)
     {
+        // Keep metadata-only artifacts unchanged.
         if (artifact.Content is null)
         {
             return artifact;
         }
 
+        // Keep recovery before removing returned artifact content.
         AddTrimmedArtifactContentContinuation(
             continuationTargets,
             artifact,
@@ -1378,6 +1515,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         long workspaceGeneration,
         IPromptLoader prompts)
     {
+        // Skip artifacts that have no file path for replay.
         if (artifact.FilePath is not { } filePath)
         {
             return;
@@ -1390,6 +1528,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return;
         }
 
+        // Preserve source identity and origin in the recovery target.
         var content = artifact.Content;
         var target = new CodeExploreArtifactContinuationTarget(
             filePath,
@@ -1403,6 +1542,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             OriginFilePath = artifact.OriginFilePath,
             OriginRange = artifact.OriginRange,
         };
+
+        // Add only recovery targets not already retained.
         if (!continuationTargets.Any(existing => IsSameArtifactContinuation(existing, target)))
         {
             continuationTargets.Add(target);
@@ -1416,11 +1557,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         bool fileLimitReached,
         bool characterLimitReached)
     {
+        // Keep absent artifact coverage absent.
         if (coverage is null)
         {
             return null;
         }
 
+        // Recompute visible counts while preserving candidate coverage.
         var incompleteReturned = artifacts.Count(IsIncompleteAssociatedArtifact);
         return coverage with
         {
@@ -1441,6 +1584,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private static bool IsIncompleteAssociatedArtifact(CodeExploreAssociatedArtifact artifact)
     {
+        // Judge logical artifacts by their reported omissions only.
         if (artifact.FilePath is null && artifact.LogicalName is not null)
         {
             return artifact.Omissions.Count > 0;
@@ -1466,7 +1610,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Reduce back-references and align deduplication counts.
         var backReferences = result.BackReferences;
+
+        // Reduce back-reference rows until the result fits.
         while (backReferences is { Count: > 0 } && !fits(result))
         {
             backReferences = backReferences.Take(backReferences.Count / 2).ToArray();
@@ -1492,7 +1639,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Reduce emission bookkeeping and record incomplete output.
         var emissions = result.Emissions;
+
+        // Reduce emission records until the result fits.
         while (emissions is { Count: > 0 } && !fits(result))
         {
             emissions = emissions.Take(emissions.Count / 2).ToArray();
@@ -1515,12 +1665,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreResult result,
         Predicate<CodeExploreResult> fits)
     {
+        // Keep alternatives when no reduction is needed or possible.
         if (fits(result)
             || !result.ResolvedAnchors.Any(anchor => anchor.Alternatives.Count > 0))
         {
             return result;
         }
 
+        // Remove alternatives and mark symbol resolution incomplete.
         return result with
         {
             ResolvedAnchors = result.ResolvedAnchors
@@ -1542,18 +1694,24 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         Predicate<CodeExploreResult> fits,
         IPromptLoader prompts)
     {
+        // Keep source when it is absent or already fits.
         if (result.FileSections.Count == 0 || fits(result))
         {
             return result;
         }
 
+        // Test smaller ranked source prefixes with recovery targets.
         var sections = prioritizedSections
             .Where(section => result.FileSections.Contains(section))
             .ToArray();
+
+        // Test shorter source prefixes in rank order.
         for (var retainedCount = sections.Length - 1; retainedCount >= 1; retainedCount--)
         {
             var projected = ProjectFileSectionPrefix(result, sections, retainedCount, prompts);
             projected = TrimContinuationTargets(projected, fits);
+
+            // Keep the first source prefix that fits with recovery.
             if (fits(projected))
             {
                 return projected;
@@ -1571,6 +1729,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         int retainedCount,
         IPromptLoader prompts)
     {
+        // Rebuild source indexes and recovery for the retained prefix.
         var fileSections = sections.Take(retainedCount).ToArray();
         var removedSections = sections.Skip(retainedCount).ToArray();
         var sectionIndexMap = CreateProjectedSectionIndexMap(result.FileSections, fileSections);
@@ -1606,15 +1765,22 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         IReadOnlyList<CodeExploreFileSection> originalSections,
         IReadOnlyList<CodeExploreFileSection> projectedSections)
     {
+        // Preserve section identity when translating original indexes.
         var originalIndexes = new Dictionary<CodeExploreFileSection, int>(ReferenceEqualityComparer.Instance);
+
+        // Record each original source section index.
         for (var index = 0; index < originalSections.Count; index++)
         {
             originalIndexes[originalSections[index]] = index;
         }
 
+        // Map each retained section to its visible index.
         var map = new Dictionary<int, int>();
+
+        // Translate retained sections to their visible indexes.
         for (var index = 0; index < projectedSections.Count; index++)
         {
+            // Map only sections that belong to the original result.
             if (originalIndexes.TryGetValue(projectedSections[index], out var originalIndex))
             {
                 map[originalIndex] = index;
@@ -1628,11 +1794,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreFlow? flow,
         IReadOnlyDictionary<int, int> sectionIndexMap)
     {
+        // Keep absent flow evidence absent.
         if (flow is null)
         {
             return null;
         }
 
+        // Align flow references with the retained source sections.
         return flow with
         {
             Nodes = flow.Nodes.Select(node => node with
@@ -1666,6 +1834,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         long workspaceGeneration,
         string reason)
     {
+        // Describe exact source recovery using the trimmed section's original identity.
         return new CodeExploreContinuationTarget(
             CodeExploreAnchorKind.Path,
             section.FilePath,
@@ -1705,11 +1874,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreAllocationSummary? allocation,
         IReadOnlyList<CodeExploreFileSection> fileSections)
     {
+        // Keep absent source allocation absent.
         if (allocation is null)
         {
             return null;
         }
 
+        // Recompute allocation from retained source paths only.
         var retainedPaths = fileSections
             .Select(section => section.FilePath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1730,11 +1901,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         long workspaceGeneration,
         IPromptLoader prompts)
     {
+        // Keep absent presentation metadata absent.
         if (presentation is null)
         {
             return null;
         }
 
+        // Track visible paths and existing omitted-source details.
         var retainedPaths = fileSections
             .Select(section => section.FilePath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1751,12 +1924,15 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 section.FilePath,
                 section.Source.FileSha256,
                 workspaceGeneration);
+
+            // Add each omitted source range once.
             if (!notShownTargets.Any(existing => IsSameNotShownTarget(existing, target)))
             {
                 notShownTargets.Add(target);
             }
         }
 
+        // Keep source guarantees and actions valid for retained files.
         return presentation with
         {
             SourceGuarantees = presentation.SourceGuarantees
@@ -1789,11 +1965,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         IReadOnlyList<CodeExploreFileSection> removedSections,
         IPromptLoader prompts)
     {
+        // Keep relevance metadata when no source sections were removed.
         if (fileRelevance is null || removedSections.Count == 0)
         {
             return fileRelevance;
         }
 
+        // Mark removed files without discarding their relevance rank.
         var removedPaths = removedSections
             .Select(section => section.FilePath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1849,11 +2027,16 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private CodeExploreResult Confine(CodeExploreResult result, ToolInvocationContext context)
     {
+        // Admit source and retain its original-to-visible index mapping.
         var sectionIndexMap = new Dictionary<int, int>();
         var confinedSections = new List<CodeExploreFileSection>();
+
+        // Keep only source sections allowed by the invocation policy.
         for (var index = 0; index < result.FileSections.Count; index++)
         {
             var section = result.FileSections[index];
+
+            // Exclude source paths outside the invocation scope.
             if (!IsAllowed(section.FilePath, context))
             {
                 continue;
@@ -1863,6 +2046,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             confinedSections.Add(section);
         }
 
+        // Apply the same path policy to all secondary evidence.
         CodeExploreFileSection[] sections = [.. confinedSections];
         CodeExploreAnchorResolution[] resolutions = [.. result.ResolvedAnchors.Select(resolution => Confine(resolution, context))];
         CodeExploreContinuationTarget[] continuations = [.. result.ContinuationTargets.Where(target => target.FilePath is null || IsAllowed(target.FilePath, context))];
@@ -1952,6 +2136,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         bool hasVisibleSourceAfterConfinement,
         bool omitted)
     {
+        // Keep availability unless policy removed all previously visible source.
         if (availability is null
             || availability.Status != CodeExploreAvailabilityStatus.Available
             || !omitted
@@ -1961,6 +2146,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             return availability;
         }
 
+        // Explain that path policy removed the available source.
         return availability with
         {
             Status = CodeExploreAvailabilityStatus.NoSourceAfterPolicy,
@@ -1977,11 +2163,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExplorePresentation? presentation,
         CodeExploreAvailability? availability)
     {
+        // Keep presentation when there is no unavailable status to explain.
         if (presentation is null || availability is null || availability.Status == CodeExploreAvailabilityStatus.Available)
         {
             return presentation;
         }
 
+        // Replace the summary and actions with current availability guidance.
         return presentation with
         {
             ModelSummary = _prompts.Render(
@@ -2003,11 +2191,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent availability metadata absent.
         if (availability is null)
         {
             return null;
         }
 
+        // Keep only actions with permitted file paths.
         var actions = availability.RecommendedActions
             .Where(action => action.FilePath is null || IsAllowed(action.FilePath, context))
             .ToArray();
@@ -2021,11 +2212,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent presentation metadata absent.
         if (presentation is null)
         {
             return null;
         }
 
+        // Filter path-bearing presentation fields before choosing a safe summary.
         var guarantees = presentation.SourceGuarantees
             .Where(guarantee => IsAllowed(guarantee.FilePath, context))
             .ToArray();
@@ -2056,11 +2250,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent relevance metadata absent.
         if (fileRelevance is null)
         {
             return null;
         }
 
+        // Keep relevance rows only for permitted paths.
         var confined = fileRelevance
             .Where(summary => IsAllowed(summary.FilePath, context))
             .ToArray();
@@ -2074,11 +2271,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent back-reference metadata absent.
         if (backReferences is null)
         {
             return null;
         }
 
+        // Keep back-references only for permitted paths.
         var confined = backReferences
             .Where(reference => IsAllowed(reference.FilePath, context))
             .ToArray();
@@ -2092,11 +2292,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent emission metadata absent.
         if (emissions is null)
         {
             return null;
         }
 
+        // Keep emission records only for permitted paths.
         var confined = emissions
             .Where(emission => IsAllowed(emission.FilePath, context))
             .ToArray();
@@ -2108,6 +2311,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreAnchorResolution resolution,
         ToolInvocationContext context)
     {
+        // Remove disallowed identities together with their locations.
         var selectedAllowed = resolution.SelectedLocation is null
             ? resolution.SelectedSymbol is null
             : IsAllowed(resolution.SelectedLocation.FilePath, context);
@@ -2132,15 +2336,22 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent flow evidence absent.
         if (flow is null)
         {
             return null;
         }
 
+        // Admit named anchors and nodes with visible locations.
         var confinedNodeCandidates = new List<CodeExploreFlowNode>();
+
+        // Confine each node before admitting its identity.
         foreach (var node in flow.Nodes)
         {
             var confinedNode = Confine(node, context, sectionIndexMap, ref omitted);
+
+            // Remove unnamed nodes with no permitted location.
             if (confinedNode.Locations.Count == 0 && !confinedNode.IsNamedAnchor)
             {
                 omitted = true;
@@ -2156,8 +2367,11 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             .ToHashSet(StringComparer.Ordinal);
         var edgeOrdinalMap = new Dictionary<int, int>();
         var edges = new List<CodeExploreFlowEdge>();
+
+        // Keep edges whose endpoints and call sites remain visible.
         foreach (var edge in flow.Edges)
         {
+            // Exclude edges outside the permitted node and path set.
             if ((edge.CallSite is not null && !IsAllowed(edge.CallSite.FilePath, context))
                 || !keptNodeIds.Contains(edge.CallerSymbolId)
                 || !keptNodeIds.Contains(edge.CalleeSymbolId))
@@ -2170,7 +2384,10 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             edges.Add(edge with { Ordinal = edges.Count });
         }
 
+        // Rebuild paths and dispatch branches from surviving edges.
         var pathList = new List<CodeExploreFlowPath>();
+
+        // Translate each path to the retained edge and node set.
         foreach (var path in flow.Paths)
         {
             pathList.Add(Confine(path, edgeOrdinalMap, keptNodeIds, ref omitted));
@@ -2178,11 +2395,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
         var paths = pathList.ToArray();
         var branchList = new List<CodeExploreDispatchBranch>();
+
+        // Confine each dispatch branch and its source references.
         foreach (var branch in flow.DispatchBranches)
         {
             branchList.Add(Confine(branch, context, sectionIndexMap, ref omitted));
         }
 
+        // Keep referenced nodes and boundaries with admitted identities.
         var branches = branchList.ToArray();
         var referencedNodeIds = paths
             .SelectMany(path => path.NodeIds)
@@ -2197,8 +2417,11 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             .Select(node => node.Symbol.Id)
             .ToHashSet(StringComparer.Ordinal);
         var boundaryList = new List<CodeExploreFlowBoundary>();
+
+        // Keep boundaries only for nodes that remain visible.
         foreach (var boundary in flow.Boundaries)
         {
+            // Remove boundaries whose symbol was excluded.
             if (!finalNodeIds.Contains(boundary.SymbolId))
             {
                 omitted = true;
@@ -2232,6 +2455,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         IReadOnlySet<string> keptNodeIds,
         ref bool omitted)
     {
+        // Remap visible path members and invalidate incomplete paths.
         var nodeIds = path.NodeIds
             .Where(keptNodeIds.Contains)
             .ToArray();
@@ -2239,6 +2463,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             .Where(edgeOrdinalMap.ContainsKey)
             .Select(ordinal => edgeOrdinalMap[ordinal])
             .ToArray();
+
+        // Report paths that lost nodes or edges during confinement.
         if (ordinals.Length != path.EdgeOrdinals.Count || nodeIds.Length != path.NodeIds.Count)
         {
             omitted = true;
@@ -2260,6 +2486,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         IReadOnlyDictionary<int, int> sectionIndexMap,
         ref bool omitted)
     {
+        // Confine node locations and translate its source pointer.
         var locations = node.Locations
             .Where(location => IsAllowed(location.FilePath, context))
             .ToArray();
@@ -2277,6 +2504,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         IReadOnlyDictionary<int, int> sectionIndexMap,
         ref bool omitted)
     {
+        // Confine dispatch evidence and recompute its returned count.
         var callSiteAllowed = branch.CallSite is null || IsAllowed(branch.CallSite.FilePath, context);
         var implementations = branch.Implementations
             .Where(target => target.Location is not null && IsAllowed(target.Location.FilePath, context))
@@ -2297,11 +2525,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent impact evidence absent.
         if (blastRadius is null)
         {
             return null;
         }
 
+        // Keep permitted impact items and continuation locations.
         var items = blastRadius.Items
             .Where(item => item.Symbol is null
                 ? item.Location is null || IsAllowed(item.Location.FilePath, context)
@@ -2326,11 +2557,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent candidate summaries absent.
         if (candidateSummaries is null)
         {
             return null;
         }
 
+        // Retain summaries with permitted semantic locations.
         var summaries = candidateSummaries
             .Where(summary => IsCandidateSummaryAllowed(summary, context))
             .ToArray();
@@ -2344,11 +2578,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent allocation metadata absent.
         if (allocation is null)
         {
             return null;
         }
 
+        // Hide allocation metadata outside the invocation scope.
         var files = allocation.Files
             .Where(file => IsAllowed(file.FilePath, context))
             .ToArray();
@@ -2362,11 +2599,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         out bool omitted)
     {
         omitted = false;
+
+        // Keep absent artifact collections absent.
         if (artifacts is null)
         {
             return null;
         }
 
+        // Require both artifact and origin to be inspectable.
         var confined = artifacts
             .Where(artifact => IsAllowed(artifact.OriginFilePath, context)
                 && (artifact.FilePath is null
@@ -2383,11 +2623,13 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         ToolInvocationContext context,
         bool alreadyOmitted)
     {
+        // Keep absent artifact coverage absent.
         if (coverage is null)
         {
             return null;
         }
 
+        // Retain permitted artifact recovery and update coverage.
         var continuations = coverage.ContinuationTargets
             .Where(target => IsAllowed(target.FilePath, context)
                 && (target.OriginFilePath is null || IsAllowed(target.OriginFilePath, context)))
@@ -2406,12 +2648,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         CodeExploreCandidateSummary summary,
         ToolInvocationContext context)
     {
+        // Require both semantic and summary paths to be permitted.
         if (summary.Location is not null)
         {
             return IsAllowed(summary.Location.FilePath, context)
                 && (summary.FilePath is null || IsAllowed(summary.FilePath, context));
         }
 
+        // Require a permitted path for symbols without a location.
         if (summary.Symbol is not null)
         {
             return summary.FilePath is not null && IsAllowed(summary.FilePath, context);
@@ -2424,6 +2668,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         int? sourceSectionIndex,
         IReadOnlyDictionary<int, int> sectionIndexMap)
     {
+        // Keep absent source pointers absent.
         if (sourceSectionIndex is null)
         {
             return null;
@@ -2445,11 +2690,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private static bool IsAllowed(string path, ToolInvocationContext context)
     {
+        // Check access through the invocation path policy.
         try
         {
             _ = ToolPathRules.NormalizeAndValidate(path, context);
             return true;
         }
+
+        // Treat policy denial as an excluded path.
         catch (UnauthorizedAccessException)
         {
             return false;
@@ -2458,6 +2706,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
     private static bool IsTruncated(CodeExploreResult result)
     {
+        // Combine relationship and artifact limits with overall coverage.
         var blastRadiusTruncated = result.BlastRadius is { } blastRadius
             && (blastRadius.ReturnedCallers < blastRadius.TotalCallers
                 || blastRadius.ReturnedImplementations < blastRadius.TotalImplementations
@@ -2468,6 +2717,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         var artifactsTruncated = result.ArtifactCoverage is { Complete: false }
             || (result.AssociatedArtifacts is { } artifacts && artifacts.Any(artifact => artifact.Omissions.Count > 0
                 || artifact.Content is { Completeness: not CodeExploreSourceCompleteness.Complete }));
+
+        // Any incomplete evidence domain makes the result truncated.
         return artifactsTruncated
             || !result.Coverage.SymbolResolutionComplete
             || !result.Coverage.CompiledProjectCoverageComplete
@@ -2539,11 +2790,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
         public bool IsPathAllowed(string path)
         {
+            // Check the path through the invocation policy.
             try
             {
                 _ = ToolPathRules.NormalizeAndValidate(path, _context);
                 return true;
             }
+
+            // Treat invalid or inaccessible paths as denied.
             catch (Exception exception) when (exception is UnauthorizedAccessException
                 or IOException
                 or ArgumentException
@@ -2562,25 +2816,32 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
         public CodeExploreArtifactPathProbe ProbeArtifactPath(string path)
         {
+            // Validate path policy, media type, and file kind without reading content.
             try
             {
                 var normalized = ToolPathRules.NormalizeAndValidate(path, _context);
+
+                // Reject artifact paths excluded by host policy.
                 if (GetArtifactPathPolicyRejectionReason(normalized) is { } policyReason)
                 {
                     return RejectedArtifactPath(policyReason);
                 }
 
+                // Reject unsupported artifact media before file inspection.
                 if (!TryClassifyArtifactMedia(normalized, out var mediaKind))
                 {
                     return RejectedArtifactPath("media type is not supported for associated artifacts.");
                 }
 
                 var info = new FileInfo(normalized);
+
+                // Reject paths that do not name an existing file.
                 if (!info.Exists)
                 {
                     return RejectedArtifactPath("file does not exist.");
                 }
 
+                // Reject special files and reparse points.
                 if (!IsExistingRegularFile(info))
                 {
                     return RejectedArtifactPath("path is not a regular non-reparse file.");
@@ -2588,6 +2849,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
                 return new CodeExploreArtifactPathProbe(true, mediaKind, null);
             }
+
+            // Return a policy rejection when path inspection fails.
             catch (Exception exception) when (exception is ToolArgumentValidationException
                 or UnauthorizedAccessException
                 or IOException
@@ -2605,6 +2868,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             int maximumBytes,
             CancellationToken cancellationToken = default)
         {
+            // Validate the source file and open a bounded read stream.
             var normalized = ToolPathRules.NormalizeAndValidate(path, _context);
             var effectiveMaximumBytes = Math.Min(maximumBytes, _options.MaximumCurrentSourceFileBytes);
             var info = ValidateReadableSourceFile(normalized, effectiveMaximumBytes);
@@ -2615,16 +2879,20 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 FileShare.ReadWrite,
                 bufferSize: 8192,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+            // Reject non-seekable source streams.
             if (!stream.CanSeek)
             {
                 throw new UnauthorizedAccessException("Code exploration reads only seekable regular files.");
             }
 
+            // Enforce the source byte limit after opening the stream.
             if (stream.Length > effectiveMaximumBytes)
             {
                 throw new InvalidOperationException($"The source file exceeds the {effectiveMaximumBytes}-byte code exploration read limit.");
             }
 
+            // Decode bounded bytes and retain their digest and file stamp.
             var bytes = await ReadBoundedBytesAsync(stream, effectiveMaximumBytes, cancellationToken);
             var text = await DecodeSourceTextAsync(bytes, cancellationToken);
             return new CodeExploreSourceText(normalized, text, ComputeSha256(bytes))
@@ -2635,11 +2903,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
         public bool IsCaptureCurrent(CodeExploreSourceText capture)
         {
+            // Compare current file metadata with the captured stamp.
             try
             {
                 var info = new FileInfo(ToolPathRules.NormalizeAndValidate(capture.Path, _context));
                 return IsExistingRegularFile(info) && capture.FileStamp == (info.Length, info.LastWriteTimeUtc);
             }
+
+            // Treat inaccessible files as stale captures.
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                 or ArgumentException or NotSupportedException or System.Security.SecurityException or ToolArgumentValidationException)
             {
@@ -2652,6 +2923,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             int maximumBytes,
             CancellationToken cancellationToken = default)
         {
+            // Validate the artifact and retain its stamp before reading.
             var normalized = ToolPathRules.NormalizeAndValidate(path, _context);
             var effectiveMaximumBytes = Math.Min(maximumBytes, _options.MaximumCurrentSourceFileBytes);
             var mediaKind = ValidateReadableArtifactFile(normalized, effectiveMaximumBytes);
@@ -2665,11 +2937,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 FileShare.ReadWrite,
                 bufferSize: 8192,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+            // Reject non-seekable artifact streams.
             if (!stream.CanSeek)
             {
                 throw new UnauthorizedAccessException("Code exploration reads only seekable regular artifact files.");
             }
 
+            // Enforce the artifact byte limit after opening the stream.
             if (stream.Length > effectiveMaximumBytes)
             {
                 throw new InvalidOperationException($"The associated artifact exceeds the {effectiveMaximumBytes}-byte code exploration read limit.");
@@ -2678,11 +2953,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             // Verify capture stability before decoding and exposing associated artifact content.
             var bytes = await ReadBoundedBytesAsync(stream, effectiveMaximumBytes, cancellationToken);
             var after = new FileInfo(normalized);
+
+            // Reject artifact content that changed during capture.
             if (beforeLength != after.Length || beforeLastWriteTimeUtc != after.LastWriteTimeUtc)
             {
                 throw new InvalidOperationException("The associated artifact changed while it was being read; content was omitted as stale.");
             }
 
+            // Decode only stable bytes and reject binary-shaped text.
             var text = await DecodeSourceTextAsync(bytes, cancellationToken);
             ValidateTextualArtifactShape(text);
             return new CodeExploreArtifactText(normalized, text, ComputeSha256(bytes), mediaKind, beforeLength);
@@ -2695,12 +2973,16 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+            // Skip unsafe names and requests with no match allowance.
             if (maximumMatches <= 0 || !IsSafeExactArtifactFileName(fileName))
             {
                 return new CodeExploreArtifactFileSearchResult([], 0, maximumMatches <= 0);
             }
 
             var directory = ToolPathRules.NormalizeAndValidate(directoryPath, _context);
+
+            // Search only existing directories allowed by artifact policy.
             if (!Directory.Exists(directory) || !IsArtifactSearchDirectory(directory))
             {
                 return new CodeExploreArtifactFileSearchResult([], 0, false);
@@ -2716,16 +2998,20 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         private static FileInfo ValidateReadableSourceFile(string normalized, int effectiveMaximumBytes)
         {
             var info = new FileInfo(normalized);
+
+            // Reject missing source files before opening them.
             if (!info.Exists)
             {
                 throw new FileNotFoundException("The requested source file does not exist.", normalized);
             }
 
+            // Reject directories, reparse points, and device files.
             if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
             {
                 throw new UnauthorizedAccessException("Code exploration reads only regular non-reparse files.");
             }
 
+            // Reject source files above the read limit.
             if (info.Length > effectiveMaximumBytes)
             {
                 throw new InvalidOperationException($"The source file exceeds the {effectiveMaximumBytes}-byte code exploration read limit.");
@@ -2737,21 +3023,26 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         private CodeExploreArtifactMediaKind ValidateReadableArtifactFile(string normalized, int effectiveMaximumBytes)
         {
             var info = new FileInfo(normalized);
+
+            // Reject missing artifacts before opening them.
             if (!info.Exists)
             {
                 throw new FileNotFoundException("The requested associated artifact does not exist.", normalized);
             }
 
+            // Reject special files and reparse points.
             if (!IsExistingRegularFile(info))
             {
                 throw new UnauthorizedAccessException("Code exploration reads only regular non-reparse artifact files.");
             }
 
+            // Require a permitted artifact path and supported media type.
             if (!IsArtifactPathInspectable(normalized) || !TryClassifyArtifactMedia(normalized, out var mediaKind))
             {
                 throw new UnauthorizedAccessException("The associated artifact path or media type is not supported by code exploration policy.");
             }
 
+            // Reject artifacts above the read limit.
             if (info.Length > effectiveMaximumBytes)
             {
                 throw new InvalidOperationException($"The associated artifact exceeds the {effectiveMaximumBytes}-byte code exploration read limit.");
@@ -2774,6 +3065,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         private string? GetArtifactPathPolicyRejectionReason(string normalized)
         {
             var relative = Path.GetRelativePath(_context.RepositoryPath, normalized).Replace('\\', '/');
+
+            // Reject paths outside the approved repository scope.
             if (relative.StartsWith("..", StringComparison.Ordinal)
                 || ToolPathRules.IsProhibited(relative, _context.ProhibitedPaths, _context.RepositoryPath, _prohibitedPathCaseContext))
             {
@@ -2781,21 +3074,26 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             }
 
             var parts = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+            // Require a repository file path rather than an empty location.
             if (parts.Length == 0)
             {
                 return "path does not identify a repository file.";
             }
 
+            // Exclude generated, dependency, and build output directories.
             if (parts.Any(ArtifactExcludedDirectories.Contains))
             {
                 return "path is in a Git, generated, dependency, or build-output directory.";
             }
 
+            // Exclude paths that can contain secrets or credentials.
             if (parts.Any(IsSensitiveArtifactNameOrSegment))
             {
                 return "path is excluded by secret or credential sensitivity policy.";
             }
 
+            // Reject reserved device names on every host platform.
             if (ToolPathRules.ContainsReservedWindowsDeviceName(relative))
             {
                 return "path contains a reserved Windows device name.";
@@ -2812,12 +3110,16 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         private bool IsArtifactSearchDirectory(string normalizedDirectory)
         {
             var info = new DirectoryInfo(normalizedDirectory);
+
+            // Exclude missing directories and reparse points from searches.
             if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
             {
                 return false;
             }
 
             var relative = Path.GetRelativePath(_context.RepositoryPath, normalizedDirectory).Replace('\\', '/');
+
+            // Exclude directories outside the approved repository scope.
             if (relative.StartsWith("..", StringComparison.Ordinal)
                 || ToolPathRules.IsProhibited(relative, _context.ProhibitedPaths, _context.RepositoryPath, _prohibitedPathCaseContext))
             {
@@ -2855,6 +3157,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             int maximumMatches,
             CancellationToken cancellationToken)
         {
+            // Select exact filename matches from the shared Git inventory.
             var inventory = await GetArtifactDirectoryInventoryFromGitAsync(directory, cancellationToken);
             var sortedMatches = inventory.Files
                 .Where(match => string.Equals(Path.GetFileName(match.Path), fileName, HostPathComparison))
@@ -2873,11 +3176,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             CancellationToken cancellationToken)
         {
             var inventoryKey = Path.GetFullPath(directory);
+
+            // Reuse a directory inventory within this invocation.
             if (_artifactInventories.TryGetValue(inventoryKey, out var cachedInventory))
             {
                 return cachedInventory;
             }
 
+            // Load and retain the inventory for later name searches.
             var inventory = await LoadArtifactDirectoryInventoryFromGitAsync(
                 directory,
                 cancellationToken);
@@ -2889,18 +3195,23 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             string directory,
             CancellationToken cancellationToken)
         {
+            // Report incomplete search when Git execution is unavailable.
             if (_processManager is null)
             {
                 return new CodeExploreArtifactDirectoryInventory([], 0, true);
             }
 
             var relativeDirectory = Path.GetRelativePath(_context.RepositoryPath, directory).Replace('\\', '/');
+
+            // Use a literal repository-root pathspec for the root directory.
             if (relativeDirectory.Length == 0 || relativeDirectory == ".")
             {
                 relativeDirectory = ".";
             }
 
             ProcessExecutionResult result;
+
+            // Read a bounded Git inventory without prompts or filesystem monitors.
             try
             {
                 result = await _processManager.RunAsync(
@@ -2945,41 +3256,57 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     },
                     cancellationToken);
             }
+
+            // Report incomplete search when Git is not installed.
             catch (FileNotFoundException)
             {
                 return new CodeExploreArtifactDirectoryInventory([], 0, true);
             }
+
+            // Report incomplete search when the Git executable cannot be found.
             catch (Win32Exception exception) when (exception.NativeErrorCode is 2 or 3)
             {
                 return new CodeExploreArtifactDirectoryInventory([], 0, true);
             }
 
+            // Do not treat failed or timed-out inventory output as complete.
             if (result.TimedOut || result.ExitCode != 0)
             {
                 return new CodeExploreArtifactDirectoryInventory([], 0, true);
             }
 
             string[] relativePaths;
+
+            // Parse the host-encoded null-delimited Git path list.
             try
             {
                 relativePaths = JsonSerializer.Deserialize<string[]>(result.StandardOutput) ?? [];
             }
+
+            // Report incomplete search when inventory output cannot be parsed.
             catch (JsonException)
             {
                 return new CodeExploreArtifactDirectoryInventory([], 0, true);
             }
 
+            // Track inspected entries and collect permitted text artifacts.
             var inspected = 0;
             var files = new List<CodeExploreArtifactFileMatch>();
+
+            // Apply policy and enumeration limits to each inventory entry.
             foreach (var relativePath in relativePaths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Ignore empty inventory entries.
                 if (relativePath.Length == 0)
                 {
                     continue;
                 }
 
                 inspected++;
+
+                // Stop and mark partial coverage at the enumeration limit.
                 if (inspected > _options.MaximumArtifactEnumerationEntries)
                 {
                     var cappedFiles = files
@@ -2988,16 +3315,21 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     return new CodeExploreArtifactDirectoryInventory(cappedFiles, inspected, true);
                 }
 
+                // Ignore paths with control characters.
                 if (relativePath.Any(char.IsControl))
                 {
                     continue;
                 }
 
                 string normalizedPath;
+
+                // Validate each inventory path through the invocation policy.
                 try
                 {
                     normalizedPath = ToolPathRules.NormalizeAndValidate(relativePath, _context);
                 }
+
+                // Skip paths that cannot pass policy or filesystem checks.
                 catch (Exception exception) when (exception is ToolArgumentValidationException
                     or UnauthorizedAccessException
                     or IOException)
@@ -3005,6 +3337,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                     continue;
                 }
 
+                // Keep only inspectable artifacts with supported text media.
                 if (!IsSupportedTextArtifactPath(normalizedPath)
                     || !TryClassifyArtifactMedia(normalizedPath, out var mediaKind))
                 {
@@ -3014,6 +3347,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 files.Add(new CodeExploreArtifactFileMatch(normalizedPath, mediaKind));
             }
 
+            // Return stable path order and retain Git output truncation state.
             var sortedFiles = files
                 .OrderBy(match => match.Path, HostPathComparer)
                 .ToArray();
@@ -3040,6 +3374,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         {
             var fileName = Path.GetFileName(path);
             var extension = Path.GetExtension(path);
+
+            // Recognize supported configuration formats.
             if (fileName.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
                 || fileName.Equals(".globalconfig", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".config", StringComparison.OrdinalIgnoreCase)
@@ -3050,6 +3386,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return true;
             }
 
+            // Distinguish JSON schemas and application settings from ordinary JSON.
             if (extension.Equals(".json", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".jsonc", StringComparison.OrdinalIgnoreCase))
             {
@@ -3061,6 +3398,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return true;
             }
 
+            // Recognize project and build metadata formats.
             if (extension.Equals(".csproj", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".vbproj", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".fsproj", StringComparison.OrdinalIgnoreCase)
@@ -3071,6 +3409,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return true;
             }
 
+            // Recognize XML resources and rule files.
             if (extension.Equals(".xml", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".resx", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".ruleset", StringComparison.OrdinalIgnoreCase))
@@ -3079,6 +3418,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return true;
             }
 
+            // Distinguish named prompts and templates from ordinary Markdown.
             if (extension.Equals(".md", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".markdown", StringComparison.OrdinalIgnoreCase))
             {
@@ -3089,6 +3429,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return true;
             }
 
+            // Recognize explicit prompt and template formats.
             if (extension.Equals(".prompt", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".prompty", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".tmpl", StringComparison.OrdinalIgnoreCase)
@@ -3102,6 +3443,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return true;
             }
 
+            // Recognize schema and GraphQL formats.
             if (extension.Equals(".schema", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".graphql", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".gql", StringComparison.OrdinalIgnoreCase))
@@ -3110,6 +3452,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return true;
             }
 
+            // Recognize plain text and HTTP request files.
             if (extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".http", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".rest", StringComparison.OrdinalIgnoreCase))
@@ -3127,16 +3470,22 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
             int maximumBytes,
             CancellationToken cancellationToken)
         {
+            // Allocate bounded buffers for the sequential read.
             var buffer = new byte[8192];
             await using var output = new MemoryStream(Math.Min(maximumBytes, buffer.Length));
+
+            // Read chunks until the stream ends or exceeds the byte limit.
             while (true)
             {
                 var read = await stream.ReadAsync(buffer, cancellationToken);
+
+                // Return captured bytes when the stream ends.
                 if (read == 0)
                 {
                     return output.ToArray();
                 }
 
+                // Reject a chunk that would exceed the read allowance.
                 if (output.Length + read > maximumBytes)
                 {
                     throw new InvalidOperationException($"The file exceeds the {maximumBytes}-byte code exploration read limit.");
@@ -3160,6 +3509,8 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
         private static Encoding DetectStrictTextEncoding(byte[] bytes, out int offset)
         {
             offset = 0;
+
+            // Detect little-endian UTF-32 before its UTF-16 prefix.
             if (bytes.Length >= 4
                 && bytes[0] == 0xFF
                 && bytes[1] == 0xFE
@@ -3170,6 +3521,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return new UTF32Encoding(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true);
             }
 
+            // Detect the big-endian UTF-32 byte-order mark.
             if (bytes.Length >= 4
                 && bytes[0] == 0x00
                 && bytes[1] == 0x00
@@ -3180,6 +3532,7 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return new UTF32Encoding(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true);
             }
 
+            // Detect the UTF-8 byte-order mark.
             if (bytes.Length >= 3
                 && bytes[0] == 0xEF
                 && bytes[1] == 0xBB
@@ -3189,12 +3542,14 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
                 return new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
             }
 
+            // Detect the big-endian UTF-16 byte-order mark.
             if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
             {
                 offset = 2;
                 return new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true);
             }
 
+            // Detect the little-endian UTF-16 byte-order mark.
             if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
             {
                 offset = 2;
@@ -3206,13 +3561,16 @@ public sealed class CodeExploreTool : Tool<CodeExploreInput, CodeExploreResult>
 
         private static void ValidateTextualArtifactShape(string text)
         {
+            // Reject binary control data in decoded artifact content.
             foreach (var character in text)
             {
+                // Permit ordinary text whitespace characters.
                 if (character is '\t' or '\n' or '\r' or '\f')
                 {
                     continue;
                 }
 
+                // Reject other control characters as binary-shaped data.
                 if (char.IsControl(character))
                 {
                     throw new InvalidOperationException("The associated artifact decoded as UTF-8 but contains binary-shaped control data.");
@@ -3295,6 +3653,8 @@ internal sealed class CodeExploreContinuationCursor
     private string? CreateSourceCore(CodeExploreContinuationTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
+
+        // Preserve source replay identity in the cursor payload.
         return Create(new CursorPayload
         {
             Type = CursorType.Source,
@@ -3313,6 +3673,8 @@ internal sealed class CodeExploreContinuationCursor
     private string? CreateImpactCore(CodeExploreContinuationTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
+
+        // Preserve impact replay identity in the cursor payload.
         return Create(new CursorPayload
         {
             Type = CursorType.Impact,
@@ -3331,6 +3693,8 @@ internal sealed class CodeExploreContinuationCursor
     private string? CreateArtifactCore(CodeExploreArtifactContinuationTarget target, CodeExploreAssociatedArtifact? artifact, string? query)
     {
         ArgumentNullException.ThrowIfNull(target);
+
+        // Retain artifact origin and use an embedded query only when needed.
         var originSymbolId = target.OriginSymbolId ?? artifact?.OriginSymbolId;
         var originPath = target.OriginFilePath ?? artifact?.OriginFilePath;
         var payload = new CursorPayload
@@ -3356,29 +3720,37 @@ internal sealed class CodeExploreContinuationCursor
     {
         ArgumentNullException.ThrowIfNull(limits);
         request = null;
+
+        // Reject queries without a valid bounded cursor payload.
         if (!TryReadPayload(query, out var payload))
         {
             return false;
         }
 
         var boundedLimits = limits with { MaximumFiles = maximumFiles };
+
+        // Restore artifact replay with its origin and source fences.
         if (payload.Type == CursorType.Artifact)
         {
             return TryCreateArtifactRequest(payload, boundedLimits, out request);
         }
 
+        // Restore impact replay with the requested relationship mode.
         if (payload.Type == CursorType.Impact)
         {
             return TryCreateSourceOrImpactRequest(payload, boundedLimits, CodeExploreMode.Impact, out request);
         }
 
+        // Restore source replay and preserve exact-range behavior.
         if (payload.Type == CursorType.Source)
         {
+            // Reject source payloads that cannot form a valid request.
             if (!TryCreateSourceOrImpactRequest(payload, boundedLimits, CodeExploreMode.Auto, out request) || request is null)
             {
                 return false;
             }
 
+            // Disable expansion and artifact discovery for exact source replay.
             if (request.PathAnchors is [{ SelectionMode: CodeExplorePathSelectionMode.ExactLineRange }])
             {
                 request = request with
@@ -3401,11 +3773,14 @@ internal sealed class CodeExploreContinuationCursor
         out CodeExploreRequest? request)
     {
         request = null;
+
+        // Require a file path for artifact replay.
         if (string.IsNullOrWhiteSpace(payload.Path))
         {
             return false;
         }
 
+        // Restore the query, origin anchors, and exact artifact range.
         var query = FirstNonWhiteSpace(
             payload.Query,
             payload.OriginSymbolId,
@@ -3440,12 +3815,14 @@ internal sealed class CodeExploreContinuationCursor
     private static IReadOnlyList<CodeExplorePathAnchor> CreateArtifactOriginAnchors(
         CursorPayload payload)
     {
+        // Prefer a symbol origin and skip unavailable origin paths.
         if (!string.IsNullOrWhiteSpace(payload.OriginSymbolId)
             || string.IsNullOrWhiteSpace(payload.OriginPath))
         {
             return [];
         }
 
+        // Select the narrowest source range supported by the origin metadata.
         var selectionMode = payload.OriginStartLine is null
             ? CodeExplorePathSelectionMode.WholeFile
             : payload.OriginEndLine is null
@@ -3471,17 +3848,22 @@ internal sealed class CodeExploreContinuationCursor
         out CodeExploreRequest? request)
     {
         request = null;
+
+        // Require an anchor kind before restoring a source or impact request.
         if (payload.Kind is not { } kind)
         {
             return false;
         }
 
         var anchor = FirstNonWhiteSpace(payload.Anchor, payload.Path);
+
+        // Reject payloads without a usable anchor or path.
         if (string.IsNullOrWhiteSpace(anchor))
         {
             return false;
         }
 
+        // Restore path replay with its range, digest, and generation.
         if (kind == CodeExploreAnchorKind.Path || !string.IsNullOrWhiteSpace(payload.Path))
         {
             var path = FirstNonWhiteSpace(payload.Path, anchor);
@@ -3508,6 +3890,7 @@ internal sealed class CodeExploreContinuationCursor
             return true;
         }
 
+        // Restore exact semantic identity when the anchor is a symbol ID.
         if (kind == CodeExploreAnchorKind.SymbolId)
         {
             request = new CodeExploreRequest
@@ -3520,6 +3903,7 @@ internal sealed class CodeExploreContinuationCursor
             return true;
         }
 
+        // Use a named symbol anchor for the remaining anchor kinds.
         request = new CodeExploreRequest
         {
             Query = anchor,
@@ -3533,11 +3917,14 @@ internal sealed class CodeExploreContinuationCursor
     private string? Create(CursorPayload payload)
     {
         var bytes = Serialize(payload);
+
+        // Reject payloads above the configured byte limit.
         if (bytes is null || bytes.Length > _options.MaximumCursorPayloadBytes)
         {
             return null;
         }
 
+        // Encode the cursor within the cursor and query limits.
         var cursor = Prefix + Convert.ToBase64String(bytes)
             .TrimEnd('=')
             .Replace('+', '-')
@@ -3549,6 +3936,8 @@ internal sealed class CodeExploreContinuationCursor
     {
         payload = new CursorPayload();
         var token = FindCursorToken(query);
+
+        // Reject missing, oversized, or invalid cursor encodings.
         if (token is null
             || (long)token.Length + Prefix.Length > _options.MaximumCursorCharacters
             || query.Length > _options.MaximumQueryCharacters
@@ -3563,6 +3952,8 @@ internal sealed class CodeExploreContinuationCursor
     private static string? FindCursorToken(string query)
     {
         var start = query.IndexOf(Prefix, StringComparison.Ordinal);
+
+        // Stop when the query has no continuation prefix.
         if (start < 0)
         {
             return null;
@@ -3570,6 +3961,8 @@ internal sealed class CodeExploreContinuationCursor
 
         var tokenStart = start + Prefix.Length;
         var tokenEnd = tokenStart;
+
+        // Read only URL-safe base64 characters after the prefix.
         while (tokenEnd < query.Length && IsBase64UrlCharacter(query[tokenEnd]))
         {
             tokenEnd++;
@@ -3582,6 +3975,8 @@ internal sealed class CodeExploreContinuationCursor
     {
         bytes = [];
         var base64 = token.Replace('-', '+').Replace('_', '/');
+
+        // Restore valid base64 padding for URL-safe cursor text.
         base64 = (base64.Length % 4) switch
         {
             0 => base64,
@@ -3589,16 +3984,21 @@ internal sealed class CodeExploreContinuationCursor
             3 => base64 + "=",
             _ => string.Empty,
         };
+
+        // Reject invalid base64 lengths.
         if (base64.Length == 0)
         {
             return false;
         }
 
+        // Decode the cursor within the payload byte limit.
         try
         {
             bytes = Convert.FromBase64String(base64);
             return bytes.Length <= _options.MaximumCursorPayloadBytes;
         }
+
+        // Treat malformed base64 as an invalid cursor.
         catch (FormatException)
         {
             return false;
@@ -3612,17 +4012,21 @@ internal sealed class CodeExploreContinuationCursor
 
     private string? BoundEmbeddedQuery(string? query)
     {
+        // Omit empty embedded queries.
         if (string.IsNullOrWhiteSpace(query))
         {
             return null;
         }
 
+        // Preserve embedded queries that fit.
         if (query.Length <= _options.MaximumEmbeddedQueryCharacters)
         {
             return query;
         }
 
         var length = _options.MaximumEmbeddedQueryCharacters;
+
+        // Avoid splitting a surrogate pair at the query limit.
         if (char.IsHighSurrogate(query[length - 1])
             && length < query.Length
             && char.IsLowSurrogate(query[length]))
@@ -3640,11 +4044,13 @@ internal sealed class CodeExploreContinuationCursor
 
     private static byte[]? Serialize(CursorPayload payload)
     {
+        // Write the versioned cursor layout and checksum.
         try
         {
             using var content = new MemoryStream();
             using (var writer = new BinaryWriter(content, CursorEncoding, leaveOpen: true))
             {
+                // Write the header and optional source replay fields.
                 var fields = GetFields(payload);
                 writer.Write(FormatVersion);
                 writer.Write((byte)payload.Type);
@@ -3655,9 +4061,13 @@ internal sealed class CodeExploreContinuationCursor
                 WriteOptional(writer, fields, CursorFields.StartLine, payload.StartLine, static (output, value) => output.Write(value));
                 WriteOptional(writer, fields, CursorFields.EndLine, payload.EndLine, static (output, value) => output.Write(value));
                 WriteOptional(writer, fields, CursorFields.SelectionMode, payload.SelectionMode, static (output, value) => output.Write((byte)value));
+
+                // Store the file digest as fixed-width bytes.
                 if (fields.HasFlag(CursorFields.ExpectedFileSha256))
                 {
                     var digest = Convert.FromHexString(payload.ExpectedFileSha256 ?? string.Empty);
+
+                    // Reject invalid digest byte lengths.
                     if (digest.Length != SHA256.HashSizeInBytes)
                     {
                         return null;
@@ -3666,6 +4076,7 @@ internal sealed class CodeExploreContinuationCursor
                     writer.Write(digest);
                 }
 
+                // Write generation, query, and artifact-origin fields.
                 WriteOptional(writer, fields, CursorFields.WorkspaceGeneration, payload.WorkspaceGeneration, static (output, value) => output.Write(value));
                 WriteOptional(writer, fields, CursorFields.Query, payload.Query, WriteString);
                 WriteOptional(writer, fields, CursorFields.OriginSymbolId, payload.OriginSymbolId, WriteString);
@@ -3674,6 +4085,7 @@ internal sealed class CodeExploreContinuationCursor
                 WriteOptional(writer, fields, CursorFields.OriginEndLine, payload.OriginEndLine, static (output, value) => output.Write(value));
             }
 
+            // Append the checksum to the complete serialized content.
             var contentBytes = content.ToArray();
             var checksum = SHA256.HashData(contentBytes);
             var result = new byte[contentBytes.Length + ChecksumBytes];
@@ -3681,6 +4093,8 @@ internal sealed class CodeExploreContinuationCursor
             checksum.AsSpan(0, ChecksumBytes).CopyTo(result.AsSpan(contentBytes.Length));
             return result;
         }
+
+        // Omit cursors whose fields cannot be encoded.
         catch (Exception exception) when (exception is FormatException
             or InvalidDataException
             or EncoderFallbackException)
@@ -3692,13 +4106,18 @@ internal sealed class CodeExploreContinuationCursor
     private static bool TryDeserialize(byte[] bytes, out CursorPayload payload)
     {
         payload = new CursorPayload();
+
+        // Require content bytes in addition to the checksum.
         if (bytes.Length <= ChecksumBytes)
         {
             return false;
         }
 
+        // Compute the checksum over the cursor content.
         var content = bytes.AsSpan(0, bytes.Length - ChecksumBytes);
         var expectedChecksum = SHA256.HashData(content);
+
+        // Reject corrupted content before parsing its fields.
         if (!CryptographicOperations.FixedTimeEquals(
                 expectedChecksum.AsSpan(0, ChecksumBytes),
                 bytes.AsSpan(content.Length, ChecksumBytes)))
@@ -3711,6 +4130,8 @@ internal sealed class CodeExploreContinuationCursor
         {
             using var stream = new MemoryStream(bytes, 0, content.Length, writable: false);
             using var reader = new BinaryReader(stream, CursorEncoding, leaveOpen: true);
+
+            // Reject unsupported cursor format versions.
             if (reader.ReadByte() != FormatVersion)
             {
                 return false;
@@ -3718,11 +4139,14 @@ internal sealed class CodeExploreContinuationCursor
 
             var type = (CursorType)reader.ReadByte();
             var fields = (CursorFields)reader.ReadUInt16();
+
+            // Reject unknown cursor types and field flags.
             if (!Enum.IsDefined(type) || (fields & ~CursorFields.All) != 0)
             {
                 return false;
             }
 
+            // Read optional replay fields in wire order.
             var kind = ReadOptional(reader, fields, CursorFields.Kind, static input => (CodeExploreAnchorKind)input.ReadByte());
             var anchor = ReadOptional(reader, fields, CursorFields.Anchor, ReadString);
             var path = ReadOptional(reader, fields, CursorFields.Path, ReadString);
@@ -3738,6 +4162,8 @@ internal sealed class CodeExploreContinuationCursor
             var originPath = ReadOptional(reader, fields, CursorFields.OriginPath, ReadString);
             var originStartLine = ReadOptional(reader, fields, CursorFields.OriginStartLine, static input => input.ReadInt32());
             var originEndLine = ReadOptional(reader, fields, CursorFields.OriginEndLine, static input => input.ReadInt32());
+
+            // Require full consumption and valid anchor and selection modes.
             if (stream.Position != stream.Length
                 || (kind is { } parsedKind && !Enum.IsDefined(parsedKind))
                 || (selectionMode is { } parsedSelectionMode && !Enum.IsDefined(parsedSelectionMode)))
@@ -3745,6 +4171,7 @@ internal sealed class CodeExploreContinuationCursor
                 return false;
             }
 
+            // Publish the payload after all layout checks pass.
             payload = new CursorPayload
             {
                 Type = type,
@@ -3765,6 +4192,8 @@ internal sealed class CodeExploreContinuationCursor
             };
             return true;
         }
+
+        // Treat incomplete or invalid encoded fields as an invalid cursor.
         catch (Exception exception) when (exception is EndOfStreamException
             or IOException
             or DecoderFallbackException
@@ -3776,6 +4205,7 @@ internal sealed class CodeExploreContinuationCursor
 
     private static CursorFields GetFields(CursorPayload payload)
     {
+        // Mark fields present in the source replay identity.
         var fields = CursorFields.None;
         fields |= payload.Kind is null ? CursorFields.None : CursorFields.Kind;
         fields |= payload.Anchor is null ? CursorFields.None : CursorFields.Anchor;
@@ -3786,6 +4216,8 @@ internal sealed class CodeExploreContinuationCursor
         fields |= payload.SelectionMode is null ? CursorFields.None : CursorFields.SelectionMode;
         fields |= payload.ExpectedFileSha256 is null ? CursorFields.None : CursorFields.ExpectedFileSha256;
         fields |= payload.WorkspaceGeneration is null ? CursorFields.None : CursorFields.WorkspaceGeneration;
+
+        // Mark optional query and artifact-origin metadata.
         fields |= payload.Query is null ? CursorFields.None : CursorFields.Query;
         fields |= payload.OriginSymbolId is null ? CursorFields.None : CursorFields.OriginSymbolId;
         fields |= payload.OriginPath is null ? CursorFields.None : CursorFields.OriginPath;
@@ -3802,6 +4234,7 @@ internal sealed class CodeExploreContinuationCursor
         Action<BinaryWriter, T> write)
         where T : struct
     {
+        // Write values only when their field flag and value are present.
         if (fields.HasFlag(field) && value is { } present)
         {
             write(writer, present);
@@ -3815,6 +4248,7 @@ internal sealed class CodeExploreContinuationCursor
         string? value,
         Action<BinaryWriter, string> write)
     {
+        // Write text only when its field flag and value are present.
         if (fields.HasFlag(field) && value is not null)
         {
             write(writer, value);
@@ -3843,6 +4277,8 @@ internal sealed class CodeExploreContinuationCursor
     private static string ReadDigest(BinaryReader reader)
     {
         var digest = reader.ReadBytes(SHA256.HashSizeInBytes);
+
+        // Reject a digest that ends before all expected bytes are read.
         if (digest.Length != SHA256.HashSizeInBytes)
         {
             throw new EndOfStreamException();
@@ -3854,6 +4290,8 @@ internal sealed class CodeExploreContinuationCursor
     private static void WriteString(BinaryWriter writer, string value)
     {
         var byteCount = CursorEncoding.GetByteCount(value);
+
+        // Require the text length to fit the cursor wire format.
         if (byteCount > ushort.MaxValue)
         {
             throw new InvalidDataException("Continuation cursor text is too long.");
@@ -3866,6 +4304,8 @@ internal sealed class CodeExploreContinuationCursor
     private static string ReadString(BinaryReader reader)
     {
         var byteCount = reader.ReadUInt16();
+
+        // Reject text lengths beyond the remaining payload bytes.
         if (byteCount > reader.BaseStream.Length - reader.BaseStream.Position)
         {
             throw new EndOfStreamException();

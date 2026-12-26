@@ -57,6 +57,7 @@ public static class ContextUsageFormatterTests
     [Fact]
     public static void AutomaticMemoryOutputOmitsOnlyStandingPreferences()
     {
+        // Arrange one situational memory and one standing preference.
         var situational = new RepositoryMemoryContextItemProjection
         {
             Id = RepositoryMemoryId.New(),
@@ -73,10 +74,12 @@ public static class ContextUsageFormatterTests
         };
         RepositoryMemoryContextItemProjection[] items = [situational, preference];
 
+        // Act through automatic transcript output.
         var transcript = new ConversationTranscript(string.Empty);
         Assert.True(transcript.Apply(new MemoriesIncluded(SessionId.New(), DateTimeOffset.UnixEpoch, RunId.New(), items)));
         var automatic = transcript.Text;
 
+        // Assert that inspection still includes the standing preference.
         Assert.Contains(situational.Text, automatic, StringComparison.Ordinal);
         Assert.DoesNotContain(preference.Text, automatic, StringComparison.Ordinal);
         Assert.Contains(preference.Text, ContextUsageFormatter.FormatMemoryContext(items), StringComparison.Ordinal);
@@ -86,6 +89,7 @@ public static class ContextUsageFormatterTests
     [Fact]
     public static void MemoryContentEncodesControlsAndPreservesMultilineUnicode()
     {
+        // Arrange memory text with line breaks and terminal controls.
         var item = new RepositoryMemoryContextItemProjection
         {
             Id = RepositoryMemoryId.New(),
@@ -95,8 +99,10 @@ public static class ContextUsageFormatterTests
             Rationale = "selected\u009b31m",
         };
 
+        // Act through the shared memory formatter.
         var output = ContextUsageFormatter.FormatMemoryContext([item]);
 
+        // Assert that output is safe and stored text is unchanged.
         Assert.Contains("first\n  second λ\\u009Dtitle\\u009C\\u001B[2J", output, StringComparison.Ordinal);
         Assert.DoesNotContain("selected", output, StringComparison.Ordinal);
         Assert.DoesNotContain("\\u000D", output, StringComparison.Ordinal);
@@ -108,6 +114,8 @@ public static class ContextUsageFormatterTests
         var durable = Assert.IsType<MemoriesIncluded>(DomainEventJson.Deserialize(
             DomainEventJson.GetDiscriminator(expected), expected.SchemaVersion, DomainEventJson.Serialize(expected)));
         var polymorphic = Assert.IsType<MemoriesIncluded>(JsonSerializer.Deserialize<IDomainEvent>(JsonSerializer.Serialize(expected)));
+
+        // Check that each event representation preserves the memory data.
         foreach (var restored in new[] { durable, polymorphic })
         {
             var actual = Assert.Single(restored.Items);
@@ -121,6 +129,7 @@ public static class ContextUsageFormatterTests
 
     private static ContextUsageSnapshot UsageSnapshot(long estimate)
     {
+        // Build a fixed request snapshot without provider usage.
         return new()
         {
             RunId = RunId.New(),

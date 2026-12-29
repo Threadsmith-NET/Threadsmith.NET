@@ -60,7 +60,7 @@ public sealed partial class SkillSubsystemTests
         Assert.All(listed.Where(item => item.Provenance.Scope == SkillScope.Maintained), item =>
         {
             Assert.Equal(SkillVerificationState.Maintained, item.Verification);
-            Assert.Equal(item != verified || !disabled, item.Enabled);
+            Assert.Equal(item == verified ? !disabled : !item.Metadata.DisabledByDefault, item.Enabled);
         });
         Assert.All(
             initial.Candidates.Where(item => item.Provenance.Scope != SkillScope.Maintained),

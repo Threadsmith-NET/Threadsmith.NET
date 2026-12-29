@@ -72,8 +72,7 @@
     "modelTurns": 6,
     "toolCalls": 24,
     "mutations": 16,
-    "validationAttempts": 4,
-    "wallTime": "00:20:00"
+    "validationAttempts": 4
   },
   "workflow": {
     "schemaVersion": 1,

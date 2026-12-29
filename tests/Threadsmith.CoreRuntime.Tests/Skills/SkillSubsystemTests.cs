@@ -31,13 +31,35 @@ public sealed partial class SkillSubsystemTests
         }));
     }
 
-    /// <summary>Skill deadlines must fit the timer before a workflow can save its checkpoint.</summary>
+    /// <summary>Skills and ordinary sub-agents default to no deadline and reject negative durations.</summary>
     [Fact]
-    public static void SkillBudget_RejectsUnrepresentableTimerDuration()
+    public static void SkillBudget_DefaultsToNoDeadlineAndRejectsNegativeDuration()
     {
-        SkillManifestValidator.ValidateBudget(new SkillBudget { WallTime = TimeSpan.FromMilliseconds(uint.MaxValue - 1d) });
+        var defaults = new SkillBudget();
+        SkillManifestValidator.ValidateBudget(defaults);
+        SkillManifestValidator.ValidateBudget(defaults with { WallTime = TimeSpan.FromDays(60) });
+
+        Assert.Equal(new DelegateAgentsOptions().EffectiveChildBudget.WallTime, defaults.WallTime);
+        Assert.Equal(TimeSpan.Zero, defaults.WallTime);
         Assert.Throws<InvalidDataException>(() => SkillManifestValidator.ValidateBudget(
-            new SkillBudget { WallTime = TimeSpan.FromMilliseconds(uint.MaxValue) }));
+            defaults with { WallTime = TimeSpan.FromTicks(-1) }));
+    }
+
+    /// <summary>Only positive host and package durations can restrict skill execution.</summary>
+    [Theory]
+    [InlineData(0, 0, 0)]
+    [InlineData(0, 5, 5)]
+    [InlineData(5, 0, 5)]
+    [InlineData(5, 10, 5)]
+    [InlineData(10, 5, 5)]
+    public static void SkillBudget_UsesShortestEnabledDeadline(int hostMinutes, int packageMinutes, int expectedMinutes)
+    {
+        var package = new SkillBudget { WallTime = TimeSpan.FromMinutes(packageMinutes) };
+        var host = new SkillBudget { WallTime = TimeSpan.FromMinutes(hostMinutes) };
+
+        var effective = SkillCompatibilityEvaluator.CapBudget(package, host);
+
+        Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), effective.WallTime);
     }
 
     /// <summary>Long acyclic and cyclic dependency chains are validated without consuming recursive stack frames.</summary>
@@ -97,20 +119,27 @@ public sealed partial class SkillSubsystemTests
         var root = MaintainedRoot();
         var catalog = new SkillCatalog(
             [new SkillCatalogSource(SkillScope.Maintained, root, "maintained", IsMaintained: true)]);
-        var snapshot = await catalog.RefreshAsync();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var snapshot = await catalog.RefreshAsync(cancellationToken);
         var verifier = new SkillPackageVerifier(new SkillTrustPolicySnapshot());
 
-        // Act
+        // Act: verify the shipped defaults and then opt in to the exact formatter package.
         SkillCatalogCandidate[] verified =
         [
-            .. await Task.WhenAll(snapshot.Candidates.Select(item => verifier.VerifyAsync(item))),
+            .. await Task.WhenAll(snapshot.Candidates.Select(item => verifier.VerifyAsync(item, cancellationToken))),
         ];
+        var formatter = Assert.Single(verified, item => item.Metadata.SkillId.Value == "csharp-code-format");
+        var enabled = await new SkillPackageVerifier(new SkillTrustPolicySnapshot
+        {
+            EnabledSelectors = new HashSet<string> { SkillPolicyIdentity.FormatSelector(formatter) },
+        }).VerifyAsync(formatter, cancellationToken);
 
-        // Assert
-        Assert.Equal(5, verified.Length);
+        // Assert: verification alone must not enable the formatter.
+        Assert.Equal(6, verified.Length);
         Assert.Contains(verified, item => item.Metadata.SkillId.Value == "command-policy-authoring");
         Assert.All(verified, item => Assert.Equal(SkillVerificationState.Maintained, item.Verification));
-        Assert.All(verified, item => Assert.True(item.Enabled));
+        Assert.Equal(formatter, Assert.Single(verified, item => !item.Enabled));
+        Assert.True(enabled.Enabled);
         Assert.Contains(verified, item => item.Metadata.SkillId.Value == "fix-analyzer-warnings");
         Assert.Contains(verified, item => item.Metadata.SkillId.Value == "upgrade-package");
         Assert.Contains(verified, item => item.Metadata.SkillId.Value == "review");
@@ -415,15 +444,12 @@ public sealed partial class SkillSubsystemTests
         Assert.DoesNotContain("digest", execution.ModelResultContent, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Skill tool runtime deadlines come from the shared skill runtime limits.</summary>
+    /// <summary>Workflow invocation has no extra timer, but inspection retains its own limit.</summary>
     [Fact]
-    public static void SkillRuntimeLimits_ControlModelVisibleToolTimeouts()
+    public static void SkillTools_OnlyInspectionHasASeparateDeadline()
     {
         var workflows = new CapturingWorkflowOrchestrator();
-        var invoke = new InvokeSkillTool(
-            workflows,
-            TestPromptLoader.Instance,
-            new SkillRuntimeLimits { InvokeSkillTimeoutSeconds = 37 });
+        var invoke = new InvokeSkillTool(workflows, TestPromptLoader.Instance);
         var inspection = new NoopSkillInspectionHandlers();
         var inspect = new InspectSkillTool(
             inspection,
@@ -432,21 +458,19 @@ public sealed partial class SkillSubsystemTests
             new BoundedJsonSchemaValidator(),
             new SkillRuntimeLimits { InspectSkillTimeoutSeconds = 11 });
 
-        Assert.Equal(TimeSpan.FromSeconds(37), invoke.Definition.Timeout);
+        Assert.Equal(Timeout.InfiniteTimeSpan, invoke.Definition.Timeout);
         Assert.Equal(TimeSpan.FromSeconds(11), inspect.Definition.Timeout);
     }
 
     /// <summary>Configured skill runtime timeout values must be positive.</summary>
     [Theory]
     [InlineData("inspect")]
-    [InlineData("invoke")]
     [InlineData("dispose")]
     public static void SkillRuntimeLimits_RejectsNonPositiveTimeouts(string field)
     {
         var limits = field switch
         {
             "inspect" => new SkillRuntimeLimits { InspectSkillTimeoutSeconds = 0 },
-            "invoke" => new SkillRuntimeLimits { InvokeSkillTimeoutSeconds = 0 },
             "dispose" => new SkillRuntimeLimits { WorkflowDisposeTimeoutSeconds = 0 },
             _ => throw new ArgumentOutOfRangeException(nameof(field)),
         };

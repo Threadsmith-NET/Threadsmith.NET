@@ -107,6 +107,7 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
             Phase = host.Phase,
             HostBudget = request.UseDefaultBudget ? host.DefaultBudget : request.HostBudget,
         };
+        SkillManifestValidator.ValidateBudget(request.HostBudget);
 
         // Resolve pinned/exact identity and require current compatibility plus selected-model eligibility.
         var candidate = await ResolveInvocationCandidateAsync(
@@ -358,8 +359,10 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         SkillWorkflowCheckpoint checkpoint,
         CancellationToken cancellationToken)
     {
-        // Own one bounded active execution and reject duplicate invocation IDs before checkpoint mutation.
-        using var budget = new ActiveExecutionBudget(plan.EffectiveBudget.WallTime, cancellationToken, _timeProvider);
+        // Own the optional active execution deadline and reject duplicate IDs before checkpoint mutation.
+        var wallTime = plan.EffectiveBudget.WallTime;
+        var allowance = wallTime == TimeSpan.Zero ? Timeout.InfiniteTimeSpan : wallTime;
+        using var budget = new ActiveExecutionBudget(allowance, cancellationToken, _timeProvider);
         using var source = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
         if (!_active.TryAdd(checkpoint.InvocationId, source))
         {
@@ -1305,8 +1308,5 @@ public sealed class SkillWorkflowOrchestrator : ISkillWorkflowOrchestrator, IAsy
         {
             throw new InvalidDataException("Skill invocation identities are invalid.");
         }
-
-        // Validate requested host ceilings independently of identity and payload presence.
-        SkillManifestValidator.ValidateBudget(request.HostBudget);
     }
 }

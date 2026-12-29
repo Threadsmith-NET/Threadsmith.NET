@@ -24,7 +24,7 @@
     "maximumHostVersion": "1.999.999",
     "inheritAvailableTools": true
   },
-  "budget": { "contentTokens": 8000, "workflowSteps": 1, "modelTurns": 64, "toolCalls": 128, "mutations": 16, "validationAttempts": 4, "wallTime": "00:20:00" },
+  "budget": { "contentTokens": 8000, "workflowSteps": 1, "modelTurns": 64, "toolCalls": 128, "mutations": 16, "validationAttempts": 4 },
   "workflow": {
     "schemaVersion": 1,
     "workflowId": "delivery-implementation",

@@ -70,7 +70,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
         _catalog = catalog;
         _state = state;
         _workflows = workflows;
-        _definition = CreateDefinition(prompts, _limits);
+        _definition = CreateDefinition(prompts);
     }
 
     /// <inheritdoc />
@@ -373,7 +373,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
             Failure: failure);
     }
 
-    private static ToolDefinition CreateDefinition(IPromptLoader prompts, SkillRuntimeLimits limits)
+    private static ToolDefinition CreateDefinition(IPromptLoader prompts)
     {
         return new ToolDefinition
         {
@@ -405,7 +405,7 @@ public sealed class InvokeSkillTool : Tool<InvokeSkillInput, InvokeSkillOutput>
                 ClaimResolverId = "invoke-skill-session-v1",
                 MaximumSourceConcurrency = int.MaxValue,
             },
-            Timeout = TimeSpan.FromSeconds(limits.InvokeSkillTimeoutSeconds),
+            Timeout = Timeout.InfiniteTimeSpan,
             MaximumOutputBytes = 512 * 1024,
         };
     }

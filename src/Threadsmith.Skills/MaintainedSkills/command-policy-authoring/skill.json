@@ -24,7 +24,7 @@
     "minimumHostVersion": "1.0.0",
     "maximumHostVersion": "1.999.999"
   },
-  "budget": { "contentTokens": 8000, "workflowSteps": 1, "modelTurns": 64, "toolCalls": 64, "mutations": 0, "validationAttempts": 0, "wallTime": "00:20:00" },
+  "budget": { "contentTokens": 8000, "workflowSteps": 1, "modelTurns": 64, "toolCalls": 64, "mutations": 0, "validationAttempts": 0 },
   "workflow": {
     "schemaVersion": 1,
     "workflowId": "command-policy-authoring",

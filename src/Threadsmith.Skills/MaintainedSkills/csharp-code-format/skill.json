@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "skillId": { "value": "csharp-code-format" },
+  "packageId": "threadsmith.csharp-code-format",
+  "version": "1.0.0",
+  "displayName": "C# Code Format",
+  "description": "Group C# methods and properties of 10 or more lines using only comments and blank lines. Requires a PR, commit or described scope. Leaves tests untouched.",
+  "tags": ["csharp", "formatting", "readability"],
+  "publisher": "Threadsmith.NET",
+  "license": "Apache-2.0",
+  "disabledByDefault": true,
+  "assets": [
+    { "path": "instructions/format.md", "bytes": 7582, "sha256": "d346abc04239d61ba6c88099b112429c71997eae506ed624c45fab7977aa72ca", "required": true, "kind": "instructions" },
+    { "path": "schemas/input.json", "bytes": 459, "sha256": "b7052d5f5502bc4f5ec6b3c1e94668577f23925182c04a809515a7cec4da81cf", "required": true, "kind": "input-schema" },
+    { "path": "schemas/output.json", "bytes": 232, "sha256": "f6660c9d08454d1af87660205aacb17e97fbe6d2ff608839212f193831316cf3", "required": true, "kind": "output-schema" }
+  ],
+  "requirements": {
+    "requiredTools": ["read_file", "edit_source", "ask_user"],
+    "optionalTools": ["pr_fetch"],
+    "inheritAvailableTools": true,
+    "toolContractVersions": {},
+    "minimumTrust": "trustedMutation",
+    "approvalCategories": ["source edits", "read-only Git inspection", "pull request retrieval"],
+    "model": { "workloads": ["CodeEdit"], "requiresToolCalls": true, "requiresStructuredOutput": true, "minimumContextWindow": 16384, "allowedProfiles": [], "deniedProfiles": [] },
+    "minimumHostVersion": "1.0.0",
+    "maximumHostVersion": "1.999.999"
+  },
+  "budget": { "contentTokens": 8000, "workflowSteps": 1, "modelTurns": 64, "toolCalls": 128, "mutations": 16, "validationAttempts": 0 },
+  "workflow": {
+    "schemaVersion": 1,
+    "workflowId": "csharp-code-format",
+    "steps": [
+      { "stepId": "format", "kind": "invokeProcedure", "instructionAsset": "instructions/format.md", "inputSchemaAsset": "schemas/input.json", "outputSchemaAsset": "schemas/output.json", "successProperty": "succeeded", "responseProperty": "response", "maximumIterations": 1, "dependsOn": [] }
+    ]
+  }
+}

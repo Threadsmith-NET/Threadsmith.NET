@@ -168,7 +168,7 @@ public sealed class SkillCompatibilityEvaluator : ISkillCompatibilityEvaluator
             ToolCalls = Math.Min(package.ToolCalls, host.ToolCalls),
             Mutations = Math.Min(package.Mutations, host.Mutations),
             ValidationAttempts = Math.Min(package.ValidationAttempts, host.ValidationAttempts),
-            WallTime = package.WallTime < host.WallTime ? package.WallTime : host.WallTime,
+            WallTime = ExecutionWallTime.Shortest(package.WallTime, host.WallTime),
         };
     }
 

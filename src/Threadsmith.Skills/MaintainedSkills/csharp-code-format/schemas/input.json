@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scope"],
+  "properties": {
+    "scope": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "description": "Required formatting target: a pull request URL or identifier, a commit, or a natural-language scope such as a list of files or all unstaged changes on this branch. Ask the user for the scope if missing; do not assume the entire repository."
+    }
+  }
+}

@@ -1836,7 +1836,7 @@ If more than one candidate matches, Threadsmith fails with an ambiguity message 
 
 Verification re-reads the manifest, validates every declared hash/length/path, rejects undeclared files and links, and then applies revocation plus signature/exact-allowlist policy. A valid signature proves origin and integrity; it does not independently grant tool/trust/action authority and does not automatically enable third-party content. `enable` records an exact digest/publisher/source authorization outside the repository in `%USERPROFILE%\.threadsmith\skill-policy.json`. Repository files cannot add trusted signers, allowlists, enablement, or revoke exceptions. Revocation wins at the next verification/action/resume boundary.
 
-Maintained packages are enabled after their shipped integrity verifies:
+Most maintained packages are enabled after their shipped integrity verifies, unless explicitly disabled. Examples include:
 
 - `fix-analyzer-warnings` — investigates supplied analyzer diagnostics and returns remediation guidance;
 - `upgrade-package` — assesses one Central Package Management upgrade and proposes compatibility/rollback/validation steps;
@@ -1844,6 +1844,20 @@ Maintained packages are enabled after their shipped integrity verifies:
 - `threadsmith-docs-help` — answers Threadsmith product and authoring questions from the installed local documentation bundle with exact path, heading, line, and snippet citations.
 
 For a natural question such as “How do I compact context?”, the model prefers `threadsmith-docs-help` when `invoke_skill`, the maintained package, current trust, and a compatible model are available. The skill can use only existing `search` and `read_file` capabilities rebound to `ThreadsmithDocs`; it cannot inspect the opened repository, access the network or secrets, execute processes, or mutate anything. If the shipped docs are missing or do not answer the question, it returns `partial` or `unavailable` and states the gap instead of guessing. Shipped documentation is evidence, not policy, and cannot override current host behavior, user instructions, approvals, or repository instructions.
+
+### C# Code Format (disabled by default)
+
+Enable this maintained skill explicitly in `/skills` or with the command below. Verification alone does not enable it. It requires `TrustedMutation` and ordinary source-edit approvals.
+
+```text
+/skills enable Maintained:csharp-code-format@1.0.0
+/skills use csharp-code-format {"scope":"src/Example/Reader.cs and src/Example/Writer.cs"}
+/skills use csharp-code-format {"scope":"all unstaged changes on this branch"}
+```
+
+`scope` is required. You can also supply a PR URL or commit hash. Named files select all eligible members; a change set selects only the methods and properties it touches. Git inspection needs `run_process` and PR retrieval needs `pr_fetch`. If the target is unclear, the skill asks for clarification before editing. Without an answer it stops rather than guessing.
+
+For `.cs` methods and properties spanning at least 10 physical lines, including the declaration and closing line, the skill places a short purpose comment above each logical group and one blank line between groups. It checks the edits against the original source. It must not change code, add or edit tests, or run tests.
 
 ### Copyable maintained-skill examples
 

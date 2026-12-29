@@ -1,5 +1,7 @@
 namespace Threadsmith.Core;
 
+using System.Text.Json.Serialization;
+
 /// <summary>Installation scopes for declarative skill packages.</summary>
 public enum SkillScope
 {
@@ -263,8 +265,8 @@ public sealed record SkillBudget
     /// <summary>Maximum validation attempts.</summary>
     public int ValidationAttempts { get; init; } = 4;
 
-    /// <summary>Maximum wall-clock duration.</summary>
-    public TimeSpan WallTime { get; init; } = TimeSpan.FromMinutes(20);
+    /// <summary>Maximum active execution duration; zero imposes no wall-time limit.</summary>
+    public TimeSpan WallTime { get; init; }
 }
 
 /// <summary>One node in a bounded declarative acyclic workflow.</summary>
@@ -346,6 +348,10 @@ public sealed record SkillManifestMetadata
 
     /// <summary>License identifier.</summary>
     public required string License { get; init; }
+
+    /// <summary>Requires explicit enablement for a maintained package. Omit false to preserve existing manifest digests.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DisabledByDefault { get; init; }
 
     /// <summary>Declared immutable assets and hashes.</summary>
     public required IReadOnlyList<SkillAssetMetadata> Assets { get; init; }

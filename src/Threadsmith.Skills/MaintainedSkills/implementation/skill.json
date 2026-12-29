@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "skillId": { "value": "implementation" },
+  "packageId": "threadsmith.implementation",
+  "version": "1.0.0",
+  "displayName": "Implementation",
+  "description": "Execute user-supplied instructions within scope, clarify material gaps, and resolve valid adversarial review findings.",
+  "tags": ["implementation", "execution", "review"],
+  "publisher": "Threadsmith.NET",
+  "license": "Apache-2.0",
+  "assets": [
+    { "path": "instructions/implement.md", "bytes": 4765, "sha256": "6d4925d42e17d3826c2797607a35484db203ac691b86b99526a5fb535fb132dd", "required": true, "kind": "instructions" },
+    { "path": "schemas/input.json", "bytes": 338, "sha256": "432fa6ca18d47af55254c68b3894881166a2a43b3f392701397d34d5090cbaee", "required": true, "kind": "input-schema" },
+    { "path": "schemas/output.json", "bytes": 232, "sha256": "f6660c9d08454d1af87660205aacb17e97fbe6d2ff608839212f193831316cf3", "required": true, "kind": "output-schema" }
+  ],
+  "requirements": {
+    "requiredTools": [],
+    "optionalTools": ["ask_user", "delegate_agents"],
+    "inheritAvailableTools": true,
+    "toolContractVersions": {},
+    "minimumTrust": "untrustedInspection",
+    "approvalCategories": ["task-specific tool approvals"],
+    "model": { "workloads": [], "requiresToolCalls": true, "requiresStructuredOutput": true, "minimumContextWindow": 16384, "allowedProfiles": [], "deniedProfiles": [] },
+    "minimumHostVersion": "1.0.0",
+    "maximumHostVersion": "1.999.999"
+  },
+  "budget": { "contentTokens": 8000, "workflowSteps": 1, "modelTurns": 64, "toolCalls": 128, "mutations": 16, "validationAttempts": 4 },
+  "workflow": {
+    "schemaVersion": 1,
+    "workflowId": "implementation",
+    "steps": [
+      { "stepId": "implement", "kind": "invokeProcedure", "instructionAsset": "instructions/implement.md", "inputSchemaAsset": "schemas/input.json", "outputSchemaAsset": "schemas/output.json", "successProperty": "succeeded", "responseProperty": "response", "maximumIterations": 1, "dependsOn": [] }
+    ]
+  }
+}

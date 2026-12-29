@@ -135,7 +135,7 @@ public sealed partial class SkillSubsystemTests
         }).VerifyAsync(formatter, cancellationToken);
 
         // Assert: verification alone must not enable the formatter.
-        Assert.Equal(6, verified.Length);
+        Assert.Equal(7, verified.Length);
         Assert.Contains(verified, item => item.Metadata.SkillId.Value == "command-policy-authoring");
         Assert.All(verified, item => Assert.Equal(SkillVerificationState.Maintained, item.Verification));
         Assert.Equal(formatter, Assert.Single(verified, item => !item.Enabled));

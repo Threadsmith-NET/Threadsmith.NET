@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["instructions"],
+  "properties": {
+    "instructions": {
+      "type": "string",
+      "description": "The complete task to execute, including its requirements, constraints, target, and relevant references.",
+      "minLength": 1,
+      "maxLength": 16384
+    }
+  }
+}

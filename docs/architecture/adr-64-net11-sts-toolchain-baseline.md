@@ -12,7 +12,7 @@ The asynchronous source-edit feedback path, build analyzers, semantic workspace,
 
 ## Decision
 
-- Pin SDK 11.0.100 in `global.json` with `rollForward: latestPatch`, limiting selection to the approved 11.0.1xx feature band.
+- Pin SDK 11.0.101 in `global.json` with `rollForward: latestPatch`, limiting selection to the approved 11.0.1xx feature band.
 - Target active product, test, sample, and analyzed-fixture projects at `net11.0`.
 - Keep `Threadsmith.Build.Analyzers` and `Threadsmith.SemanticFixtures.Roslyn512` portable at `netstandard2.0`.
 - Pin every direct `Microsoft.CodeAnalysis.*` package to 5.12.0 without conditions or a second Roslyn family.

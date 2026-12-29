@@ -90,7 +90,7 @@ internal static partial class SkillManifestValidator
         }
     }
 
-    /// <summary>Validates a finite configured skill budget and its internal relationships.</summary>
+    /// <summary>Validates configured skill resource limits, including an optional wall-time limit.</summary>
     internal static void ValidateBudget(SkillBudget budget)
     {
         ArgumentNullException.ThrowIfNull(budget);
@@ -100,8 +100,7 @@ internal static partial class SkillManifestValidator
             || budget.ToolCalls < 0
             || budget.Mutations < 0
             || budget.ValidationAttempts < 0
-            || budget.WallTime <= TimeSpan.Zero
-            || budget.WallTime.TotalMilliseconds > uint.MaxValue - 1d)
+            || budget.WallTime < TimeSpan.Zero)
         {
             throw new InvalidDataException("Skill budget values or relationships are invalid.");
         }

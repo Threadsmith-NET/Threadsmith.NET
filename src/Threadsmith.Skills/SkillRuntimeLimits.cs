@@ -15,9 +15,6 @@ public sealed record SkillRuntimeLimits
     /// <summary>Maximum inspect_skill runtime in seconds.</summary>
     public int InspectSkillTimeoutSeconds { get; init; } = 60;
 
-    /// <summary>Maximum invoke_skill runtime in seconds.</summary>
-    public int InvokeSkillTimeoutSeconds { get; init; } = 1200;
-
     /// <summary>Maximum workflow disposal wait in seconds.</summary>
     public int WorkflowDisposeTimeoutSeconds { get; init; } = 30;
 
@@ -28,7 +25,6 @@ public sealed record SkillRuntimeLimits
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumSelectorCharacters);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumModelOutputCharacters);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(InspectSkillTimeoutSeconds);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(InvokeSkillTimeoutSeconds);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(WorkflowDisposeTimeoutSeconds);
     }
 }

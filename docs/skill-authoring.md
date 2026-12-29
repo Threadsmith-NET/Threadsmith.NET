@@ -28,9 +28,11 @@ Use `src/Threadsmith.Skills/MaintainedSkills/fix-analyzer-warnings/skill.json` a
 `skill.json` schema version 1 declares:
 
 - normalized `skillId.value`, distribution `packageId`, semantic `version`, display metadata, tags, publisher, and license;
+- optional `disabledByDefault: true` to require exact selector enablement for a maintained package. Omitted or false preserves the existing canonical digest and automatic maintained enablement. This flag cannot enable third-party packages or override policy;
 - immutable assets and hashes;
 - required/optional tool ids and minimum tool contract versions;
 - minimum trust, approval disclosures, compatible host range, configured-model requirements, and aggregate budget;
+- optional `budget.wallTime`: a positive duration such as `"00:10:00"` caps active execution; omitting it or using `"00:00:00"` adds no package deadline and leaves any host limit in effect;
 - one acyclic `workflow` with a closed set of host-recognized steps;
 - optional detached signature envelope.
 

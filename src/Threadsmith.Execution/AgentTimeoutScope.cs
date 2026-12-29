@@ -1,9 +1,10 @@
 namespace Threadsmith.Execution;
 
+using Threadsmith.Core;
+
 /// <summary>Owns caller-linked cancellation with optional timeouts beyond the runtime timer interval.</summary>
 internal sealed class AgentTimeoutScope : IAsyncDisposable
 {
-    private static readonly TimeSpan _maximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1d);
     private readonly CancellationTokenSource _timerStop = new();
     private readonly Task _timerTask;
     private readonly TimeProvider _timeProvider;
@@ -68,7 +69,7 @@ internal sealed class AgentTimeoutScope : IAsyncDisposable
                     break;
                 }
 
-                await Task.Delay(remaining < _maximumTimerDelay ? remaining : _maximumTimerDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(ExecutionWallTime.GetTimerDelay(remaining), _timeProvider, cancellationToken).ConfigureAwait(false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();

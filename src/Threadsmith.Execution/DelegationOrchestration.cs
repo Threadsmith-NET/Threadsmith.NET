@@ -631,12 +631,8 @@ public sealed class AgentRunScheduler : IAgentRunScheduler, IAsyncDisposable
                 "child timed out: assignment deadline elapsed");
         }
 
-        var timeout = assignment.Deadline == DateTimeOffset.MaxValue ? TimeSpan.Zero : remaining;
-        if (assignment.Budget.WallTime > TimeSpan.Zero
-            && (timeout == TimeSpan.Zero || assignment.Budget.WallTime < timeout))
-        {
-            timeout = assignment.Budget.WallTime;
-        }
+        var deadlineAllowance = assignment.Deadline == DateTimeOffset.MaxValue ? TimeSpan.Zero : remaining;
+        var timeout = ExecutionWallTime.Shortest(deadlineAllowance, assignment.Budget.WallTime);
 
         await using var deadline = new AgentTimeoutScope(timeout, _timeProvider, cancellationToken);
         _children[(plan.DelegationId, assignment.AssignmentId)] = deadline.Source;

@@ -59,7 +59,8 @@ public sealed class SkillPackageVerifier : ISkillPackageVerifier
             var selector = SkillPolicyIdentity.FormatSelector(candidate);
             var enabled = state switch
             {
-                SkillVerificationState.Maintained => true,
+                SkillVerificationState.Maintained => !candidate.Metadata.DisabledByDefault
+                    || policy.EnabledSelectors.Contains(selector),
                 SkillVerificationState.DigestAllowlisted => true,
                 SkillVerificationState.SignedTrusted => policy.EnabledSelectors.Contains(selector),
                 _ => false,

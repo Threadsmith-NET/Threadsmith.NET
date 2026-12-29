@@ -17,7 +17,7 @@ Run quotas are disabled by default. Set a positive value to enable only that quo
 
 These quotas apply to one run, not the whole conversation. Wall-clock accounting includes model requests, tool execution, and waits for delegated work. For example, `--set:budget:wallClockSeconds=7200` explicitly enables a two-hour run limit. Remove that setting or set it to zero to disable the limit. Restart after changing configuration.
 
-Ordinary subagents also have no deadline by default. To opt in, set `agents:delegation:childBudget:wallTime` to a positive duration, such as `"00:10:00"`, in trusted user/machine configuration. Zero (`"00:00:00"`) disables that deadline. Caller cancellation, model context capacity, provider timeouts, and per-tool controls continue to apply independently.
+Ordinary sub-agents and native skills have no host execution deadline by default. Set `agents:delegation:childBudget:wallTime` for sub-agents or `skills:budget:wallTime` for skills in trusted configuration. Both accept a duration string such as `"00:10:00"`; omitting it or using `"00:00:00"` disables the host deadline. A skill package can still impose its own positive `budget.wallTime`. Caller cancellation, model context capacity, provider timeouts, and per-tool controls continue to apply independently.
 
 ## Scope and validation
 
@@ -34,8 +34,6 @@ Large composer drafts with many separate graphemes can be slow in the current TU
 Shipped defaults preserve the previous fixed values except that registered tools' serialized result-byte defaults below 1 MiB are raised to 1 MiB. Lowering semantic traversal ceilings also lowers tool-owned request defaults; callers are not required to override hidden request fields. MCP management caps requested result counts at `mcp.limits.maximumCapabilities`, including its normal 256-item request default, without disabling connection or authentication operations. `execution.maxAgentDisplayFragmentCharacters` retains its 4,096 default and accepts values of at least two UTF-16 code units so a complete Unicode scalar can fit. Smaller values produce a configuration error. Skill dependency-cycle validation is iterative and introduces no graph-depth admission ceiling.
 
 Web-search and web-fetch request timeouts must fit the .NET timer range: at most 4,294,967,294 milliseconds (4,294,967 whole seconds). Values above that range are rejected during configuration/provider construction, before a request starts. Their defaults remain 15 seconds.
-
-Skill workflow wall times must also fit the .NET timer range (at most 4,294,967,294 milliseconds). Unsupported durations are rejected before an invocation checkpoint is created.
 
 Model/reasoning preference saves check the final serialized UTF-8 size against `repository.configurationBytes`; an oversized update leaves the previous file intact and reports that the session selection was not persisted.
 
@@ -508,8 +506,9 @@ Trusted machine/user/environment configuration. Implementation: `src/Threadsmith
 | `maximumSelectorCharacters` | `1024` | Maximum invocation selector characters. |
 | `maximumModelOutputCharacters` | `1048576` | Maximum accumulated model procedure output characters. |
 | `inspectSkillTimeoutSeconds` | `60` | Maximum `inspect_skill` tool runtime in seconds. |
-| `invokeSkillTimeoutSeconds` | `1200` | Maximum `invoke_skill` tool runtime in seconds. |
 | `workflowDisposeTimeoutSeconds` | `30` | Maximum skill workflow disposal wait in seconds. |
+
+The former `skills:runtimeLimits:invokeSkillTimeoutSeconds` setting was removed. Remove it from trusted configuration. To retain an execution deadline, set `skills:budget:wallTime` instead (for example, `1200` seconds becomes `"00:20:00"`). The workflow limit applies to both direct and model-driven invocations; `invoke_skill` adds no dedicated deadline.
 
 ### `tools:config:memories`
 

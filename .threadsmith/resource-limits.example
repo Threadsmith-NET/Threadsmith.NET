@@ -299,12 +299,13 @@
       "maximumExtractedBytes": 67108864,
       "maximumFiles": 256
     },
+    // Trusted skill execution deadline; zero disables the host deadline, like agents:delegation:childBudget:wallTime.
+    "budget": { "wallTime": "00:00:00" },
     "runtimeLimits": {
       "maximumInputCharacters": 1048576,
       "maximumSelectorCharacters": 1024,
       "maximumModelOutputCharacters": 1048576,
       "inspectSkillTimeoutSeconds": 60,
-      "invokeSkillTimeoutSeconds": 1200,
       "workflowDisposeTimeoutSeconds": 30
     }
   },

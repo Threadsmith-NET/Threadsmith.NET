@@ -16,7 +16,7 @@ public static class SemanticToolchainArchitectureTests
     {
         using var globalJson = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepositoryRoot, "global.json")));
         var sdk = globalJson.RootElement.GetProperty("sdk");
-        Assert.Equal("11.0.100", sdk.GetProperty("version").GetString());
+        Assert.Equal("11.0.101", sdk.GetProperty("version").GetString());
         Assert.Equal("latestPatch", sdk.GetProperty("rollForward").GetString());
 
         var packages = XDocument.Load(Path.Combine(RepositoryRoot, "Directory.Packages.props"))
